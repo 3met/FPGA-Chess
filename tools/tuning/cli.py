@@ -41,6 +41,10 @@ def build_parser() -> argparse.ArgumentParser:
             )
         if name == "engine-commit":
             subparser.add_argument("--output", type=Path, help="Destination .nnue.json path; defaults to the run name under hardware/data/evaluation")
+            subparser.add_argument(
+                "--average-last", type=int, metavar="COUNT",
+                help="Average the latest COUNT numbered checkpoints before quantizing",
+            )
             subparser.add_argument("--dry-run", action="store_true", help="Show exported material without changing files")
         if name == "quantization-report":
             subparser.add_argument(
@@ -77,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"latest run {run.name} is {run_status(run)!r}; resume it or pass --run explicitly "
                 "to export its best checkpoint"
             )
-        commit_parameters(run, args.dry_run, args.output)
+        commit_parameters(run, args.dry_run, args.output, average_last=args.average_last)
         return 0
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)

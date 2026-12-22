@@ -337,18 +337,23 @@ module nnue_evaluator #(
                     automatic int bank = nnue_feature_bank(feature);
                     automatic logic [5:0] used = collecting ? occupied[perspective] : 6'b0;
                     automatic int slot = bank*2 + int'(used[bank*2]);
-                    if (!collecting) begin
-                        add_ports[perspective] <= '0;
-                        for (int port_index = 0; port_index < 6; port_index++)
-                            bank_rows[perspective][port_index] <= '0;
-                    end
-                    if (queued_update.apply && !queued_update.copy) begin
+                    automatic logic insert = queued_update.apply && !queued_update.copy;
+                    automatic logic [8:0] row = 9'(nnue_feature_bank_row(feature));
+                    if (insert) begin
 `ifndef SYNTHESIS
                         assert (!used[slot]) else $fatal(1, "NNUE transformer bank conflict: thread=%0d ply=%0d feature=%0d bank=%0d used=%b complete=%b", queued_update.thread_id, queued_update.ply, feature, bank, used, queued_update.complete);
 `endif
                         used[slot] = 1'b1;
-                        bank_rows[perspective][slot] <= 9'(nnue_feature_bank_row(feature));
-                        add_ports[perspective][slot] <= queued_update.add;
+                    end
+                    // Select insertion or clearing before writing each port register.
+                    for (int port_index = 0; port_index < 6; port_index++) begin
+                        if (insert && port_index == slot) begin
+                            bank_rows[perspective][port_index] <= row;
+                            add_ports[perspective][port_index] <= queued_update.add;
+                        end else if (!collecting) begin
+                            bank_rows[perspective][port_index] <= '0;
+                            add_ports[perspective][port_index] <= 1'b0;
+                        end
                     end
                     occupied[perspective] <= used;
                 end

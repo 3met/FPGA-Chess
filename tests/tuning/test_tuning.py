@@ -38,6 +38,7 @@ from tools.tuning.engine import (
     export_nnue,
     export_values,
     load_run_parameters,
+    model_parameters,
     round_half_away,
     round_ties_to_even,
 )
@@ -75,6 +76,7 @@ from tools.tuning.quantization import (
 )
 from tools.tuning.reporting import print_report, resolve_run
 from tools.tuning.training import (
+    _evaluate,
     _initialize_model,
     _loss,
     _microbatches,
@@ -952,6 +954,29 @@ class TuningModelAndExportTests(unittest.TestCase):
             self.assertTrue(all(value == 0 for value in model["output_weights"]))
             self.assertEqual(set(p.name for p in run.iterdir()), {"parameters.json", output.name})
 
+    def test_checkpoint_average_is_quantized_after_averaging(self):
+        """The latest numbered checkpoints contribute their full-precision weights."""
+        from tools.evaluation_model import load_model
+
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            model = EvaluationModel()
+            feature = 8
+            for step, weight in ((3, -2.0), (7, 0.49), (11, 0.99)):
+                with torch.no_grad():
+                    model.feature_weights[feature, 0] = weight
+                torch.save({"model": model.state_dict(), "step": step},
+                           run / f"checkpoint-{step}.pt")
+            output = run / "averaged.nnue.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                status = tuning_main([
+                    "engine-commit", "--run", str(run), "--average-last", "2",
+                    "--output", str(output),
+                ])
+            self.assertEqual(status, 0)
+            self.assertEqual(load_model(output)["feature_weights"][feature * NNUE_ACCUMULATORS], 1)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["metadata"]["averaged_steps"], [7, 11])
+
     def test_deployment_model_preserves_quantized_training_export(self):
         """File serialization preserves signs, units, and tensor lane ordering."""
         from tools.evaluation_model import decode_model, rom_images
@@ -1133,7 +1158,7 @@ class TuningTrainingAndReportTests(unittest.TestCase):
                     tuning_main(["engine-commit", "--run", "interrupted", "--dry-run"]),
                     0,
                 )
-            commit.assert_called_once_with(run.resolve(), True, None)
+            commit.assert_called_once_with(run.resolve(), True, None, average_last=None)
 
     def test_train_rebuild_cache_is_an_explicit_command_option(self):
         """The cache rebuild choice belongs to each invocation, not the run config."""
@@ -1190,6 +1215,39 @@ class TuningTrainingAndReportTests(unittest.TestCase):
             self.assertIn("Combined evaluations clipped", output.getvalue())
             self.assertIn("50.000%", output.getvalue())
 
+    def test_training_finalizes_the_validated_checkpoint_average(self):
+        """Default export uses the same average as an explicit seven-checkpoint export."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "positions.jsonl"
+            source.write_text(
+                "".join(json.dumps(item) + "\n" for item in record_series(64, cp_scale=10)),
+                encoding="utf-8",
+            )
+            config = config_for(root, source)
+            config["training"].update(max_steps=8, early_stopping_patience=None)
+            cache = build_cache(config, print_fn=lambda _: None)
+            with (
+                mock.patch("tools.tuning.training._evaluate", wraps=_evaluate) as evaluate,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                run = train(config, cache)
+
+            parameters, _ = load_run_parameters(run)
+            explicit, _ = load_run_parameters(run, average_last=7)
+            self.assertEqual(parameters, explicit)
+            self.assertEqual(parameters["averaged_steps"], list(range(2, 9)))
+            self.assertEqual(evaluate.call_count, config["training"]["max_steps"] + 1)
+            validated_model = evaluate.call_args.args[1]
+            self.assertEqual(model_parameters(validated_model, parameters), parameters)
+            report = json.loads((run / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["averaged_validation"]["steps"], parameters["averaged_steps"])
+            output = root / "deployment.nnue.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                commit_parameters(run, output=output)
+            document = json.loads(output.read_text(encoding="utf-8"))
+            self.assertEqual(document["metadata"]["averaged_steps"], parameters["averaged_steps"])
+
     def test_tiny_training_run_and_report_resolution(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1206,6 +1264,9 @@ class TuningTrainingAndReportTests(unittest.TestCase):
             self.assertEqual(report["status"], "complete")
             self.assertTrue((run / "best.pt").exists())
             self.assertTrue((run / "parameters.json").exists())
+            parameters, _ = load_run_parameters(run)
+            self.assertEqual(parameters["best_step"], report["best_step"])
+            self.assertNotIn("averaged_steps", parameters)
             self.assertEqual(resolve_run(Path(config["output"]["root"]), None), run)
             output = io.StringIO()
             with contextlib.redirect_stdout(output):

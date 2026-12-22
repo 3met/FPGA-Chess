@@ -127,7 +127,11 @@ def print_report(run: Path) -> None:
              f"{best['validation_rmse']:.2f}" if best else "-"),
         ]
         print("\nValidation")
-        print(format_table(("Metric", "Latest", "Selected"), metric_rows))
+        print(format_table(("Metric", "Latest", "Best checkpoint"), metric_rows))
+        if averaged := report.get("averaged_validation"):
+            print(f"Deployment average uses steps {', '.join(map(str, averaged['steps']))}.")
+            print(f"Validation loss {averaged['validation_loss']:.6f}, "
+                  f"MAE {averaged['validation_mae']:.2f} cp, RMSE {averaged['validation_rmse']:.2f} cp.")
     if "train_loss" in report:
         print(f"\nLast training interval: data={report['train_data_loss']:.6f}, "
               f"total={report['train_loss']:.6f}")
@@ -151,6 +155,8 @@ def print_report(run: Path) -> None:
         from .model import PIECE_ORDER
 
         label = "Selected" if report["status"] == "complete" else "Latest"
+        if label == "Selected" and report.get("averaged_validation"):
+            label = "Deployment average"
         rows = [
             (f"{label} opening material", *(_cp(report['material_values_cp'][piece]) for piece in PIECE_ORDER)),
             (f"{label} opening PST", *(_cp_range(*report['pst_ranges_cp'][piece]) for piece in PIECE_ORDER)),

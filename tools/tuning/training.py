@@ -16,11 +16,17 @@ from tools.common.files import atomic_write_json
 
 from .config import public_config
 from .data import CacheBatchLoader, available_cpus, cache_datasets
+from .engine import (
+    average_checkpoints,
+    checkpoint_model,
+    export_model,
+    model_parameters,
+    numbered_checkpoints,
+)
 from .model import (
     NNUE_ACCUMULATOR_BIAS_MAX,
     NNUE_ACCUMULATOR_BIAS_MIN,
     NNUE_OUTPUT_BIAS_MAX,
-    NNUE_OUTPUT_BUCKETS,
     NNUE_OUTPUT_WEIGHT_MAX,
     NNUE_OUTPUT_WEIGHT_MIN,
     PIECE_ORDER,
@@ -28,6 +34,9 @@ from .model import (
     engine_combined_cp,
 )
 from .reporting import create_run
+
+
+DEPLOYMENT_AVERAGE_CHECKPOINTS = 7
 
 
 class Tee:
@@ -526,51 +535,34 @@ def train(
                         print(f"Early stopping at step {step:,}.")
                         stop_early = True
                         break
-            checkpoint = torch.load(run / "best.pt", map_location="cpu", weights_only=True)
-            best_model = EvaluationModel()
-            best_model.load_state_dict(checkpoint["model"])
-            best_model.project_parameters()
-            best_material = best_model.material_cp().detach().cpu()
-            best_pst = best_model.pst_cp().detach().cpu()
-            best_endgame_material = best_model.material_endgame_cp().detach().cpu()
-            best_endgame_pst = best_model.pst_endgame_cp().detach().cpu()
-            parameters = {
-                "units": "centipawns",
-                "piece_order": list(PIECE_ORDER),
-                "material": {
-                    piece: float(best_material[index])
-                    for index, piece in enumerate(PIECE_ORDER)
-                },
-                "pst": {
-                    piece: best_pst[index].tolist()
-                    for index, piece in enumerate(PIECE_ORDER)
-                },
-                "material_endgame": {
-                    piece: float(best_endgame_material[index])
-                    for index, piece in enumerate(PIECE_ORDER)
-                },
-                "pst_endgame": {
-                    piece: best_endgame_pst[index].tolist()
-                    for index, piece in enumerate(PIECE_ORDER)
-                },
-                "nnue": {
-                    "encoding": "relative-2x6x64",
-                    "output_units": "pawn/128",
-                    "output_buckets": NNUE_OUTPUT_BUCKETS,
-                    "accumulator_bias": best_model.accumulator_bias.detach().cpu().tolist(),
-                    "feature_weights": best_model.feature_weights.detach().cpu().round()
-                        .clamp(-2, 1).to(torch.int8).tolist(),
-                    "output_weights": best_model.output_weights.detach().cpu().tolist(),
-                    "output_bias": best_model.output_bias.detach().cpu().tolist(),
-                },
-                "best_step": best_step,
-            }
+            # Build the deployment model from saved snapshots, keeping the optimizer checkpoints intact.
+            snapshots = numbered_checkpoints(run)
+            if len(snapshots) >= DEPLOYMENT_AVERAGE_CHECKPOINTS:
+                checkpoint = average_checkpoints(snapshots[-DEPLOYMENT_AVERAGE_CHECKPOINTS:])
+            else:
+                checkpoint = torch.load(run / "best.pt", map_location="cpu", weights_only=True)
+            deployment_model = checkpoint_model(checkpoint)
+            parameters = model_parameters(deployment_model, checkpoint)
+            if "averaged_steps" in checkpoint:
+                export_model(parameters, run.name)
+                loss, mae, rmse = _evaluate(
+                    torch, deployment_model.to(device), validation_loader, settings, device
+                )
+                if not all(map(math.isfinite, (loss, mae, rmse))):
+                    raise RuntimeError("averaged checkpoint produced non-finite validation metrics")
+                report["averaged_validation"] = {
+                    "steps": checkpoint["averaged_steps"],
+                    "validation_loss": loss,
+                    "validation_mae": mae,
+                    "validation_rmse": rmse,
+                }
+                print(f"Deployment average validation={loss:.6f}, MAE={mae:.2f} cp, RMSE={rmse:.2f} cp.")
             atomic_write_json(run / "parameters.json", parameters)
             report.update({
                 "status": "complete",
                 "elapsed_seconds": time.monotonic() - start_time,
             })
-            report.update(_parameter_report(best_model))
+            report.update(_parameter_report(deployment_model))
             atomic_write_json(run / "report.json", report)
             if wandb_run is not None:
                 wandb_run.summary.update(report)

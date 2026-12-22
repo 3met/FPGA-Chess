@@ -162,8 +162,40 @@ module tb_nnue_evaluator;
                 "committed accumulator matches reversible scalar update");
     endtask
 
+    // Check that a new transaction selects a real ROM row before replacing the model.
+    task automatic check_configured_feature;
+        NnueUpdateRequest req = '0;
+        logic [NNUE_STATE_VALUE_COUNT*NNUE_ACCUMULATOR_BITS-1:0] actual;
+        req.white_feature = nnue_feature_index(Position'(58), BLACK_ROOK, WHITE);
+        req.black_feature = nnue_feature_index(Position'(58), BLACK_ROOK, BLACK);
+        req.apply = 1;
+        req.add = 1;
+        req.complete = 1;
+        repeat (2) @(negedge clk);
+        rst_n = 1;
+        send_update(req);
+        wait (update_idle);
+        @(negedge clk);
+        actual = dut.read_state(0, selected[0]);
+        for (int side = 0; side < NNUE_SIDE_COUNT; side++) begin
+            automatic NnueFeatureIndex feature = side == 0 ? req.white_feature : req.black_feature;
+            for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++) begin
+                automatic int index = side*NNUE_ACCUMULATOR_COUNT + lane;
+                automatic int weight = int'($signed(dut.feature_rom[feature][lane*NNUE_FEATURE_WEIGHT_BITS +: NNUE_FEATURE_WEIGHT_BITS]));
+                automatic int expected = wrap(int'(dut.accumulator_bias[lane]) + weight);
+                check(int'($signed(actual[index*NNUE_ACCUMULATOR_BITS +: NNUE_ACCUMULATOR_BITS])) == expected,
+                    "configured transformer row updates the accumulator");
+            end
+        end
+        selected[0] = '0;
+        rst_n = 0;
+        @(posedge clk);
+        @(negedge clk);
+    endtask
+
     initial begin
         #1;
+        check_configured_feature();
         for (int feature = 0; feature < NNUE_FEATURE_COUNT; feature++) begin
             automatic logic [NNUE_FEATURE_ROW_BITS-1:0] value;
             for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++)

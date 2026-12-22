@@ -1,8 +1,8 @@
 # Evaluation Files
 
-A `.nnue.json` file is the sole tracked source of the quantized material, piece-square, and NNUE parameters for a build. Files live under `hardware/data/evaluation/`; `baseline.nnue.json` preserves the evaluation used before this format was introduced. FPGA engine profiles select a repository-relative `evaluation_file` alongside `search_config`. Standalone type profiles also select an `evaluation_file`.
+A `.nnue.json` file is the sole tracked source of the quantized material, piece-square, and NNUE parameters for a build. Files live under `hardware/data/evaluation/`, with `baseline.nnue.json` selected by default. FPGA engine profiles select a repository-relative `evaluation_file` alongside `search_config`. Standalone type profiles also select an `evaluation_file`.
 
-The file contains `metadata`, `architecture`, `weights`, `material`, and `pst`. Metadata identifies the model and may record its training run and selected checkpoint step. There is no version field. Architecture declares the relative piece-square input, accumulator size and activation name, linear output with inclusive piece-count bucket ranges, and evaluation units and phase endpoints. Unsupported architectures or dtypes fail validation. Hardware execution parallelism and accumulator cache capacity are build choices, separate from the model.
+The file contains `metadata`, `architecture`, `weights`, `material`, and `pst`. Metadata identifies the model and may record its training run and contributing checkpoint steps. There is no version field. Architecture declares the relative piece-square input, accumulator size and activation name, linear output with inclusive piece-count bucket ranges, and evaluation units and phase endpoints. Unsupported architectures or dtypes fail validation. Hardware execution parallelism and accumulator cache capacity are build choices, separate from the model.
 
 ## Integer Encoding and Order
 

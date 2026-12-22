@@ -47,7 +47,7 @@ These commands also accept `--config <path>`. Omit `--run` to select the latest 
 
 Despite its name, `engine-commit` writes a file; it does not create a Git commit. The destination defaults to `hardware/data/evaluation/<run-name>.nnue.json`; use `--output <path.nnue.json>` to choose another path. Select the exported model explicitly with the FPGA engine configuration's `evaluation_file`; export does not change that selection. Without `--run`, export requires the latest run to be complete. An explicit run can export saved parameters or its best checkpoint. Use a model compatible with the current RTL, review the exported model, and run [build and verification](build-test-synthesis.md) before deploying them.
 
-Runs contain `report.json`, `metrics.jsonl`, `latest.pt` for resuming, `best.pt` for the checkpoint selected by validation loss, and `parameters.json` after successful completion.
+Runs contain `report.json`, `metrics.jsonl`, `latest.pt` for resuming, `best.pt` for the lowest-loss individual checkpoint, and `parameters.json` for export. Training validates and saves the average of the last seven numbered checkpoints, or uses `best.pt` if fewer are available.
 
 ## Measure Training Speed
 

@@ -85,22 +85,78 @@ def export_values(parameters: dict, suffix: str = "") -> tuple[list[int], dict[s
     return material, pst
 
 
-def load_run_parameters(run: Path) -> tuple[dict, str]:
-    """Load exported parameters or recover them from a run's best checkpoint."""
-    parameter_path = run / "parameters.json"
-    if parameter_path.is_file():
-        return json.loads(parameter_path.read_text(encoding="utf-8")), "exported parameters"
-    checkpoint_path = run / "best.pt"
-    if not checkpoint_path.is_file():
-        raise FileNotFoundError(f"run has neither parameters.json nor best.pt: {run.name}")
+def numbered_checkpoints(run: Path) -> list[tuple[int, Path]]:
+    """List training snapshots in numerical step order."""
+    numbered = []
+    for path in run.glob("checkpoint-*.pt"):
+        match = re.fullmatch(r"checkpoint-(\d+)\.pt", path.name)
+        if match:
+            numbered.append((int(match[1]), path))
+    return sorted(numbered)
+
+
+def average_checkpoints(checkpoints: list[tuple[int, Path]]) -> dict:
+    """Average full-precision model weights from a nonempty set of snapshots."""
     import torch
 
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    steps, paths = zip(*checkpoints)
+    averaged = torch.load(paths[0], map_location="cpu", weights_only=True)["model"]
+    for path in paths[1:]:
+        state = torch.load(path, map_location="cpu", weights_only=True)["model"]
+        if state.keys() != averaged.keys():
+            raise ValueError(f"incompatible model state in {path.name}")
+        for name, value in state.items():
+            total = averaged[name]
+            if value.shape != total.shape or value.dtype != total.dtype:
+                raise ValueError(f"incompatible {name} in {path.name}")
+            if total.is_floating_point():
+                total.add_(value)
+            elif not torch.equal(total, value):
+                raise ValueError(f"inconsistent {name} in {path.name}")
+    for value in averaged.values():
+        if value.is_floating_point():
+            value.div_(len(paths))
+    return {"model": averaged, "averaged_steps": list(steps)}
+
+
+def load_run_parameters(run: Path, average_last: int | None = None) -> tuple[dict, str]:
+    """Load saved parameters or recover them from the selected checkpoints."""
+    import torch
+
+    parameter_path = run / "parameters.json"
+    if average_last is not None:
+        if average_last < 1:
+            raise ValueError("average-last must be positive")
+        numbered = numbered_checkpoints(run)
+        if average_last > len(numbered):
+            raise ValueError(f"requested {average_last} checkpoints but {run.name} has {len(numbered)}")
+        checkpoint = average_checkpoints(numbered[-average_last:])
+        source = f"average of steps {', '.join(map(str, checkpoint['averaged_steps']))}"
+    elif parameter_path.is_file():
+        return json.loads(parameter_path.read_text(encoding="utf-8")), "exported parameters"
+    else:
+        checkpoint_path = run / "best.pt"
+        if not checkpoint_path.is_file():
+            raise FileNotFoundError(f"run has neither parameters.json nor best.pt: {run.name}")
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+        source = "best checkpoint"
+    return model_parameters(checkpoint_model(checkpoint), checkpoint), source
+
+
+def checkpoint_model(checkpoint: dict) -> EvaluationModel:
+    """Restore and project a checkpoint for quantized evaluation and export."""
     state = checkpoint["model"]
     output_buckets = int(state["output_weights"].shape[0])
     model = EvaluationModel(output_buckets=output_buckets)
     model.load_state_dict(state)
     model.project_parameters()
+    return model
+
+
+def model_parameters(model: EvaluationModel, checkpoint: dict) -> dict:
+    """Collect projected parameters and their source steps for deployment."""
+    import torch
+
     material = model.material_cp().detach().cpu()
     pst = model.pst_cp().detach().cpu()
     endgame_material = model.material_endgame_cp().detach().cpu()
@@ -119,15 +175,16 @@ def load_run_parameters(run: Path) -> tuple[dict, str]:
         "nnue": {
             "encoding": "relative-2x6x64",
             "output_units": "pawn/128",
-            "output_buckets": output_buckets,
+            "output_buckets": model.output_buckets,
             "accumulator_bias": model.accumulator_bias.detach().cpu().tolist(),
             "feature_weights": model.feature_weights.detach().cpu().round()
                 .clamp(-2, 1).to(torch.int8).tolist(),
             "output_weights": model.output_weights.detach().cpu().tolist(),
             "output_bias": model.output_bias.detach().cpu().tolist(),
         },
-        "best_step": checkpoint.get("step"),
-    }, "best checkpoint"
+        **({"averaged_steps": checkpoint["averaged_steps"]}
+           if "averaged_steps" in checkpoint else {"best_step": checkpoint.get("step")}),
+    }
 
 
 def _clamp_output_weight(value: float) -> int:
@@ -268,8 +325,13 @@ def export_model(parameters: dict, name: str) -> dict:
             ranges.append([count, count])
         else:
             ranges[bucket][1] = count
+    metadata = {"name": name, "training_run": name}
+    if "averaged_steps" in parameters:
+        metadata["averaged_steps"] = parameters["averaged_steps"]
+    else:
+        metadata["best_step"] = parameters.get("best_step")
     document = {
-        "metadata": {"name": name, "training_run": name, "best_step": parameters.get("best_step")},
+        "metadata": metadata,
         "architecture": architecture(NNUE_ACCUMULATORS, ranges),
         "weights": {
             "accumulator": {"weights": tensor(words(feature, 2, NNUE_ACCUMULATORS), 2),
@@ -285,9 +347,12 @@ def export_model(parameters: dict, name: str) -> dict:
     return document
 
 
-def commit_parameters(run: Path, dry_run: bool = False, output: Path | None = None) -> None:
+def commit_parameters(
+    run: Path, dry_run: bool = False, output: Path | None = None,
+    *, average_last: int | None = None,
+) -> None:
     """Save one validated deployment file without changing FPGA model selection."""
-    parameters, source = load_run_parameters(run)
+    parameters, source = load_run_parameters(run, average_last)
     _require_matching_rtl()
     document = export_model(parameters, run.name)
     destination = Path(output) if output is not None else EVALUATION_ROOT / f"{run.name}.nnue.json"
