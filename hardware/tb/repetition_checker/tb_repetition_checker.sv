@@ -9,7 +9,7 @@ module tb_repetition_checker;
     logic flush = 1'b0;
     logic history_reset, history_write, init_start;
     ZobristKey history_key;
-    logic init_busy, init_done, init_failed;
+    logic init_done;
     logic line_write_valid;
     ThreadID line_write_thread;
     PlyIndex line_write_ply;
@@ -32,7 +32,7 @@ module tb_repetition_checker;
     repetition_checker #(.SEARCH_THREAD_COUNT(2), .SEARCH_STACK_DEPTH(8)) dut (
         .clk, .rst_n, .flush,
         .active_history_reset(history_reset), .active_history_write(history_write), .active_history_key(history_key),
-        .init_start, .init_busy, .init_done, .init_failed,
+        .init_start, .init_done,
         .line_write_valid, .line_write_thread, .line_write_ply, .line_write_key,
         .req_valid, .req_thread, .req_ply, .req_start_ply, .req_epoch, .req_key,
         .resp_valid, .resp_thread, .resp_epoch, .resp_previous_count, .resp_is_draw
@@ -52,7 +52,7 @@ module tb_repetition_checker;
     task automatic cancel_fast_lookup(input int cancel_kind);
         @(negedge clk);
         req_valid = 1;
-        req_ply = 0;
+        req_ply = 2;
         req_start_ply = 0;
         req_key = 64'h7777;
         @(negedge clk);
@@ -71,8 +71,8 @@ module tb_repetition_checker;
             check(!resp_valid, "history change cancels coincident lookup");
         end
         if (cancel_kind != 2) initialize();
-        else wait (init_done || init_failed);
-        request(0, 0, 0, 64'h7777, 0,
+        else wait (init_done);
+        request(0, 2, 0, 64'h7777, 1,
             "lookup uses rebuilt history");
     endtask
 
@@ -84,8 +84,8 @@ module tb_repetition_checker;
     task automatic initialize;
         @(negedge clk); init_start = 1;
         @(negedge clk); init_start = 0;
-        wait (init_done || init_failed);
-        check(init_done && !init_failed, "static construction completes collision-free");
+        wait (init_done);
+        check(!dut.history_scan_mode, "static construction completes collision-free");
     endtask
 
     task automatic line_sample(input int thread_id, input int ply, input ZobristKey key);
@@ -114,7 +114,7 @@ module tb_repetition_checker;
                     @(negedge clk);
                     req_valid = 1;
                     req_thread = ThreadID'(index & 1);
-                    req_ply = PlyIndex'((index >= 2) ? 1 : 0);
+                    req_ply = PlyIndex'((index >= 2) ? 1 : 2);
                     req_start_ply = 0;
                     req_key = (index == 0) ? 64'h1111
                         : (index == 1) ? 64'h9999
@@ -132,8 +132,8 @@ module tb_repetition_checker;
                     check(resp_valid, "burst response has no pipeline bubble");
                     check(resp_epoch == 4'(received), "burst response order");
                     case (received)
-                        1: check(resp_previous_count == 2, "burst root hit count");
-                        2: check(resp_previous_count == 0, "burst root miss count");
+                        1: check(resp_previous_count == 2, "burst even-parity hit count");
+                        2: check(resp_previous_count == 0, "burst even-parity miss count");
                         3: check(resp_previous_count == 2, "burst odd-parity hit count");
                         4: check(resp_previous_count == 0, "burst odd-parity miss count");
                     endcase
@@ -152,8 +152,8 @@ module tb_repetition_checker;
         // Seed the registered retry input before its sampling edge.
         @(negedge clk); dut.init_seed = '1;
         @(negedge clk);
-        wait (init_done || init_failed);
-        check(init_done && !init_failed, "exhausted hash still initializes exact history lookup");
+        wait (init_done);
+        check(dut.history_scan_mode, "exhausted hash selects exact history lookup");
     endtask
 
     // Different threads can queue lookups while a history RAM scan is active.
@@ -162,7 +162,7 @@ module tb_repetition_checker;
         logic [1:0] seen = '0;
         fork
             begin
-                @(negedge clk); req_valid = 1; req_thread = 0; req_ply = 0;
+                @(negedge clk); req_valid = 1; req_thread = 0; req_ply = 2;
                 req_start_ply = 0; req_key = 64'hffff00000000; req_epoch = 1;
                 @(negedge clk); req_thread = 1; req_ply = 1;
                 req_key = 64'hffff0000; req_epoch = 2;
@@ -201,15 +201,15 @@ module tb_repetition_checker;
         repeat (3) @(negedge clk);
         rst_n = 1'b1;
 
-        // A,B,A,B,A(root): excluding the root leaves two prior root-parity A positions.
+        // A descendant counts the root along with earlier same-parity positions.
         history_sample(64'h1111, 1);
         history_sample(64'h2222, 0);
         history_sample(64'h1111, 0);
         history_sample(64'h2222, 0);
         history_sample(64'h1111, 0);
         initialize();
-        request(0, 0, 0, 64'h1111, 2, "pre-root threefold");
-        request(1, 0, 0, 64'h9999, 0, "no occurrence");
+        request(0, 2, 0, 64'h1111, 2, "saturated active history");
+        request(1, 2, 0, 64'h9999, 0, "no occurrence");
         request_burst();
 
         line_sample(0, 1, 64'haaaa);
@@ -245,7 +245,7 @@ module tb_repetition_checker;
         check(!resp_valid, "flush discards in-flight response");
 
         // The even-parity keys share every hash index but must remain distinct.
-        // X,Y,Z,Y,X,Y(root) also checks duplicate counts and root exclusion.
+        // X,Y,Z,Y,X,Y(root) also checks saturation of duplicate counts.
         history_sample(64'hffff, 1);
         history_sample(64'hffff00000000, 0);
         history_sample(64'hffff0000, 0);
@@ -253,7 +253,7 @@ module tb_repetition_checker;
         history_sample(64'hffff, 0);
         history_sample(64'hffff00000000, 0);
         initialize_exhausted_hash();
-        request(0, 0, 0, 64'hffff00000000, 2, "scan excludes current root");
+        request(0, 2, 0, 64'hffff00000000, 2, "scan saturates repeated root hits");
         request(1, 1, 0, 64'hffff, 2, "scan counts repeated even-parity key");
         request(0, 1, 0, 64'hffff0000, 1, "scan distinguishes colliding full keys");
         request(1, 1, 0, 64'hffff00000000, 0, "scan respects side parity");
@@ -277,7 +277,7 @@ module tb_repetition_checker;
 
         history_sample(64'h7777, 1);
         initialize();
-        request(0, 0, 0, 64'h7777, 0, "new history restores normal table lookup");
+        request(0, 2, 0, 64'h7777, 1, "new history restores normal table lookup");
         for (int kind = 0; kind < 3; kind++) cancel_fast_lookup(kind);
 
         $display("Pass Count: %0d", pass_count);

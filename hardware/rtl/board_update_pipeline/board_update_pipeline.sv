@@ -405,6 +405,18 @@ module board_update_pipeline #(
         return effects;
     endfunction : decode_push_effects
 
+    // A king move, rook move or rook capture permanently clears the
+    // corresponding right. Board mutation and hashing use the same rule.
+    function automatic CastlingRights castling_after_move(
+        input CastlingRights rights, input Position from_pos, input Position to_pos
+    );
+        if (from_pos == 4  || from_pos == 7  || to_pos == 7)  rights.white_kingside = 1'b0;
+        if (from_pos == 4  || from_pos == 0  || to_pos == 0)  rights.white_queenside = 1'b0;
+        if (from_pos == 60 || from_pos == 63 || to_pos == 63) rights.black_kingside = 1'b0;
+        if (from_pos == 60 || from_pos == 56 || to_pos == 56) rights.black_queenside = 1'b0;
+        return rights;
+    endfunction
+
     task automatic plan_side_delta(
         input FullBoard old_board,
         input Color new_turn,
@@ -582,7 +594,7 @@ module board_update_pipeline #(
     // registered inputs without increasing end-to-end pipeline latency.
     always_comb begin
         automatic BoardUpdatePipelineCtx in = captured_ctx;
-        automatic MoveEffects check_effects = MoveEffects'('0);
+        automatic MoveEffects check_effects = move_effects;
 
         check_empty_mask_d = 64'd0;
         check_mover_mask_d = 64'd0;
@@ -590,7 +602,6 @@ module board_update_pipeline #(
         check_mover_tile_d = EMPTY_TILE;
         check_mover_color_d = in.board.turn;
         if (in.board_op == BOARD_PUSH_MOVE_OP || in.board_op == BOARD_COMMIT_MOVE_OP) begin
-            check_effects = decode_push_effects(in.board, in.move);
             check_empty_mask_d[check_effects.from_pos] = 1'b1;
             check_mover_mask_d[check_effects.to_pos] = 1'b1;
             check_mover_tile_d = check_effects.placed_tile;
@@ -636,7 +647,7 @@ module board_update_pipeline #(
                 automatic Position ep_capture_pos = effects.ep_capture_pos;
                 automatic Position rook_to = effects.rook_to;
                 automatic Tile captured_tile = is_ep ? Tile'({captured_color, PAWN}) : destination_tile;
-                automatic CastlingRights next_castle = in.board.castling_rights;
+                automatic CastlingRights next_castle;
                 automatic logic next_has_ep;
                 automatic BoardFile next_ep_file = get_file(to_pos);
 
@@ -653,10 +664,7 @@ module board_update_pipeline #(
                     plan.enable[2] = (captured_tile.piece_type != NULL_PIECE);
                 end
 
-                if (from_pos == Position'('d4)  || from_pos == Position'('d7)  || to_pos == Position'('d7))  next_castle.white_kingside = 1'b0;
-                if (from_pos == Position'('d4)  || from_pos == Position'('d0)  || to_pos == Position'('d0))  next_castle.white_queenside = 1'b0;
-                if (from_pos == Position'('d60) || from_pos == Position'('d63) || to_pos == Position'('d63)) next_castle.black_kingside = 1'b0;
-                if (from_pos == Position'('d60) || from_pos == Position'('d56) || to_pos == Position'('d56)) next_castle.black_queenside = 1'b0;
+                next_castle = castling_after_move(in.board.castling_rights, from_pos, to_pos);
                 next_has_ep = moving_tile.piece_type == PAWN
                     && ((moved_color == WHITE
                             && get_rank(from_pos) == BoardRank'(1)
@@ -893,8 +901,8 @@ module board_update_pipeline #(
             + ((pst_endgame_delta[0] + pst_endgame_delta[1])
                 + (pst_endgame_delta[2] + pst_endgame_delta[3]));
 
-        // Preserve pass-through for unspecified operations; unique without default would make them don't-cares.
-        case (in.board_op)
+        // Unspecified operations pass through unchanged.
+        unique case (in.board_op)
             BOARD_PUSH_MOVE_OP, BOARD_COMMIT_MOVE_OP: begin
                 automatic MoveEffects effects = move_effects_q;
                 automatic Position from_pos = effects.from_pos;
@@ -909,7 +917,7 @@ module board_update_pipeline #(
                 automatic Position ep_capture_pos = effects.ep_capture_pos;
                 automatic Position rook_from = effects.rook_from;
                 automatic Position rook_to = effects.rook_to;
-                automatic CastlingRights next_castle = in.board.castling_rights;
+                automatic CastlingRights next_castle;
                 automatic logic next_has_ep;
                 automatic BoardFile next_ep_file = get_file(to_pos);
                 automatic HalfmoveClock next_halfmove;
@@ -939,10 +947,7 @@ module board_update_pipeline #(
                 out.move_record.ep_file = in.board.ep_file;
                 out.move_record.halfmove_clock = in.board.halfmove_clock;
 
-                if (from_pos == Position'('d4)  || from_pos == Position'('d7)  || to_pos == Position'('d7))  next_castle.white_kingside = 1'b0;
-                if (from_pos == Position'('d4)  || from_pos == Position'('d0)  || to_pos == Position'('d0))  next_castle.white_queenside = 1'b0;
-                if (from_pos == Position'('d60) || from_pos == Position'('d63) || to_pos == Position'('d63)) next_castle.black_kingside = 1'b0;
-                if (from_pos == Position'('d60) || from_pos == Position'('d56) || to_pos == Position'('d56)) next_castle.black_queenside = 1'b0;
+                next_castle = castling_after_move(in.board.castling_rights, from_pos, to_pos);
 
                 next_has_ep = zobrist_new_ep_valid_q;
                 next_halfmove = (is_ep || destination_tile.piece_type != NULL_PIECE || moving_tile.piece_type == PAWN)
@@ -1041,6 +1046,7 @@ module board_update_pipeline #(
                 out = BoardUpdatePipelineCtx'('dx);
                 out.board_op = in.board_op;
             end
+            default: begin end
         endcase
 
         // Decode each lane once per square, sharing the board mutation muxes

@@ -52,7 +52,6 @@
 `endif
             search_active_thread_count <= ThreadCount'(0);
             search_base_ms <= SearchTimeBase'(0);
-            search_soft_ms <= TimeType'(0);
             search_next_depth_ms <= TimeType'(0);
             search_hard_ms <= TimeType'(0);
             time_setup_start <= 1'b0;
@@ -190,17 +189,9 @@
                 nnue_delta_busy <= 1'b0;
             end
 
-            if (move_history_update_valid && move_history_update_ready) begin
-                automatic logic cleared_history_update;
-
-                cleared_history_update = 1'b0;
-                for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
-                    if (!cleared_history_update && history_update_pending[tid]) begin
-                        history_update_pending[tid] <= 1'b0;
-                        cleared_history_update = 1'b1;
-                    end
-                end
-            end
+            // Retire exactly the thread chosen by the history request arbiter.
+            if (move_history_update_valid && move_history_update_ready)
+                history_update_pending[move_history_update_thread] <= 1'b0;
 
             // A Kill or New Game can retire a search while an external-memory
             // response is still returning. Accept only the response belonging
@@ -641,7 +632,6 @@
                 CTRL_SEARCH_TIME_WAIT: begin
                     if (time_management_done) begin
                         search_base_ms <= allocated_base_ms;
-                        search_soft_ms <= allocated_soft_ms;
                         search_next_depth_ms <= allocated_next_depth_ms;
                         search_hard_ms <= allocated_hard_ms;
                         repetition_init_start <= 1'b1;
@@ -650,29 +640,10 @@
                 end
 
                 CTRL_REPETITION_INIT: begin
-                    if (repetition_init_failed) begin
-                        resp_reg <= EngineControllerResponse'('0);
-                        resp_reg.error <= 1'b1;
-                        resp_reg.end_reason <= ENGINE_END_ERROR;
-                        state <= CTRL_RESPOND;
-                    // A repeated search starts from INIT_READY; wait for the
-                    // one-cycle start pulse to be consumed before accepting done.
-                    end else if (repetition_init_done && !repetition_init_start) begin
-                        repetition_req_valid <= 1'b1;
-                        repetition_req_thread <= ThreadID'(0);
-                        repetition_req_ply <= PlyIndex'(0);
-                        repetition_req_start_ply <= PlyIndex'(0);
-                        repetition_req_key <= active_zobrist_key;
-                        state <= CTRL_REPETITION_ROOT_WAIT;
-                    end
-                end
-
-                CTRL_REPETITION_ROOT_WAIT: begin
-                    if (repetition_resp_valid && repetition_resp_epoch == repetition_epoch) begin
-                        // Root searches select a move even when a draw can be claimed.
-                        // Keep the complete history available to descendant probes.
+                    // Wait until the checker consumes start, since done may
+                    // still reflect an earlier search. Only descendants probe.
+                    if (repetition_init_done && !repetition_init_start)
                         state <= CTRL_SEARCH_ITER_START;
-                    end
                 end
 
                 CTRL_SEARCH_ITER_START: begin

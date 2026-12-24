@@ -20,11 +20,10 @@ from tests.live_fpga.session import FPGAUCIError, FPGAUCISession
 
 NODES_RE = re.compile(r"\bnodes\s+(\d+)\b")
 SCORE_RE = re.compile(r"\bscore\s+(cp|mate)\s+(-?\d+)\b")
-PERFT_RE = re.compile(r"(?:Nodes searched:\s*|\bnodes\s+)(\d+)\b", re.IGNORECASE)
+PERFT_RE = re.compile(r"^Nodes searched:\s*(\d+)\b", re.IGNORECASE)
 MOVE_RE = re.compile(r"^(?:[a-h][1-8][a-h][1-8][qrbn]?|0000)$")
 
 
-SANITY_DEPTH = 6
 SANITY_REPETITION_DEPTH = 8
 SANITY_FIFTY_MOVE_TIME_MS = 100
 SANITY_MOVETIME_MS = 250
@@ -214,8 +213,7 @@ def run_sanity(depth: int, startup_timeout: float, search_timeout: float, verbos
     with FPGAUCISession(port=port, verbose=verbose) as engine:
         engine.initialize(startup_timeout)
         for case in SANITY_POSITIONS:
-            # Isolate timing cases while fixed-depth determinism awaits a UCI
-            # capability query that can confirm a single search thread.
+            # Clear table and ordering history so each timing case starts cold.
             engine.new_game(startup_timeout)
             _, _, elapsed_seconds = _search(engine, case.fen, f"go movetime {SANITY_MOVETIME_MS}", search_timeout)
             elapsed_ms = elapsed_seconds * 1000
@@ -253,8 +251,7 @@ def run_sanity(depth: int, startup_timeout: float, search_timeout: float, verbos
         f"sanity: movetime {timing_passes}/{len(SANITY_POSITIONS)} passed; "
         f"repetition avoid {winning_passes}/{len(winning_cases)} passed; "
         f"repetition take {losing_passes}/{len(losing_cases)} passed; "
-        f"fifty-move {len(FIFTY_MOVE_CASES) - len(fifty_move_failure_names)}/{len(FIFTY_MOVE_CASES)} passed; "
-        "reset determinism disabled"
+        f"fifty-move {len(FIFTY_MOVE_CASES) - len(fifty_move_failure_names)}/{len(FIFTY_MOVE_CASES)} passed"
     )
     return 1 if timing_failures or repetition_failures or fifty_move_failures else 0
 
@@ -268,11 +265,8 @@ def run_perft(startup_timeout: float, search_timeout: float, verbose: bool, port
             engine.send("position fen " + case.fen)
             engine.send(f"go perft {case.depth}")
             result = engine.wait_for(lambda line: line.lower().startswith("nodes searched:"), search_timeout, f"perft {case.name}")
-            actual = None
-            for line in result.lines:
-                match = PERFT_RE.search(line)
-                if match:
-                    actual = int(match.group(1))
+            match = PERFT_RE.search(result.lines[-1])
+            actual = int(match.group(1)) if match else None
             passed = actual == case.nodes
             if not passed:
                 print(f"FAIL {case.name}: got {actual}, expected {case.nodes}")
@@ -284,7 +278,8 @@ def run_perft(startup_timeout: float, search_timeout: float, verbose: bool, port
 def main(argv: Sequence[str] | None = None) -> int:
     """Run all live hardware checks with shared connection and timeout options."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--depth", type=int, default=SANITY_DEPTH)
+    parser.add_argument("--depth", type=int, default=SANITY_REPETITION_DEPTH,
+                        help="Repetition search depth, raised to the suite minimum if lower.")
     parser.add_argument("--port", help="Serial port, for example COM5 or /dev/ttyUSB0. Defaults to FPGA_CHESS_PORT or USB UART auto-detection.")
     parser.add_argument("--startup-timeout", type=float, default=10.0)
     parser.add_argument("--search-timeout", type=float, default=120.0)

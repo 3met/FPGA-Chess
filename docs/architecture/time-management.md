@@ -14,6 +14,6 @@ A hard timeout interrupts active search and returns the primary thread's last co
 
 After a completed primary iteration, the soft budget adjusts according to the best move's share of root nodes, move stability, and score drops. A single legal root move receives a shorter soft budget. The soft budget never exceeds the hard deadline.
 
-The primary thread stops at a completed iteration when the soft deadline is reached, and avoids starting another depth when too little of that budget remains. Helper threads do not control soft stopping or the published result.
+After each completed iteration, the primary thread starts another depth only if elapsed time is below the configured fraction of the capped soft budget. Helper threads do not control this decision or the published result.
 
 The [time-management module](../modules/time-management.md) measures elapsed time and computes budgets; the [search controller](../modules/search-controller.md) enforces stopping and selects the result.

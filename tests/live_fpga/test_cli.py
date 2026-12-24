@@ -11,7 +11,6 @@ from tests.live_fpga.positions import (
     SANITY_POSITIONS,
 )
 from tests.live_fpga.cli import (
-    SANITY_DEPTH,
     SANITY_FIFTY_MOVE_TIME_MS,
     SANITY_MOVETIME_MS,
     SANITY_MOVETIME_TOLERANCE_MS,
@@ -139,61 +138,33 @@ class LiveFPGAPositionTests(unittest.TestCase):
 
 class SanitySuiteTests(unittest.TestCase):
     def test_sanity_resets_before_each_movetime_search(self):
-        calls = []
+        """The TT must be cleared between timing cases, including consecutive searches."""
+        engine = MagicMock()
+        engine.__enter__.return_value = engine
         events = []
+        engine.new_game.side_effect = lambda timeout: events.append("new game")
         expected_seconds = (SANITY_MOVETIME_MS - DEFAULT_MOVE_OVERHEAD_MS) / 1000
 
-        class Engine:
-            def __init__(self, **_kwargs):
-                self.initialize_calls = []
-                self.new_game_calls = []
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                return False
-
-            def initialize(self, timeout):
-                self.initialize_calls.append(timeout)
-                events.append(("initialize", timeout))
-
-            def new_game(self, timeout):
-                self.new_game_calls.append(timeout)
-                events.append(("new_game", timeout))
-
-        engine = Engine()
-
         def search(_engine, fen, go, timeout):
-            calls.append((fen, go, timeout))
-            events.append(("search", fen, go, timeout))
-            return 100 + len(calls), "e2e4", expected_seconds
+            """Record the order of searches relative to hardware resets."""
+            events.append((fen, go, timeout))
+            return 100, "e2e4", expected_seconds
 
         with patch("tests.live_fpga.cli.FPGAUCISession", return_value=engine), \
                 patch("tests.live_fpga.cli._search", side_effect=search), \
                 patch("tests.live_fpga.cli._run_repetition_checks", return_value=[]) as repetition, \
                 patch("tests.live_fpga.cli._run_fifty_move_checks", return_value=[]) as fifty_move, \
-                contextlib.redirect_stdout(io.StringIO()) as output:
-            status = run_sanity(SANITY_DEPTH, 10.0, 120.0, False)
+                contextlib.redirect_stdout(io.StringIO()):
+            status = run_sanity(1, 10.0, 120.0, False)
 
         self.assertEqual(status, 0)
-        self.assertEqual(engine.initialize_calls, [10.0])
-        self.assertEqual(engine.new_game_calls, [10.0] * len(SANITY_POSITIONS))
-        self.assertEqual(len(calls), len(SANITY_POSITIONS))
+        engine.initialize.assert_called_once_with(10.0)
         repetition.assert_called_once_with(engine, SANITY_REPETITION_DEPTH, 10.0, 120.0)
         fifty_move.assert_called_once_with(engine, SANITY_FIFTY_MOVE_TIME_MS, 10.0, 120.0)
-        self.assertEqual(events[0], ("initialize", 10.0))
-        for index, case in enumerate(SANITY_POSITIONS):
-            timed = calls[index]
-            self.assertEqual(timed, (case.fen, f"go movetime {SANITY_MOVETIME_MS}", 120.0))
-            self.assertEqual(
-                events[1 + index * 2:1 + index * 2 + 2],
-                [
-                    ("new_game", 10.0),
-                    ("search", *timed),
-                ],
-            )
-        self.assertIn("reset determinism disabled", output.getvalue())
+        self.assertEqual(events, [
+            event for case in SANITY_POSITIONS
+            for event in ("new game", (case.fen, f"go movetime {SANITY_MOVETIME_MS}", 120.0))
+        ])
 
     def test_sanity_rejects_search_outside_movetime_tolerance(self):
         engine = MagicMock()
@@ -211,7 +182,7 @@ class SanitySuiteTests(unittest.TestCase):
                 patch("tests.live_fpga.cli._run_repetition_checks", return_value=[]), \
                 patch("tests.live_fpga.cli._run_fifty_move_checks", return_value=[]), \
                 contextlib.redirect_stdout(output):
-            status = run_sanity(SANITY_DEPTH, 10.0, 120.0, False)
+            status = run_sanity(SANITY_REPETITION_DEPTH, 10.0, 120.0, False)
 
         self.assertEqual(status, 1)
         self.assertIn(

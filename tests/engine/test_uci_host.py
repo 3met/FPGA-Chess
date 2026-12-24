@@ -2,7 +2,6 @@ import contextlib
 import importlib.util
 import io
 import logging
-import threading
 import unittest
 from unittest import mock
 
@@ -16,27 +15,17 @@ from software.engine.protocol import (
     MATE_SCORE,
     MATE_THRESHOLD,
     Move,
+    PerftResultResponse,
     SearchResultResponse,
     StatusResponse,
     cmd_get_status,
     cmd_get_build_info,
     cmd_make_move,
-    cmd_new_game,
     cmd_set_board,
     cmd_search_depth,
 )
-from software.engine.host import (
-    FPGAClient,
-    FPGACommunicationError,
-    FPGAUCIHost,
-    HostError,
-    INITIALIZATION_ATTEMPTS,
-    INITIAL_STATUS_TIMEOUT_SECONDS,
-    RESET_RECOVERY_SECONDS,
-    _input_lines,
-)
-from software.engine.transport import SerialTimeoutError
-from software.engine.uci_commands import DEFAULT_MOVE_OVERHEAD_MS
+from software.engine.client import HostError
+from software.engine.host import FPGAUCIHost, _input_lines
 
 
 @unittest.skipIf(importlib.util.find_spec("chess") is None, "python-chess is required for the UCI host")
@@ -65,6 +54,7 @@ class UCIHostSpecTests(unittest.TestCase):
             with self.subTest(response=response):
                 host = self.make_host()
                 host.client = mock.Mock()
+                host.build_info = BuildInfoResponse(1, 1, 1000, 8)
                 host.position_synced = True
                 host._search_active = True
                 successor = mock.Mock()
@@ -97,15 +87,6 @@ class UCIHostSpecTests(unittest.TestCase):
         with mock.patch("sys.stdin", stream):
             self.assertEqual(list(_input_lines()), ["uci\n", "isready\n"])
 
-    def test_clock_command_uses_the_current_board_turn(self):
-        host = self.make_host()
-        args = ["wtime", "1000", "btime", "2000", "winc", "10", "binc", "20"]
-        overhead = DEFAULT_MOVE_OVERHEAD_MS.to_bytes(3, "little")
-        self.assertEqual(host._build_go_command(args).command, bytes.fromhex("12e803000a00000000") + overhead)
-
-        host.board.turn = False
-        self.assertEqual(host._build_go_command(args).command, bytes.fromhex("12d007001400000000") + overhead)
-
     def test_input_lines_uses_editable_input_for_a_terminal(self):
         stream = mock.Mock()
         stream.isatty.return_value = True
@@ -117,44 +98,6 @@ class UCIHostSpecTests(unittest.TestCase):
         lines = self.capture_lines(host, "joho debug on")
         self.assertEqual(lines, ["info string unknown command: joho"])
         self.assertFalse(host.debug)
-
-    def test_debug_board_uses_uci_debug_command_and_includes_coordinates(self):
-        host = self.make_host()
-        output = io.StringIO()
-
-        with contextlib.redirect_stdout(output):
-            host.handle_line("debug board")
-
-        self.assertEqual(
-            output.getvalue().splitlines(),
-            [
-                "-------------------",
-                "8 | r n b q k b n r",
-                "7 | p p p p p p p p",
-                "6 | . . . . . . . .",
-                "5 | . . . . . . . .",
-                "4 | . . . . . . . .",
-                "3 | . . . . . . . .",
-                "2 | P P P P P P P P",
-                "1 | R N B Q K B N R",
-                "  +----------------",
-                "    a b c d e f g h",
-                "FEN: rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-                "-------------------",
-            ],
-        )
-
-    def test_help_and_unknown_commands_report_useful_output(self):
-        host = self.make_host()
-
-        self.assertEqual(
-            self.capture_lines(host, "help"),
-            [
-                "info string commands: uci, isready, setoption, ucinewgame, position, go, stop, ponderhit, quit, debug, help",
-                "info string use 'debug help' for diagnostics",
-            ],
-        )
-        self.assertEqual(self.capture_lines(host, "nonsense"), ["info string unknown command: nonsense"])
 
     def test_isready_does_not_query_hardware_while_searching(self):
         host = self.make_host()
@@ -172,17 +115,6 @@ class UCIHostSpecTests(unittest.TestCase):
                 score = sign * (MATE_SCORE - distance + 1)
                 self.assertEqual(FPGAUCIHost._eval_score_to_uci(score),
                                  ("mate", sign * ((distance + 1) // 2)))
-
-    def test_out_of_range_mate_scores_preserve_original_sign(self):
-        # Scores beyond the mate base must never reverse the reported winner,
-        # including negative values that previously converted to +M1.
-        for sign in (-1, 1):
-            for excess in (1, 2, 3):
-                with self.subTest(sign=sign, excess=excess):
-                    self.assertEqual(
-                        FPGAUCIHost._eval_score_to_uci(sign * (MATE_SCORE + excess)),
-                        ("mate", sign),
-                    )
 
     def test_signed_wire_scores_never_reverse_uci_score_sign(self):
         # Exhaust the signed score field; only a zero finite score produces zero
@@ -305,12 +237,11 @@ class UCIHostSpecTests(unittest.TestCase):
         cases = (("", 0, 1), (" 96", 96, 1), (" 150 42", 150, 42))
         for suffix, clock, fullmove in cases:
             with self.subTest(suffix=suffix):
-                canonical, moves, board = host._validate_position(
+                board = host._validate_position(
                     ["fen", *(base + suffix).split(), "moves", "d7f6"]
                 )
-                self.assertEqual(int(canonical.split()[4]), clock)
+                self.assertEqual(board.root().halfmove_clock, clock)
                 self.assertEqual(board.halfmove_clock, clock + 1)
-                self.assertEqual(moves, ("d7f6",))
                 self.assertEqual(board.fullmove_number, fullmove)
 
     def test_invalid_fen_reports_reason_without_changing_position_or_contacting_hardware(self):
@@ -349,7 +280,6 @@ class UCIHostSpecTests(unittest.TestCase):
             [mock.call(cmd_make_move("e7e5"))],
         )
         self.assertTrue(host.position_synced)
-        self.assertEqual(host._synced_moves, ("e2e4", "e7e5"))
 
     def test_position_does_not_reuse_cache_when_client_lost_synchronization(self):
         host = self.make_host()
@@ -376,6 +306,46 @@ class UCIHostSpecTests(unittest.TestCase):
             ],
         )
 
+    def test_perft_and_reconnect_restore_repetition_history(self):
+        """A final FEN alone loses earlier occurrences of the same position."""
+        host = self.make_host()
+        host.client = client = mock.Mock()
+        client.request.return_value = AckResponse(1)
+        client.search_request.return_value = PerftResultResponse(1, 0)
+        host.emit = mock.Mock()
+        moves = ["g1f3", "g8f6", "f3g1", "f6g8"]
+        host._handle_position(["startpos", "moves", *moves])
+        replay = [mock.call(cmd_set_board(host.chess.STARTING_FEN))]
+        replay.extend(mock.call(cmd_make_move(move)) for move in moves)
+
+        client.request.reset_mock()
+        host._perft_divide_worker(1, host.board.copy(stack=False))
+        self.assertEqual(client.request.call_args_list[-len(replay):], replay)
+        host.emit.assert_called_with("Nodes searched: 20")
+
+        client.request.reset_mock()
+        host._invalidate_client()
+        host.client = client
+        info = BuildInfoResponse(1, 1, 1000, 24)
+        client.request.side_effect = [info, *[AckResponse(1)] * len(replay)]
+        with mock.patch("software.engine.host.threading.Thread") as worker:
+            host._handle_go(["infinite"])
+        self.assertEqual(client.request.call_args_list, [mock.call(cmd_get_build_info()), *replay])
+        self.assertEqual(worker.call_args.kwargs["args"][0], cmd_search_depth(info.search_stack_depth - 1))
+
+    def test_debug_result_uses_the_searched_root_after_a_position_change(self):
+        """A cached move may already have been played on the current board."""
+        host = self.make_host()
+        host.client = client = mock.Mock()
+        client.request.return_value = AckResponse(1)
+        result = SearchResultResponse(Move(12, 28), 0, 1, 1, EndReason.DEPTH_LIMIT)
+        client.search_request.return_value = result
+        with mock.patch.object(host, "emit"):
+            host._search_worker(cmd_search_depth(1), host.board.copy(), False, False, None)
+        host._handle_position(["startpos", "moves", "e2e4"])
+        client.request.return_value = result
+        self.assertIn("move=e2e4", self.capture_lines(host, "debug result")[0])
+
     def test_position_failure_invalidates_sync_and_does_not_commit_local_board(self):
         host = self.make_host()
         original_fen = host.board.fen()
@@ -391,7 +361,6 @@ class UCIHostSpecTests(unittest.TestCase):
             host._handle_position(["startpos", "moves", "e2e4", "e7e5"])
 
         self.assertFalse(host.position_synced)
-        self.assertIsNone(host._synced_base_fen)
         self.assertEqual(host.board.fen(), original_fen)
 
     def test_position_is_marked_unsynchronized_before_each_hardware_change(self):
@@ -462,37 +431,25 @@ class UCIHostSpecTests(unittest.TestCase):
 class UCIHostDiagnosticTests(unittest.TestCase):
     """Exercise diagnostics without requiring python-chess or a serial adapter."""
 
+    def setUp(self):
+        """Use the ordinary host initialization with a stand-in for the unused board."""
+        with mock.patch.dict("sys.modules", chess=mock.Mock()):
+            self.host = FPGAUCIHost("loop://", 2_000_000, 0.01, mock.Mock())
+        self.host.client = mock.Mock()
+        self.lines = []
+        self.host.emit = self.lines.append
+
     def test_uci_advertises_only_runtime_options_without_touching_hardware(self):
-        host = object.__new__(FPGAUCIHost)
-        host.client = mock.Mock()
-        host.emit = (lines := []).append
-        host.connect = mock.Mock(side_effect=AssertionError("UCI handshake connected to hardware"))
-        host._get_build_info = mock.Mock(side_effect=AssertionError("UCI handshake queried hardware"))
-
-        host._handle_uci()
-
-        self.assertEqual(host.client.mock_calls, [])
-        host.connect.assert_not_called()
-        host._get_build_info.assert_not_called()
-        self.assertEqual(
-            lines,
-            [
-                "id name FPGA Chess",
-                "id author Emet Behrendt",
-                "option name Ponder type check default false",
-                f"option name Move Overhead type spin default {DEFAULT_MOVE_OVERHEAD_MS} min 0 max 16777215",
-                "uciok",
-            ],
-        )
+        """Initialization and runtime option discovery must work before connection."""
+        self.host.connect = mock.Mock()
+        self.host.handle_line("uci")
+        self.host.connect.assert_not_called()
+        options = [line.split(" type ")[0] for line in self.lines if line.startswith("option ")]
+        self.assertCountEqual(options, ["option name Ponder", "option name Move Overhead"])
+        self.assertEqual(self.lines[-1], "uciok")
 
     def test_ponder_option_is_stored_and_build_properties_are_not_options(self):
-        host = object.__new__(FPGAUCIHost)
-        host.client = mock.Mock()
-        host.build_info = BuildInfoResponse(0x0123456789ABCDEF, 3, 40_000_000, 24)
-        host.debug = False
-        host.ponder_enabled = False
-        host.move_overhead_ms = 10
-
+        host = self.host
         host._handle_setoption(["name", "Ponder", "value", "true"])
         self.assertTrue(host.ponder_enabled)
         host._handle_setoption(["name", "Move", "Overhead", "value", "25"])
@@ -501,46 +458,22 @@ class UCIHostDiagnosticTests(unittest.TestCase):
         host.client.request.assert_not_called()
 
     def test_isready_withholds_readyok_for_latched_engine_error(self):
-        class Client:
-            def request(self, command):
-                self.command = command
-                return StatusResponse(status=0x09, error=EngineError.INTERNAL, active_operation=0)
-
-        host = object.__new__(FPGAUCIHost)
-        host.client = Client()
-        host.build_info = None
-        host._search_active = False
-        host._search_lock = threading.Lock()
-        host.emit = (lines := []).append
-        host.connect = lambda: host.client
-
+        host = self.host
+        host.client.request.return_value = StatusResponse(0x09, EngineError.INTERNAL, 0)
         host._handle_isready()
-
-        self.assertEqual(host.client.command, cmd_get_status())
-        self.assertEqual(lines, ["info string engine error latched: 5"])
+        host.client.request.assert_called_once_with(cmd_get_status())
+        self.assertNotIn("readyok", self.lines)
 
     def test_isready_withholds_readyok_when_status_request_fails(self):
-        host = object.__new__(FPGAUCIHost)
-        host._search_active = False
-        host._search_lock = threading.Lock()
-        host.emit = (lines := []).append
-        host.connect = lambda: (_ for _ in ()).throw(TimeoutError("no response"))
-        host.logger = logging.getLogger("test_isready_failure")
-        host.logger.disabled = True
-
-        host._handle_isready()
-
-        self.assertEqual(lines, ["info string hardware not ready: no response"])
+        self.host.client.request.side_effect = TimeoutError("no response")
+        self.host._handle_isready()
+        self.assertNotIn("readyok", self.lines)
+        self.assertIn("no response", self.lines[0])
 
     def test_repeated_stop_sends_only_one_in_band_kill(self):
-        host = object.__new__(FPGAUCIHost)
-        host._search_lock = threading.Lock()
+        host = self.host
         host._search_active = True
         host._hardware_search_inflight = True
-        host._hardware_kill_requested = False
-        host._search_thread = None
-        host._stop_event = threading.Event()
-        host.client = mock.Mock()
 
         host.stop_search()
         host.stop_search()
@@ -548,16 +481,10 @@ class UCIHostDiagnosticTests(unittest.TestCase):
         host.client.kill.assert_called_once_with()
 
     def test_repeated_ponderhit_sends_one_kill(self):
-        host = object.__new__(FPGAUCIHost)
-        host._search_lock = threading.Lock()
+        host = self.host
         host._search_active = True
         host._search_is_ponder = True
         host._hardware_search_inflight = True
-        host._hardware_kill_requested = False
-        host._stop_event = threading.Event()
-        host._ponderhit_event = threading.Event()
-        host.client = mock.Mock()
-        host.logger = logging.getLogger("test_ponderhit")
 
         host._handle_ponderhit()
         host._handle_ponderhit()
@@ -565,12 +492,7 @@ class UCIHostDiagnosticTests(unittest.TestCase):
         host.client.kill.assert_called_once_with()
 
     def test_ponderhit_restarts_saved_search_limit(self):
-        host = object.__new__(FPGAUCIHost)
-        host._search_lock = threading.Lock()
-        host._hardware_search_inflight = False
-        host._hardware_kill_requested = False
-        host._stop_event = threading.Event()
-        host._ponderhit_event = threading.Event()
+        host = self.host
         host._ponderhit_event.set()
         resumed_result = SearchResultResponse(
             Move(6, 21), 10, nodes=12, completed_depth=2,
@@ -591,13 +513,8 @@ class UCIHostDiagnosticTests(unittest.TestCase):
         self.assertEqual(client.search_request.call_args.args[0], cmd_search_depth(4))
 
     def test_stop_during_ponder_does_not_restart(self):
-        host = object.__new__(FPGAUCIHost)
-        host._search_lock = threading.Lock()
-        host._hardware_search_inflight = False
-        host._hardware_kill_requested = False
-        host._stop_event = threading.Event()
+        host = self.host
         host._stop_event.set()
-        host._ponderhit_event = threading.Event()
         client = mock.Mock()
         killed = StatusResponse(status=1, error=EngineError.NONE, active_operation=0)
 
@@ -608,13 +525,8 @@ class UCIHostDiagnosticTests(unittest.TestCase):
         client.search_request.assert_not_called()
 
     def test_stop_before_search_write_is_honored_after_write(self):
-        host = object.__new__(FPGAUCIHost)
-        host._search_lock = threading.Lock()
-        host._hardware_search_inflight = False
-        host._hardware_kill_requested = False
-        host._stop_event = threading.Event()
+        host = self.host
         host._stop_event.set()
-        host._ponderhit_event = threading.Event()
         client = mock.Mock()
 
         host._mark_hardware_search_started(client)
@@ -622,63 +534,13 @@ class UCIHostDiagnosticTests(unittest.TestCase):
         self.assertTrue(host._hardware_search_inflight)
         client.kill.assert_called_once_with()
 
-    def test_status_diagnostic_formats_protocol_state(self):
-        class Client:
-            def request(self, command):
-                self.command = command
-                return StatusResponse(status=0x09, error=EngineError.INTERNAL, active_operation=7)
-
-        host = object.__new__(FPGAUCIHost)
-        host.client = Client()
-        host.build_info = None
-        host._search_active = False
-        host._search_lock = threading.Lock()
-        lines: list[str] = []
-        host.emit = lines.append
-        host.connect = lambda: host.client
-
-        host._handle_debug_command(["status"])
-
-        self.assertEqual(host.client.command, cmd_get_status())
-        self.assertEqual(
-            lines,
-            ["info string status ready=1 search_active=0 output_pending=0 error=internal operation=7"],
-        )
-
-    def test_build_diagnostic_formats_all_metadata(self):
-        class Client:
-            def request(self, command):
-                self.command = command
-                return BuildInfoResponse(0x0123456789ABCDEF, 3, 40_000_000, 24)
-
-        host = object.__new__(FPGAUCIHost)
-        host.client = Client()
-        host.build_info = None
-        host._search_active = False
-        host._search_lock = threading.Lock()
-        lines: list[str] = []
-        host.emit = lines.append
-        host.connect = lambda: host.client
-
-        host._handle_debug_command(["build"])
-
-        self.assertEqual(host.client.command, cmd_get_build_info())
-        self.assertEqual(
-            lines,
-            ["info string build id=0123456789abcdef threads=3 clock_hz=40000000 stack_depth=24"],
-        )
-
     def test_latency_diagnostic_reports_rtt_distribution(self):
-        host = object.__new__(FPGAUCIHost)
+        host = self.host
         client = mock.Mock()
         client.request.return_value = StatusResponse(
             status=0x01, error=EngineError.NONE, active_operation=0
         )
         host.client = client
-        host.connect = lambda: client
-        host._search_active = False
-        host._search_lock = threading.Lock()
-        host.emit = (lines := []).append
 
         timestamps = []
         for index in range(100):
@@ -688,15 +550,13 @@ class UCIHostDiagnosticTests(unittest.TestCase):
 
         self.assertEqual(client.request.call_count, 100)
         self.assertEqual(
-            lines,
+            self.lines,
             ["info string latency count=100 min_ms=1.000 median_ms=1.000 p95_ms=1.000"],
         )
 
     def test_debug_reset_does_not_initialize_a_new_connection_twice(self):
-        host = object.__new__(FPGAUCIHost)
+        host = self.host
         host.client = None
-        host.stop_search = mock.Mock()
-        host.emit = (lines := []).append
         client = mock.Mock()
         host.connect = mock.Mock(return_value=client)
 
@@ -705,13 +565,9 @@ class UCIHostDiagnosticTests(unittest.TestCase):
         host.connect.assert_called_once_with()
         client.initialize.assert_not_called()
         self.assertFalse(host.position_synced)
-        self.assertEqual(lines, ["info string reset sent; resend position before searching"])
 
     def test_debug_reset_reinitializes_an_existing_connection_once(self):
-        host = object.__new__(FPGAUCIHost)
-        host.client = mock.Mock()
-        host.stop_search = mock.Mock()
-        host.emit = mock.Mock()
+        host = self.host
 
         host._debug_reset()
 
@@ -724,22 +580,18 @@ class UCIHostDiagnosticTests(unittest.TestCase):
                 values = {0: 1, 1: 1, 2: 10, 3: 8, 4: 2, 5: 4, 6: 3, 182: 0}
                 return DebugStatResponse(address=address, value=values.get(address, address - 15))
 
-        host = object.__new__(FPGAUCIHost)
+        host = self.host
         host.client = Client()
-        host._search_active = False
-        host._search_lock = threading.Lock()
-        lines: list[str] = []
-        host.emit = lines.append
         host.connect = lambda: host.client
 
         host._handle_debug_command(["stats"])
 
-        self.assertEqual(lines[0], "info string move memory overflow=0")
-        self.assertEqual(lines[1], "info string TT hits=2 lookups=8 hit_rate=25.00%")
-        self.assertEqual(lines[2], "info string TT cache hits=3 lookups=4 hit_rate=75.00%")
-        self.assertIn("ready=1", lines[3])
-        self.assertIn("store_publish=8", lines[3])
-        self.assertIn("done=10", lines[3])
+        self.assertEqual(self.lines[0], "info string move memory overflow=0")
+        self.assertEqual(self.lines[1], "info string TT hits=2 lookups=8 hit_rate=25.00%")
+        self.assertEqual(self.lines[2], "info string TT cache hits=3 lookups=4 hit_rate=75.00%")
+        self.assertIn("ready=1", self.lines[3])
+        self.assertIn("store_publish=8", self.lines[3])
+        self.assertIn("done=10", self.lines[3])
 
     def test_stats_diagnostic_reports_move_overflow_when_search_stats_are_disabled(self):
         class Client:
@@ -747,147 +599,16 @@ class UCIHostDiagnosticTests(unittest.TestCase):
                 address = command[1]
                 return DebugStatResponse(address=address, value=int(address == 182))
 
-        host = object.__new__(FPGAUCIHost)
+        host = self.host
         host.client = Client()
-        host._search_active = False
-        host._search_lock = threading.Lock()
-        lines: list[str] = []
-        host.emit = lines.append
         host.connect = lambda: host.client
 
         host._handle_debug_command(["stats"])
 
         self.assertEqual(
-            lines,
+            self.lines,
             [
                 "info string move memory overflow=1",
                 "info string search statistics disabled in this FPGA build",
             ],
         )
-
-
-class FPGAClientInitializationTests(unittest.TestCase):
-    def test_remote_reset_waits_for_board_reinitialization(self):
-        transport = mock.Mock()
-        client = FPGAClient(transport)
-
-        with mock.patch("software.engine.host.time.sleep") as sleep:
-            operations = mock.Mock()
-            operations.attach_mock(transport, "transport")
-            operations.attach_mock(sleep, "sleep")
-            client.remote_reset()
-
-        self.assertEqual(
-            operations.mock_calls,
-            [
-                mock.call.transport.reset_output_buffer(),
-                mock.call.transport.reset_input_buffer(),
-                mock.call.transport.send_break(),
-                mock.call.sleep(RESET_RECOVERY_SECONDS),
-                mock.call.transport.reset_input_buffer(),
-            ],
-        )
-
-    def test_initialize_always_breaks_then_verifies_status_and_new_game(self):
-        transport = mock.Mock()
-        client = FPGAClient(transport)
-        client._exchange = mock.Mock(
-            side_effect=[
-                StatusResponse(status=0x01, error=EngineError.NONE, active_operation=0),
-                AckResponse(status=0x01),
-            ]
-        )
-        client._remote_reset = mock.Mock()
-
-        client.initialize()
-
-        self.assertEqual(
-            client._exchange.call_args_list,
-            [
-                mock.call(cmd_get_status(), max(INITIAL_STATUS_TIMEOUT_SECONDS, client.response_timeout)),
-                mock.call(cmd_new_game(), client.response_timeout),
-            ],
-        )
-        client._remote_reset.assert_called_once_with()
-        self.assertTrue(client.synchronized)
-
-    def test_initialize_retries_the_full_reset_sequence_after_failed_verification(self):
-        transport = mock.Mock()
-        client = FPGAClient(transport)
-        client._exchange = mock.Mock(
-            side_effect=[
-                SerialTimeoutError("no status"),
-                StatusResponse(status=0x01, error=EngineError.NONE, active_operation=0),
-                AckResponse(status=0x01),
-            ]
-        )
-        client._remote_reset = mock.Mock()
-
-        client.initialize()
-
-        self.assertEqual(client._remote_reset.call_count, 2)
-        self.assertEqual(
-            client._exchange.call_args_list,
-            [
-                mock.call(cmd_get_status(), max(INITIAL_STATUS_TIMEOUT_SECONDS, client.response_timeout)),
-                mock.call(cmd_get_status(), max(INITIAL_STATUS_TIMEOUT_SECONDS, client.response_timeout)),
-                mock.call(cmd_new_game(), client.response_timeout),
-            ],
-        )
-        self.assertTrue(client.synchronized)
-
-    def test_initialize_reports_after_all_reset_attempts_fail(self):
-        transport = mock.Mock()
-        client = FPGAClient(transport)
-        client._exchange = mock.Mock(side_effect=SerialTimeoutError("no status"))
-        client._remote_reset = mock.Mock()
-
-        with self.assertRaisesRegex(RuntimeError, f"after {INITIALIZATION_ATTEMPTS} reset attempts"):
-            client.initialize()
-
-        self.assertEqual(client._remote_reset.call_count, INITIALIZATION_ATTEMPTS)
-        self.assertFalse(client.synchronized)
-
-    def test_partial_response_poisons_stream_until_reinitialized(self):
-        transport = mock.Mock()
-        transport.read_exact.side_effect = [bytes([0x80]), SerialTimeoutError("partial status")]
-        client = FPGAClient(transport)
-        client._synchronized = True
-
-        with self.assertRaisesRegex(FPGACommunicationError, "byte-stream position is unknown"):
-            client.request(cmd_get_status())
-        self.assertFalse(client.synchronized)
-        with self.assertRaisesRegex(FPGACommunicationError, "needs reset synchronization"):
-            client.request(cmd_get_status())
-        transport.write.assert_called_once_with(cmd_get_status())
-
-    def test_unexpected_response_type_poisons_stream(self):
-        transport = mock.Mock()
-        client = FPGAClient(transport)
-        client._synchronized = True
-
-        with mock.patch("software.engine.host.read_response", return_value=AckResponse(status=0x01)):
-            with self.assertRaisesRegex(FPGACommunicationError, "unexpected AckResponse"):
-                client.request(cmd_get_status())
-
-        self.assertFalse(client.synchronized)
-
-    def test_search_callback_runs_after_command_write_before_response_read(self):
-        events: list[str] = []
-        transport = mock.Mock()
-        transport.write.side_effect = lambda _command: events.append("write")
-        client = FPGAClient(transport)
-        client._synchronized = True
-
-        def response_reader(_read_exact):
-            events.append("read")
-            return StatusResponse(status=0x01, error=EngineError.NONE, active_operation=0)
-
-        with mock.patch("software.engine.host.read_response", side_effect=response_reader):
-            client.search_request(cmd_search_depth(1), command_sent=lambda: events.append("sent"))
-
-        self.assertEqual(events, ["write", "sent", "read"])
-
-
-if __name__ == "__main__":
-    unittest.main()

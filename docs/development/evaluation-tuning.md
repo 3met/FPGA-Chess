@@ -45,9 +45,9 @@ These commands also accept `--config <path>`. Omit `--run` to select the latest 
 | `engine-commit --dry-run` | Validates the complete export and shows its destination and material values without writing files. |
 | `engine-commit` | Saves the final quantized material, PST, and NNUE parameters in one `.nnue.json` file. |
 
-Despite its name, `engine-commit` writes a file; it does not create a Git commit. The destination defaults to `hardware/data/evaluation/<run-name>.nnue.json`; use `--output <path.nnue.json>` to choose another path. Select the exported model explicitly with the FPGA engine configuration's `evaluation_file`; export does not change that selection. Without `--run`, export requires the latest run to be complete. An explicit run can export saved parameters or its best checkpoint. Use a model compatible with the current RTL, review the exported model, and run [build and verification](build-test-synthesis.md) before deploying them.
+Despite its name, `engine-commit` writes a file; it does not create a Git commit. The destination defaults to `hardware/data/evaluation/<run-name>.nnue.json`; use `--output <path.nnue.json>` to choose another path. Select the exported model explicitly with the FPGA engine configuration's `evaluation_file`; export does not change that selection. Without `--run`, export requires the latest run to be complete. An explicit run can export saved parameters or its best checkpoint. Use a model compatible with the current RTL, review the exported model, and run [build and verification](build-test-synthesis.md) before deployment.
 
-Runs contain `report.json`, `metrics.jsonl`, `latest.pt` for resuming, `best.pt` for the lowest-loss individual checkpoint, and `parameters.json` for export. Training validates and saves the average of the last seven numbered checkpoints, or uses `best.pt` if fewer are available.
+Runs contain `report.json`, `metrics.jsonl`, `latest.pt` for resuming, `best.pt` for the lowest-loss individual checkpoint, and `parameters.json` for export. Training validates and saves the average of the last seven numbered checkpoints, or uses `best.pt` if fewer are available. To choose a different window at export, use `engine-commit --average-last <count>`.
 
 ## Measure Training Speed
 

@@ -95,9 +95,14 @@ Debug statistic address ranges are:
 | --------- | ------- |
 | `0..2` | Statistics enablement, search-thread count, and phase count. |
 | `3..6` | TT lookups, TT hits, cache probes, and cache hits. |
-| `16+` | Per-thread phase-cycle counts in thread-major order. |
+| `16..175` | Phase-cycle counts in thread-major order, starting at `16 + thread × phase_count`. |
+| `176..181` | Noisy and quiet moves stored, destinations examined, candidates, history lookups, and generation cycles. |
+| `182` | Sticky move-memory overflow flag. |
+| `200..207` | Moves stored per bucket. |
+| `208..215` | High-water mark per bucket. |
+| `240..241` | Active board’s first-phase and endgame material/PST totals in the low `PstEvalScore` bits. |
 
-Disabled builds return zero except for configuration metadata. Statistics reset when a search begins and are read after it completes.
+Thread and TT counters reset when a search begins. Move-generation counters and overflow accumulate until New Game or reset. With detailed statistics disabled, configuration metadata, overflow, and the active material/PST totals remain available.
 
 Search result payload:
 
@@ -110,7 +115,7 @@ Search result payload:
 | End reason | 1 byte | `0` normal, `1` depth limit, `2` time limit, `3` node limit, `4` killed, `5` error. |
 | Ponder move | 2 bytes | `Move` containing the second move of the completed primary-thread PV, or the null move when unavailable. |
 
-The cached search result survives board setup, make-move, and metadata commands. Reset and New Game clear it.
+Search and perft both replace the cached result. Board setup, make-move, and metadata commands preserve it. Reset and New Game clear it.
 
 Kill retains the best completed iteration and any associated predicted reply in the cached search result. If no iteration completed, it may retain a legal root move from partial work and omits the predicted reply when none is safely associated with that move.
 

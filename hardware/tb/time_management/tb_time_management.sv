@@ -26,7 +26,6 @@ module tb_time_management;
     logic busy;
     logic done;
     logic [TIME_BITS+1:0] base_ms;
-    TimeType soft_ms;
     TimeType next_depth_ms;
     TimeType hard_ms;
     integer pass_count = 0;
@@ -100,7 +99,7 @@ module tb_time_management;
         time_limit = TimeType'(250);
         move_overhead = TimeType'(10);
         pulse_setup();
-        check(base_ms == 26'd240 && soft_ms == TimeType'(240)
+        check(base_ms == 26'd240
                 && next_depth_ms == TimeType'(240) && hard_ms == TimeType'(240),
             "fixed time subtracts overhead from every deadline");
 
@@ -111,8 +110,8 @@ module tb_time_management;
         moves_to_go = 16'd0;
         pulse_setup();
         check(base_ms == 26'd10_599, "sudden-death base allocation is exact");
-        check(soft_ms == TimeType'(10_599) && next_depth_ms == TimeType'(0),
-            "initial soft deadline equals base and threshold waits for a completed depth");
+        check(next_depth_ms == TimeType'(0),
+            "next-depth threshold waits for a completed depth");
         check(hard_ms == TimeType'(42_396), "hard deadline is capped at four times base");
 
         moves_to_go = 16'd40;
@@ -124,21 +123,20 @@ module tb_time_management;
         adaptive_factor = 4'd8;
         adaptive_single_legal_move = 1'b1;
         pulse_adaptive();
-        check(soft_ms == TimeType'(10), "single legal move caps the adaptive soft deadline");
-        check(next_depth_ms == TimeType'(6), "next-depth threshold uses the capped soft deadline");
+        check(next_depth_ms == TimeType'(6), "next-depth threshold uses the single-move cap");
 
         // Boundary allocations must clamp before unsigned subtraction or narrowing.
         setup_fixed_time = 1; setup_clock_time = 0;
         for (int limit = 9; limit <= 10; limit++) begin
             time_limit = TimeType'(limit);
             pulse_setup();
-            check(base_ms == 0 && soft_ms == 0 && next_depth_ms == 0 && hard_ms == 0,
+            check(base_ms == 0 && next_depth_ms == 0 && hard_ms == 0,
                 "overhead at or above fixed time gives zero budget");
         end
         setup_fixed_time = 0; setup_clock_time = 1;
         remaining_time = 9; clock_increment = 0;
         pulse_setup();
-        check(base_ms == 0 && soft_ms == 0 && hard_ms == 0, "exhausted clock does not underflow");
+        check(base_ms == 0 && hard_ms == 0, "exhausted clock does not underflow");
         remaining_time = 110; clock_increment = 1000; moves_to_go = 1;
         pulse_setup();
         check(base_ms == 833 && hard_ms == 80, "remaining clock caps a large increment budget");
@@ -149,10 +147,10 @@ module tb_time_management;
         adaptive_base_ms = 101; adaptive_hard_ms = 150;
         adaptive_factor = 8; adaptive_single_legal_move = 0;
         pulse_adaptive();
-        check(soft_ms == 150 && next_depth_ms == 90, "hard cap precedes next-depth scaling");
+        check(next_depth_ms == 90, "hard cap precedes next-depth scaling");
         adaptive_factor = 3; adaptive_hard_ms = 400;
         pulse_adaptive();
-        check(soft_ms == 75 && next_depth_ms == 45, "fractional budgets truncate consistently");
+        check(next_depth_ms == 45, "fractional budgets truncate consistently");
 
         // Cancel in-flight division and wait past its normal latency for stale completion.
         @(negedge clk); setup_start = 1;

@@ -9,7 +9,6 @@
                         search_thread_phase[0] <= SEARCH_PHASE_TIME_SCALE_WAIT;
                     end else if (search_thread_phase[0] == SEARCH_PHASE_TIME_SCALE_WAIT) begin
                         if (time_management_done) begin
-                            search_soft_ms <= allocated_soft_ms;
                             search_next_depth_ms <= allocated_next_depth_ms;
                             search_thread_phase[0] <= SEARCH_PHASE_TIME_CHECK;
                         end

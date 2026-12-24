@@ -7,8 +7,27 @@ import json
 import math
 from pathlib import Path
 
-from .common import BuildError, rel, repo_path
+from software.engine.protocol import MAX_EVAL_SCORE, TIME_MAX_MS
+from tools.evaluation_model import load_model, model_digest
+
 from .clocks import resolve_clocks
+from .common import BuildError, rel, repo_path
+
+MAX_DIVIDEND = (1 << 32) - 1  # Time-management divider input.
+
+
+def evaluation_config(config: dict) -> dict:
+    """Resolve and validate the explicitly selected model and its content identity."""
+    value = config.get("evaluation_file")
+    if not isinstance(value, str) or not value:
+        raise BuildError("evaluation_file must be a nonempty repository path")
+    path = repo_path(value)
+    try:
+        load_model(path)
+        digest = model_digest(path)
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"Invalid evaluation_file {value}: {exc}") from exc
+    return {"evaluation_file": value, "evaluation_digest": digest}
 
 
 def engine_config_digest(config: dict) -> str:
@@ -159,6 +178,8 @@ def _fraction(parent: dict, name: str, context: str) -> list[int]:
         or value[0] > value[1]
     ):
         raise BuildError(f"{context}.{name} must be a fraction between zero and one")
+    if value[0] * TIME_MAX_MS > MAX_DIVIDEND or value[1] >= 1 << 31:
+        raise BuildError(f"{context}.{name} exceeds the time-management arithmetic width")
     return value
 
 
@@ -246,13 +267,13 @@ def _validate_search(search: dict, path: Path) -> dict:
         raise BuildError(f"{context}.aspiration.delta_multiplier must not exceed eight")
 
     soft_factor_default = _integer(
-        timing, "soft_factor_default", f"{context}.time_management", 1
+        timing, "soft_factor_default", f"{context}.time_management", 1, 15
     )
     soft_factor_minimum = _integer(
-        timing, "soft_factor_minimum", f"{context}.time_management", 1
+        timing, "soft_factor_minimum", f"{context}.time_management", 1, 15
     )
     soft_factor_maximum = _integer(
-        timing, "soft_factor_maximum", f"{context}.time_management", 1
+        timing, "soft_factor_maximum", f"{context}.time_management", 1, 15
     )
     if not soft_factor_minimum <= soft_factor_default <= soft_factor_maximum:
         raise BuildError(
@@ -268,9 +289,9 @@ def _validate_search(search: dict, path: Path) -> dict:
     if null_shallow_reduction >= null_minimum_depth or null_deep_reduction >= null_deep_depth_threshold:
         raise BuildError(f"{context}.null_move reductions must be smaller than their depth thresholds")
 
-    return {
+    policy = {
         "aspiration_starting_delta": _integer(
-            aspiration, "starting_delta", f"{context}.aspiration", 1, 32767
+            aspiration, "starting_delta", f"{context}.aspiration", 1, MAX_EVAL_SCORE
         ),
         "aspiration_delta_multiplier_q3": aspiration_multiplier_q3,
         "lmr_a_q8": base_q8,
@@ -281,35 +302,35 @@ def _validate_search(search: dict, path: Path) -> dict:
         "null_deep_depth_threshold": null_deep_depth_threshold,
         "null_shallow_reduction": null_shallow_reduction,
         "null_deep_reduction": null_deep_reduction,
-        "rfp_base_margin": _integer(rfp, "base_margin", f"{context}.rfp", 0, 32767),
-        "rfp_margin_per_depth": _integer(rfp, "margin_per_depth", f"{context}.rfp", 0, 32767),
+        "rfp_base_margin": _integer(rfp, "base_margin", f"{context}.rfp", 0, MAX_EVAL_SCORE),
+        "rfp_margin_per_depth": _integer(rfp, "margin_per_depth", f"{context}.rfp", 0, MAX_EVAL_SCORE),
         "rfp_maximum_depth": _integer(rfp, "maximum_depth", f"{context}.rfp", 1),
         "futility_base_margin": _integer(
-            futility, "base_margin", f"{context}.futility", 0, 32767
+            futility, "base_margin", f"{context}.futility", 0, MAX_EVAL_SCORE
         ),
         "futility_margin_per_depth": _integer(
-            futility, "margin_per_depth", f"{context}.futility", 0, 32767
+            futility, "margin_per_depth", f"{context}.futility", 0, MAX_EVAL_SCORE
         ),
         "futility_maximum_depth": _integer(
             futility, "maximum_depth", f"{context}.futility", 1
         ),
         "qdelta_margin": _integer(
-            qdelta, "margin", f"{context}.qsearch_delta_pruning", 0, 32767
+            qdelta, "margin", f"{context}.qsearch_delta_pruning", 0, MAX_EVAL_SCORE
         ),
-        "moves_to_go_buffer": _integer(timing, "moves_to_go_buffer", f"{context}.time_management"),
-        "default_moves_divisor": _integer(timing, "default_moves_divisor", f"{context}.time_management", 1),
+        "moves_to_go_buffer": _integer(timing, "moves_to_go_buffer", f"{context}.time_management", 0, 65535),
+        "default_moves_divisor": _integer(timing, "default_moves_divisor", f"{context}.time_management", 1, 131071),
         "increment_fraction": _fraction(timing, "increment_fraction", f"{context}.time_management"),
         "hard_base_multiplier": _integer(timing, "hard_base_multiplier", f"{context}.time_management", 1),
         "hard_time_fraction": _fraction(timing, "hard_time_fraction", f"{context}.time_management"),
         "soft_factor_default": soft_factor_default,
         "soft_factor_minimum": soft_factor_minimum,
         "soft_factor_maximum": soft_factor_maximum,
-        "stable_depth_threshold": _integer(timing, "stable_depth_threshold", f"{context}.time_management", 1),
+        "stable_depth_threshold": _integer(timing, "stable_depth_threshold", f"{context}.time_management", 1, 255),
         "score_drop_evalscore": _integer(
             timing, "score_drop_evalscore", f"{context}.time_management", 0, 32767
         ),
         "next_depth_fraction": _fraction(timing, "next_depth_fraction", f"{context}.time_management"),
-        "single_legal_move_ms": _integer(timing, "single_legal_move_ms", f"{context}.time_management"),
+        "single_legal_move_ms": _integer(timing, "single_legal_move_ms", f"{context}.time_management", 0, TIME_MAX_MS),
         "history_default_score": _integer(history, "default_score", f"{context}.history", -(1 << 31), (1 << 31) - 1),
         "history_reward_per_depth": _integer(history, "reward_per_depth", f"{context}.history", 1),
         "history_maximum_reward": _integer(history, "maximum_reward", f"{context}.history", 1),
@@ -320,6 +341,29 @@ def _validate_search(search: dict, path: Path) -> dict:
         "tt_history_validation_bypass_halfmoves": _integer(tt, "history_validation_bypass_halfmoves", f"{context}.transposition_table"),
         "tt_stale_entry_depth_tolerance": _integer(tt, "stale_entry_depth_tolerance", f"{context}.transposition_table"),
     }
+    # Both clock share and increment can reach their maximum in the same command.
+    divisor = min(policy["default_moves_divisor"], 1 + policy["moves_to_go_buffer"])
+    numerator, denominator = policy["increment_fraction"]
+    max_base = TIME_MAX_MS // divisor + TIME_MAX_MS * numerator // denominator
+    if max_base * policy["hard_base_multiplier"] > MAX_DIVIDEND:
+        raise BuildError(f"{context}.time_management.hard_base_multiplier can overflow the budget")
+    return policy
+
+
+def validate_search_capacity(config: dict) -> None:
+    """Check hardware limits shared by profile files and simulator overrides."""
+    threads = _integer(config, "threads", "engine", 1, 255)
+    depth = _integer(config, "stack_depth", "engine", 1, 255)
+    # Debug addresses 16 through 175 hold ten counters per thread.
+    if config["search_statistics"] and threads > 16:
+        raise BuildError("Search statistics support at most 16 threads")
+    search = config["search"]
+    if search["aspiration_starting_delta"] + min(threads - 1, 7) > MAX_EVAL_SCORE:
+        raise BuildError("Aspiration starting_delta plus the thread offset must fit EvalScore")
+    if search["rfp_maximum_depth"] > depth:
+        raise BuildError("RFP maximum depth must not exceed the engine stack depth")
+    if search["futility_maximum_depth"] >= depth:
+        raise BuildError("Futility maximum predicted depth must be smaller than the engine stack depth")
 
 
 def load_engine_config(value: str) -> dict:
@@ -356,7 +400,6 @@ def load_engine_config(value: str) -> dict:
         raise BuildError("move_memory.entries_per_thread must be a multiple of the bucket ratio sum")
     if any(bucket_unit * ratio >= 2048 for ratio in ratios):
         raise BuildError("move_memory bucket capacities must fit the 11-bit bucket pointers")
-    from .rtl_config import evaluation_config
 
     resolved = {
         **evaluation_config(engine_profile),
@@ -386,14 +429,7 @@ def load_engine_config(value: str) -> dict:
         depth = resolved[key]
         if depth & (depth - 1):
             raise BuildError(f"{rel(engine_path)}.{key} must be a power of two")
-    if search["rfp_maximum_depth"] > resolved["stack_depth"]:
-        raise BuildError(
-            f"{rel(engine_path)} RFP maximum depth must not exceed the engine stack depth"
-        )
-    if search["futility_maximum_depth"] >= resolved["stack_depth"]:
-        raise BuildError(
-            f"{rel(engine_path)} futility maximum predicted depth must be smaller than the engine stack depth"
-        )
+    validate_search_capacity(resolved)
     if resolved["history_entry_count"] & (resolved["history_entry_count"] - 1):
         raise BuildError(f"{rel(engine_path)}.history_heuristic.entry_count must be a power of two")
     history_limit = 1 << (resolved["history_entry_bits"] - 1)

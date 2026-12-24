@@ -19,7 +19,7 @@ python -m tools.hardware_build list
 python -m tools.hardware_build validate
 ```
 
-`list` shows source sets, tests, data inputs, generated data, and targets from [`hardware/build/manifest.json`](../../hardware/build/manifest.json). `validate` checks the manifest and referenced files. Use `python -m tools.hardware_build <command> --help` for a command's options.
+`list` shows source sets, tests, generated data, and targets from [`hardware/build/manifest.json`](../../hardware/build/manifest.json). `validate` checks the manifest and referenced files. Use `python -m tools.hardware_build <command> --help` for a command's options.
 
 Each engine or standalone type configuration explicitly selects an `evaluation_file`, using a repository-relative path. Build preparation validates this `.nnue.json` model and generates evaluation ROMs and RTL constants inside the build directory. Model contents participate in build fingerprints; separate builds keep independent evaluation files. See the [evaluation file format](../architecture/evaluation-file.md).
 
@@ -46,7 +46,7 @@ Repeat `--name` to select multiple tests. Both `test` and `check` accept these o
 | `--jobs <count>` | Set the number of concurrent RTL tests. |
 | `--timeout <seconds>` | Set the wall-clock limit per RTL simulation. |
 
-A selected backend's failure is reported as a failure. Simulator builds are cached and logs are kept under `work/build/sim/`.
+Verilator caches test executables. ModelSim recompiles each selected bench. Both keep logs under `work/build/sim/`.
 
 `check` includes host, build-tool, benchmark, search-tuning, and mocked live-FPGA Python tests. To include evaluation-tuning tests, install `requirements-tuning.txt` and run `check --tuning`.
 
@@ -101,7 +101,7 @@ python -m tools.hardware_build synth --target vivado-generic --part <xilinx-part
 python -m tools.hardware_build synth --target vivado-nnue --part <xilinx-part>
 ```
 
-`vivado-generic` checks the portable design with clock-only constraints; `vivado-nnue` isolates the NNUE evaluator. These targets do not provide a complete Xilinx board build.
+`vivado-generic` synthesizes the board-update pipeline with clock-only constraints. `vivado-nnue` isolates the NNUE evaluator. These targets do not provide a complete Xilinx board build.
 
 ## Program the FPGA
 
@@ -111,11 +111,13 @@ After a successful DE1-SoC build:
 python -m tools.hardware_build flash --target quartus-de1-soc
 ```
 
-This programs the volatile `.sof` image over JTAG. Use `--dry-run` to inspect the programmer command, `--file <path>` to select an image, `--cable <name-or-number>` to select a cable, or `--device-index <index>` to override JTAG device detection. See [DE1-SoC setup](../usage/de1-soc-uci.md) for wiring and host connection.
+This programs the volatile `.sof` image over JTAG. Automatic detection selects both the cable and the device position for a unique matching ID. Use `--dry-run` to inspect the programmer command, `--file <path>` to select an image, `--cable <name-or-number>` to select a cable, or `--device-index <index>` to override JTAG device detection. See [DE1-SoC setup](../usage/de1-soc-uci.md) for wiring and host connection.
 
 ## Select Engine Settings
 
 Search policies live under `hardware/config/search/`; engine profiles under `hardware/config/engine/` select the policy, hardware capacities, clocks, and instrumentation. The `engine.nnue_cache_entries` field selects a power-of-two snapshot count of at least two per thread; slot and reverse-counter widths derive from it. Cache depth must fit the accumulator BRAM budget. The `history_heuristic` object selects the history table entry count and signed entry width. History reset priors and the three ascending quiet-bucket boundaries may be negative. The prior and positive reward must fit the configured signed entry width. Vendor, device, constraints, and fitter settings belong to the manifest target. Quartus targets may select vendor wrappers with a `verilog_macros` list of macro names.
+
+Thread count and stack depth must each fit a byte in the build information response. Detailed search statistics reserve ten debug addresses per thread and support up to 16 threads. The build checks score margins, helper-thread aspiration offsets, and time-budget arithmetic before invoking the synthesis tools.
 
 For a target with an engine profile, use another profile without editing the manifest:
 

@@ -5,17 +5,16 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from tools.evaluation_model import BASELINE_PATH, load_model
+from software.engine.protocol import MATE_THRESHOLD
+from tools.evaluation_model import BASELINE_PATH, PIECE_ORDER, load_model
 
 from .data import FEATURE_COUNT
 
 
-PIECE_ORDER = ("pawn", "knight", "bishop", "rook", "queen", "king")
-
 EVALUATION_PATH = BASELINE_PATH
 FIXED_MATERIAL_CP = {"pawn": 100.0, "king": 0.0}
 NNUE_SIDES = 2
-NNUE_PIECE_CATEGORIES = 6
+NNUE_PIECE_CATEGORIES = len(PIECE_ORDER)
 NNUE_FEATURE_COUNT = NNUE_SIDES * NNUE_PIECE_CATEGORIES * 64
 NNUE_ACCUMULATORS = 512
 NNUE_OUTPUT_INPUTS = NNUE_SIDES * NNUE_ACCUMULATORS
@@ -37,9 +36,7 @@ NNUE_OUTPUT_BIAS_BITS = 6
 NNUE_OUTPUT_BIAS_MAX = (1 << NNUE_OUTPUT_BIAS_BITS) - 1
 NNUE_ENGINE_UNIT_CP = 100.0 / 128.0
 # Match chess_defs: infinity and mate distances are outside finite evaluations.
-ENGINE_EVAL_BITS = 13
-ENGINE_MAX_MATE_DISTANCE = 255
-MAX_NON_MATE_ENGINE_UNITS = (1 << (ENGINE_EVAL_BITS - 1)) - 1 - (ENGINE_MAX_MATE_DISTANCE + 1)
+MAX_NON_MATE_ENGINE_UNITS = MATE_THRESHOLD - 1
 
 
 def nnue_output_bucket(codes: torch.Tensor, bucket_count: int = NNUE_OUTPUT_BUCKETS) -> torch.Tensor:

@@ -12,11 +12,13 @@ The complete board target is the Intel/Altera DE1-SoC, where the FPGA-side SDR S
 | `hardware/rtl/` | Vendor-neutral chess RTL, memory components, and board wrappers. |
 | `hardware/tb/` | SystemVerilog testbenches. |
 | `hardware/build/manifest.json` | Source sets, tests, generated data, and synthesis targets. |
-| `hardware/data/` | Generated Zobrist and evaluation data. |
+| `hardware/data/` | Zobrist network specification and quantized evaluation models. |
 | `software/engine/` | UCI host, protocol encoding, FEN handling, and serial transport. |
 | `tests/` | Python tests, including opt-in checks against a connected FPGA. |
 | `tools/hardware_build/` | Build, simulation, profiling, synthesis, and programming CLI. |
 | `tools/tuning/` | Evaluation training and parameter export. |
+| `tools/search_tuning/` | Search policy tuning and match orchestration. |
+| `tools/stockfish_benchmark.py` | Benchmark matches against Stockfish. |
 
 Start with [the documentation index](docs/README.md) for the architecture and subsystem specifications. Development commands are documented in [Build, Test, and Synthesis](docs/development/build-test-synthesis.md).
 

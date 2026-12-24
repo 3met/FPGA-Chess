@@ -16,9 +16,7 @@ module repetition_checker #(
     input logic active_history_write,
     input ZobristKey active_history_key,
     input logic init_start,
-    output logic init_busy,
     output logic init_done,
-    output logic init_failed,
     input logic line_write_valid,
     input ThreadID line_write_thread,
     input PlyIndex line_write_ply,
@@ -35,7 +33,8 @@ module repetition_checker #(
     output logic [1:0] resp_previous_count,
     output logic resp_is_draw
 );
-    localparam int LINE_BANK_COUNT = (SEARCH_STACK_DEPTH + 1) / 2;
+    // Only child plies occupy line RAM. Each bank holds an odd/even pair.
+    localparam int LINE_BANK_COUNT = SEARCH_STACK_DEPTH < 2 ? 1 : SEARCH_STACK_DEPTH / 2;
     localparam int LINE_ADDR_WORDS = 2 * SEARCH_THREAD_COUNT;
     localparam int LINE_ADDR_BITS = (LINE_ADDR_WORDS <= 1) ? 1 : $clog2(LINE_ADDR_WORDS);
     localparam int TABLE_BITS = $clog2(STATIC_TABLE_SIZE);
@@ -76,8 +75,7 @@ module repetition_checker #(
     ZobristKey request_key;
     logic [LINE_BANK_COUNT-1:0] request_mask;
     logic request_suppress_static;
-    logic request_is_root;
-    logic [1:0] line_count, static_count;
+    logic [1:0] line_count, static_count, line_matches;
     logic request_odd_parity;
 
     // A history outside the programmable hash family is still searchable. Keep
@@ -87,7 +85,6 @@ module repetition_checker #(
     ZobristKey history_scan_key [SEARCH_THREAD_COUNT];
     logic [1:0] history_scan_line_count [SEARCH_THREAD_COUNT];
     logic [EPOCH_BITS-1:0] history_scan_epoch [SEARCH_THREAD_COUNT];
-    logic history_scan_root [SEARCH_THREAD_COUNT];
     logic history_scan_suppress [SEARCH_THREAD_COUNT];
     logic history_scan_parity [SEARCH_THREAD_COUNT];
     typedef enum logic [1:0] {SCAN_IDLE, SCAN_READ, SCAN_CHECK} ScanState;
@@ -127,10 +124,7 @@ module repetition_checker #(
 
     assign static_q = StaticEntry'(static_q_bits);
     assign scan_odd_parity = ~(active_history_count[0] ^ scan_index[0]);
-    assign init_busy = init_state == REP_INIT_CLEAR || init_state == REP_INIT_HISTORY_READ
-        || init_state == REP_INIT_STATIC_READ || init_state == REP_INIT_STATIC_CHECK || init_state == REP_INIT_RETRY;
     assign init_done = init_state == REP_INIT_READY;
-    assign init_failed = init_state == REP_INIT_FAIL;
     assign resp_valid = history_scan_mode ? history_scan_resp_valid : valid_pipe[1];
     assign resp_thread = history_scan_mode ? history_scan_resp_thread : thread_pipe[1];
     assign resp_epoch = history_scan_mode ? history_scan_resp_epoch : epoch_pipe[1];
@@ -139,7 +133,17 @@ module repetition_checker #(
     // Both lookup paths discard work when the history snapshot is replaced.
     assign cancel_lookups = flush || active_history_reset || active_history_write || init_start;
 
+    // Both lookup paths count the same earlier plies in the active line.
     always_comb begin
+        line_matches = 2'd0;
+        for (int bank = 0; bank < LINE_BANK_COUNT; bank++)
+            if (request_mask[bank] && line_read_data[bank] == request_key)
+                line_matches = sat_add(line_matches, 2'd1);
+    end
+
+    // Select RAM ports for table construction and search probes.
+    always_comb begin
+        automatic StaticEntry entry = static_q;
         active_history_rden = init_state == REP_INIT_HISTORY_READ
             && scan_index < active_history_count;
         active_history_rdaddr = HISTORY_ADDR_BITS'(scan_index);
@@ -160,22 +164,20 @@ module repetition_checker #(
         static_wren = init_state == REP_INIT_CLEAR;
         static_write_data = '0;
         if (init_state == REP_INIT_STATIC_CHECK) begin
-            automatic StaticEntry entry;
-            entry = static_q;
             if (!entry.valid) begin
                 entry.valid = 1'b1;
                 entry.key = active_history_q;
                 entry.count = 2'd1;
                 static_wren = 1'b1;
                 static_write_data = entry;
-            end else if (entry.key == active_history_q && entry.count < 3) begin
+            end else if (entry.key == active_history_q && entry.count < 2) begin
                 entry.count = entry.count + 1'b1;
                 static_wren = 1'b1;
                 static_write_data = entry;
             end
         end
 
-        line_rdaddr = LINE_ADDR_BITS'({req_thread, (req_ply == 0) ? 1'b0 : ~req_ply[0]});
+        line_rdaddr = LINE_ADDR_BITS'({req_thread, ~req_ply[0]});
         line_wraddr = LINE_ADDR_BITS'({line_write_thread, ~line_write_ply[0]});
         line_wren = '0;
         if (line_write_valid && line_write_ply != 0)
@@ -213,15 +215,10 @@ module repetition_checker #(
             history_scan_resp_valid <= 1'b0;
             if (history_scan_mode && init_done) begin
                 if (valid_pipe[0]) begin
-                    automatic logic [1:0] reduced_count = 2'd0;
-                    for (int bank = 0; bank < LINE_BANK_COUNT; bank++)
-                        if (request_mask[bank] && line_read_data[bank] == request_key)
-                            reduced_count = sat_add(reduced_count, 2'd1);
                     history_scan_pending[thread_pipe[0]] <= 1'b1;
                     history_scan_key[thread_pipe[0]] <= request_key;
-                    history_scan_line_count[thread_pipe[0]] <= reduced_count;
+                    history_scan_line_count[thread_pipe[0]] <= line_matches;
                     history_scan_epoch[thread_pipe[0]] <= epoch_pipe[0];
-                    history_scan_root[thread_pipe[0]] <= request_is_root;
                     history_scan_suppress[thread_pipe[0]] <= request_suppress_static;
                     history_scan_parity[thread_pipe[0]] <= request_odd_parity;
 `ifndef SYNTHESIS
@@ -256,13 +253,8 @@ module repetition_checker #(
                     end
                     SCAN_CHECK: begin
                         automatic logic [1:0] next_count;
-                        // The last active-history entry is the current root,
-                        // which a root request must exclude from previous hits.
                         next_count = sat_add(history_scan_count,
-                            (active_history_q == history_scan_key[history_scan_thread]
-                                && !(history_scan_root[history_scan_thread]
-                                    && history_scan_index == active_history_count - 1'b1))
-                            ? 2'd1 : 2'd0);
+                            active_history_q == history_scan_key[history_scan_thread] ? 2'd1 : 2'd0);
                         if (history_scan_index + HISTORY_COUNT_BITS'(2) >= active_history_count
                                 || next_count >= 2) begin
                             history_scan_resp_valid <= 1'b1;
@@ -307,9 +299,9 @@ module repetition_checker #(
             else if (active_history_write && active_history_count < ACTIVE_HISTORY_DEPTH)
                 active_history_count <= active_history_count + 1'b1;
 
-            // Initialization states are disjoint; default retains failure handling.
+            // A new search rebuilds the table from the latest game history.
             unique case (init_state)
-                REP_INIT_IDLE: if (init_start) begin
+                REP_INIT_IDLE, REP_INIT_READY: if (init_start) begin
                     clear_index <= '0;
                     init_seed <= 16'h1;
                     history_scan_mode <= 1'b0;
@@ -347,13 +339,7 @@ module repetition_checker #(
                         init_state <= REP_INIT_CLEAR;
                     end
                 end
-                REP_INIT_READY: if (init_start) begin
-                    clear_index <= '0;
-                    init_seed <= 16'h1;
-                    history_scan_mode <= 1'b0;
-                    init_state <= REP_INIT_CLEAR;
-                end
-                default: init_state <= REP_INIT_FAIL;
+                default: init_state <= REP_INIT_IDLE;
             endcase
             if (active_history_reset || active_history_write) init_state <= REP_INIT_IDLE;
 
@@ -362,7 +348,6 @@ module repetition_checker #(
             epoch_pipe[0] <= req_epoch;
             request_key <= req_key;
             request_suppress_static <= req_start_ply != 0;
-            request_is_root <= req_ply == 0;
             request_odd_parity <= req_ply[0];
             request_mask <= '0;
             if (req_valid && req_ply != 0) begin
@@ -378,33 +363,17 @@ module repetition_checker #(
             valid_pipe[1] <= valid_pipe[0];
             thread_pipe[1] <= thread_pipe[0];
             epoch_pipe[1] <= epoch_pipe[0];
-            begin
-                automatic logic [1:0] reduced_count = 2'd0;
-                for (int bank = 0; bank < LINE_BANK_COUNT; bank++)
-                    if (request_mask[bank] && line_read_data[bank] == request_key)
-                        reduced_count = sat_add(reduced_count, 2'd1);
-                line_count <= reduced_count;
-            end
-            begin
-                automatic StaticEntry lookup;
-                lookup = static_q;
-                static_count <= 2'd0;
-                if (valid_pipe[0] && !request_suppress_static
-                        && lookup.valid && lookup.key == request_key) begin
-                    // The table includes the root. A root request excludes its
-                    // current occurrence; descendants retain it as history.
-                    static_count <= request_is_root ? lookup.count - 1'b1 : lookup.count;
-                end
-            end
+            line_count <= line_matches;
+            static_count <= valid_pipe[0] && !request_suppress_static
+                && static_q.valid && static_q.key == request_key ? static_q.count : 2'd0;
             if (cancel_lookups) for (int stage = 0; stage < 2; stage++) valid_pipe[stage] <= 1'b0;
 
 `ifndef SYNTHESIS
             if (req_valid) begin
                 assert (int'(req_thread) < SEARCH_THREAD_COUNT);
-                assert (int'(req_ply) < SEARCH_STACK_DEPTH);
+                assert (req_ply != 0 && int'(req_ply) < SEARCH_STACK_DEPTH);
             end
             assert ($onehot0(line_wren));
-            if (init_state == REP_INIT_READY) assert (!init_failed);
 `endif
         end
     end

@@ -223,10 +223,6 @@ class SerialByteTransport:
             write_timeout=write_timeout,
         )
 
-    @property
-    def is_open(self) -> bool:
-        return bool(self._serial.is_open)
-
     def close(self) -> None:
         self._serial.close()
 
@@ -251,12 +247,6 @@ class SerialByteTransport:
             if chunk:
                 data.extend(chunk)
         return bytes(data)
-
-    def read_available(self, max_size: int = 4096) -> bytes:
-        waiting = getattr(self._serial, "in_waiting", 0)
-        if waiting <= 0:
-            return b""
-        return self._serial.read(min(waiting, max_size))
 
     def reset_input_buffer(self) -> None:
         self._serial.reset_input_buffer()

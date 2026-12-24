@@ -29,6 +29,21 @@ module tb_quiet_history;
         .update_failed2('0), .update_failed_count(failed_count)
     );
 
+    // A cap wider than the depth product must not be truncated to its low bit.
+    localparam int WIDE_BITS = $bits(PlyIndex) + 4;
+    logic signed [WIDE_BITS-1:0] wide_value;
+    move_generator_quiet_history #(
+        .HISTORY_ENTRY_COUNT(64), .HISTORY_ENTRY_BITS(WIDE_BITS), .DEFAULT_SCORE(0),
+        .REWARD_PER_DEPTH(3), .MAXIMUM_REWARD((1 << (WIDE_BITS - 2)) + 1)
+    ) wide_history (
+        .clk, .rst_n, .clear, .init_busy(),
+        .lookup_valid, .lookup_thread('0), .lookup_color(WHITE),
+        .lookup_from(from_pos), .lookup_to(to_pos), .lookup_value(wide_value),
+        .update_valid, .update_ready(), .update_thread('0), .update_color(WHITE),
+        .update_from(from_pos), .update_to(to_pos), .update_depth(PlyIndex'(2)),
+        .update_failed0('0), .update_failed1('0), .update_failed2('0), .update_failed_count('0)
+    );
+
     // Drive away from the active edge and sample after synchronous RAM settles.
     task automatic tick;
         @(posedge clk); #1;
@@ -58,6 +73,7 @@ module tb_quiet_history;
         lookup();
         check(value == PRIOR, "negative reset prior is stored as a signed entry");
         update(); lookup();
+        check(wide_value == 6, "wide reward cap preserves the depth-scaled bonus");
         check(value == 1, "gravity is centered on zero rather than the reset prior");
         failed_count = 1;
         update();

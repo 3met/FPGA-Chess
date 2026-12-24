@@ -18,10 +18,6 @@
       "hardware/rtl/chess_defs.sv",
       "hardware/rtl/chess_helpers.sv"
     ],
-    "rtl-types": [
-      "@common",
-      "hardware/rtl/tt/tt_defs.sv"
-    ],
     "async-fifo": [
       "hardware/rtl/memory/async_fifo.sv"
     ],
@@ -190,11 +186,6 @@
     "profile-clocks": []
   },
   "tests": {
-    "rtl-types": {
-      "source_set": "rtl-types",
-      "testbench": "hardware/tb/tb_rtl_types.sv",
-      "top": "tb_rtl_types"
-    },
     "tt-latency-profiler": {
       "source_set": "tt-latency-profiler",
       "testbench": "hardware/tb/profile/tb_tt_latency_profiler.sv",
@@ -220,8 +211,6 @@
       "testbench": "hardware/tb/board_update_pipeline/tb_board_update_pipeline.sv",
       "top": "tb_board_update_pipeline",
       "verilator_args": [
-        "-O0",
-        "-CFLAGS",
         "-O0"
       ]
     },
@@ -461,6 +450,5 @@
       "mode": "jtag",
       "jtag_id": "02D120DD"
     }
-  },
-  "data_files": []
+  }
 }

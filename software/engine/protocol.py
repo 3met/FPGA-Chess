@@ -6,24 +6,24 @@ library so they can be tested without a serial port or chess package.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
 
 # These host constants mirror the named RTL constants shown in each comment.
 # Keep the assertions here so changes which exceed their wire representation fail loudly.
 BAUD_RATE = 2_000_000  # hardware/rtl/de1_soc.sv BAUD_RATE
-MAX_SEARCH_DEPTH = 31  # 5-bit search depth used by hardware/rtl/search/search_controller.sv
-MATE_THRESHOLD = 3840  # hardware/rtl/tt/tt_defs.sv MATE_THRESHOLD
-MATE_SCORE = 4094  # hardware/rtl/tt/tt_defs.sv MATE_SCORE
+MAX_DEPTH_BYTE = 0xFF  # EngineControllerRequest.depth_limit
+# chess_defs reserves the score extrema for infinity and the next band for mate.
+EVAL_BITS = 13
+MAX_EVAL_SCORE = (1 << (EVAL_BITS - 1)) - 1
+MAX_MATE_DISTANCE = 255
+MATE_THRESHOLD = MAX_EVAL_SCORE - MAX_MATE_DISTANCE
+MATE_SCORE = MAX_EVAL_SCORE - 1
 FULL_BOARD_BYTES = 36  # hardware/rtl/engine_command_layer.sv Set Board payload
 TIME_MAX_MS = (1 << 24) - 1  # chess_defs::TimeType
 NODE_COUNT_MAX = (1 << 40) - 1  # chess_defs::NodeCountType
 
-assert MAX_SEARCH_DEPTH < (1 << 5)
 assert 0 < MATE_THRESHOLD < MATE_SCORE < (1 << 15)
-assert TIME_MAX_MS.bit_length() == 24
-assert NODE_COUNT_MAX.bit_length() == 40
 
 STARTPOS_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
@@ -95,12 +95,7 @@ PROMOTION_TO_BITS = {
     "b": 3,
 }
 
-BITS_TO_PROMOTION = {
-    0: "q",
-    1: "n",
-    2: "r",
-    3: "b",
-}
+BITS_TO_PROMOTION = {bits: piece for piece, bits in PROMOTION_TO_BITS.items()}
 
 PIECE_TO_TILE = {
     "P": 0x1,
@@ -415,12 +410,12 @@ def cmd_new_game() -> bytes:
 
 
 def cmd_search_depth(depth: int) -> bytes:
-    if not 0 <= depth <= MAX_SEARCH_DEPTH:
-        raise ProtocolError(f"Search depth must be between 0 and {MAX_SEARCH_DEPTH}")
+    if not 0 <= depth <= MAX_DEPTH_BYTE:
+        raise ProtocolError(f"Search depth must be between 0 and {MAX_DEPTH_BYTE}")
     return command(Command.SEARCH_DEPTH, bytes([depth]))
 
 
-def cmd_search_fixed_time(milliseconds: int, move_overhead_ms: int = 10) -> bytes:
+def cmd_search_fixed_time(milliseconds: int, move_overhead_ms: int) -> bytes:
     return command(
         Command.SEARCH_FIXED_TIME,
         encode_time_ms(milliseconds) + encode_time_ms(move_overhead_ms),
@@ -429,9 +424,9 @@ def cmd_search_fixed_time(milliseconds: int, move_overhead_ms: int = 10) -> byte
 
 def cmd_search_on_clock(
     remaining_time: int,
-    increment: int = 0,
-    moves_to_go: int = 0,
-    move_overhead_ms: int = 10,
+    increment: int,
+    moves_to_go: int,
+    move_overhead_ms: int,
 ) -> bytes:
     if not 0 <= moves_to_go <= 0xFFFF:
         raise ProtocolError(f"Moves to go must fit in 16 bits: {moves_to_go}")
@@ -449,8 +444,8 @@ def cmd_search_nodes(nodes: int) -> bytes:
 
 
 def cmd_perft(depth: int) -> bytes:
-    if not 0 <= depth <= MAX_SEARCH_DEPTH:
-        raise ProtocolError(f"Perft depth must be between 0 and {MAX_SEARCH_DEPTH}")
+    if not 0 <= depth <= MAX_DEPTH_BYTE:
+        raise ProtocolError(f"Perft depth must be between 0 and {MAX_DEPTH_BYTE}")
     return command(Command.PERFT, bytes([depth]))
 
 
@@ -534,6 +529,8 @@ def decode_response(packet: bytes) -> EngineResponse:
             value=int.from_bytes(payload[1:6], "little", signed=False),
         )
     if response_type == ResponseType.BUILD_INFO:
+        if not payload[8] or not payload[13]:
+            raise ProtocolError("Build information has zero threads or stack depth")
         return BuildInfoResponse(
             build_id=int.from_bytes(payload[0:8], "little", signed=False),
             thread_count=payload[8],
@@ -545,14 +542,3 @@ def decode_response(packet: bytes) -> EngineResponse:
     if error == EngineError.NONE or not payload[1] & 0x08:
         raise ProtocolError("Error response does not carry a latched error")
     return ErrorResponse(error=error, status=payload[1])
-
-
-def read_response(read_exact: Callable[[int], bytes]) -> EngineResponse:
-    header = read_exact(1)
-    if len(header) != 1:
-        raise ProtocolError("Response reader returned fewer header bytes than requested")
-    payload_len = response_payload_length(header[0])
-    payload = read_exact(payload_len)
-    if len(payload) != payload_len:
-        raise ProtocolError("Response reader returned fewer payload bytes than requested")
-    return decode_response(header + payload)

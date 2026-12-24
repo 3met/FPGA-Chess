@@ -43,7 +43,7 @@ Search owns per-thread state. Each thread keeps an active search stack and move 
 
 Zobrist hashes and both material/PST scores are maintained incrementally by board update. NNUE root state is built once per thread and child states are maintained through reversible feature deltas.
 
-Raw evaluation and both incremental PST/material scores are White-relative. Search normalizes scores to point-of-view format at search boundaries. This keeps evaluation modules simple while allowing the search controller to use a conventional side-to-move alpha/beta convention.
+The incremental material/PST totals are White-relative. Search converts their blended score to the side to move’s perspective before adding the NNUE correction, which already uses that perspective.
 
 ## Transposition Table
 

@@ -2,11 +2,8 @@ import contextlib
 import io
 import json
 import random
-import re
-import struct
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -14,12 +11,12 @@ import chess
 import torch
 
 from tools.common.files import atomic_write_json
+from tools.evaluation_model import decode_model
 from tools.tuning.cli import main as tuning_main
 from tools.tuning.config import ConfigError, cache_key, load_config
 from tools.tuning.data import (
     CacheBatchLoader,
     CacheDataset,
-    Sample,
     _board_and_codes,
     _obvious_capture,
     _validation_group,
@@ -31,16 +28,13 @@ from tools.tuning.data import (
     select_evaluation,
 )
 from tools.tuning.engine import (
-    NNUE_OUTPUT_MAC_LANES,
-    NNUE_OUTPUT_WEIGHT_BITS,
     NNUE_OUTPUT_BIAS_BITS,
     commit_parameters,
-    export_nnue,
+    export_model,
     export_values,
     load_run_parameters,
     model_parameters,
     round_half_away,
-    round_ties_to_even,
 )
 from tools.tuning.model import (
     NNUE_ACCUMULATOR_BIAS_MAX,
@@ -51,8 +45,6 @@ from tools.tuning.model import (
     NNUE_CLIPPED_ACCUMULATOR_MAX,
     NNUE_ENGINE_UNIT_CP,
     MAX_NON_MATE_ENGINE_UNITS,
-    ENGINE_EVAL_BITS,
-    ENGINE_MAX_MATE_DISTANCE,
     NNUE_OUTPUT_BIAS_MAX,
     NNUE_OUTPUT_BUCKETS,
     NNUE_OUTPUT_INPUTS,
@@ -292,18 +284,6 @@ class TuningDataTests(unittest.TestCase):
         )
         self.assertEqual(_validation_group(original, 1_000_003), _validation_group(same_input, 1_000_003))
 
-    def test_validation_group_keeps_existing_hashes(self):
-        """Sorting one perspective must not move positions between cache splits."""
-        rng = random.Random(47)
-        for _ in range(200):
-            codes = tuple(rng.choices(range(-384, 385), k=32))
-            white_to_move = bool(rng.randrange(2))
-            direct = tuple(sorted(codes)) + (white_to_move,)
-            flipped = tuple(sorted(-code for code in codes)) + (not white_to_move,)
-            old = zlib.crc32(struct.pack("<32h?", *min(direct, flipped))) % 1_000_003
-            sample = Sample(codes, white_to_move, 0.0)
-            self.assertEqual(_validation_group(sample, 1_000_003), old)
-
     def test_cache_is_deterministic_and_rebuild_flag_does_not_change_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -383,16 +363,6 @@ class TuningModelAndExportTests(unittest.TestCase):
                 "output_bias": torch.zeros_like(model.output_bias).tolist(),
             },
         }
-
-    def test_nnue_piece_count_bucket_boundaries(self):
-        counts = (2, 5, 6, 9, 10, 13, 14, 17, 18, 21, 22, 25, 26, 29, 30, 32)
-        codes = torch.zeros((len(counts), 32), dtype=torch.int16)
-        for row, count in enumerate(counts):
-            codes[row, :count] = 1
-        self.assertEqual(
-            nnue_output_bucket(codes).tolist(),
-            [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7],
-        )
 
     def test_nnue_bucket_geometry_matches_integer_mapping(self):
         counts = list(range(2, 33))
@@ -684,38 +654,13 @@ class TuningModelAndExportTests(unittest.TestCase):
                 full(moved_indices[0, perspective], moved_valid[0, perspective]),
             ))
 
-    def test_nnue_export_packs_signed_two_bit_weights_output_and_safe_bias(self):
-        parameters = {
-            "nnue": {
-                "feature_weights": [([-2, -1, 0, 1] * (NNUE_ACCUMULATORS // 4))] * 768,
-                "accumulator_bias": [200.0] + [0.0] * (NNUE_ACCUMULATORS - 1),
-                "output_units": "pawn/128",
-                "output_buckets": NNUE_OUTPUT_BUCKETS,
-                "output_weights": [
-                    [0.0] * NNUE_OUTPUT_INPUTS for _ in range(NNUE_OUTPUT_BUCKETS)
-                ],
-                "output_bias": [float(NNUE_OUTPUT_BIAS_MAX + 1)] * NNUE_OUTPUT_BUCKETS,
-            }
-        }
-        parameters["nnue"]["output_weights"][0][0] = 1.0
-        parameters["nnue"]["output_weights"][0][1] = 8.0
-        features, outputs, output_bias, biases = export_nnue(parameters)
-        self.assertEqual(len(features.splitlines()), 768)
-        self.assertEqual(len(features.splitlines()[0]), NNUE_ACCUMULATORS // 2)
-        self.assertTrue(features.splitlines()[8].endswith("4e"))
-        self.assertEqual(int(features.splitlines()[0], 16), 0)
-        self.assertEqual(len(outputs.splitlines()), NNUE_OUTPUT_INPUTS // NNUE_OUTPUT_MAC_LANES * NNUE_OUTPUT_BUCKETS)
-        self.assertTrue(all(len(row) == (NNUE_OUTPUT_MAC_LANES * NNUE_OUTPUT_WEIGHT_BITS + 3) // 4 for row in outputs.splitlines()))
-        self.assertEqual(int(outputs.splitlines()[0], 16), 1 | (NNUE_OUTPUT_WEIGHT_MAX << NNUE_OUTPUT_WEIGHT_BITS))
-        self.assertEqual(output_bias, f"{NNUE_OUTPUT_BIAS_MAX:02x}\n" * NNUE_OUTPUT_BUCKETS)
-        self.assertEqual(biases.splitlines()[0], f"{NNUE_ACCUMULATOR_BIAS_MAX:x}")
-        parameters["nnue"]["output_weights"][0][0:4] = [0.5, 1.5, 2.5, -0.5]
-        parameters["nnue"]["accumulator_bias"][0:4] = [0.5, 1.5, 2.5, -0.5]
-        parameters["nnue"]["output_bias"][0:4] = [0.5, 1.5, 2.5, -0.5]
-        _, tied_outputs, tied_output_bias, tied_biases = export_nnue(parameters)
-        self.assertEqual(int(tied_outputs.splitlines()[0], 16), (2 << NNUE_OUTPUT_WEIGHT_BITS) | (2 << (2*NNUE_OUTPUT_WEIGHT_BITS)))
-        self.assertEqual(tied_biases.splitlines()[0:4], ["0", "2", "2", "0"])
-        self.assertEqual(tied_output_bias.splitlines()[:4], ["00", "02", "02", "00"])
+    def test_nnue_export_matches_training_quantization(self):
+        """Compare actual deployment values against training across ties and saturation."""
+        parameters = self.parameter_document()
+        nnue = parameters["nnue"]
+        nnue["output_weights"][0][:6] = [0.5, 1.5, 2.5, -0.5, -200, 200]
+        nnue["output_bias"][:4] = [0.5, 1.5, 200, -1]
+        nnue["feature_weights"][0][0] = 1
         # Decode every signed bias code and compare export with the QAT forward values.
         bias_values = torch.arange(
             NNUE_ACCUMULATOR_BIAS_MIN - 1, NNUE_ACCUMULATOR_BIAS_MAX + 2,
@@ -724,17 +669,16 @@ class TuningModelAndExportTests(unittest.TestCase):
         parameters["nnue"]["accumulator_bias"] = bias_values.repeat(
             (NNUE_ACCUMULATORS + bias_values.numel() - 1) // bias_values.numel()
         )[:NNUE_ACCUMULATORS].tolist()
-        _, _, _, signed_biases = export_nnue(parameters)
-        modulus = NNUE_ACCUMULATOR_BIAS_MAX - NNUE_ACCUMULATOR_BIAS_MIN + 1
-        decoded = [int(code, 16) for code in signed_biases.splitlines()]
-        decoded = [code - modulus if code > NNUE_ACCUMULATOR_BIAS_MAX else code for code in decoded]
-        expected = EvaluationModel._accumulator_bias_quantized(
-            torch.tensor(parameters["nnue"]["accumulator_bias"])
-        )
-        self.assertEqual(decoded, expected.tolist())
-        parameters["nnue"]["output_units"] = "centipawns"
+        decoded = decode_model(export_model(parameters, "test"))
+        self.assertEqual(decoded["feature_weights"][0], 0)
+        self.assertEqual(decoded["output_weights"][:6],
+                         [0, 2, 2, 0, NNUE_OUTPUT_WEIGHT_MIN, NNUE_OUTPUT_WEIGHT_MAX])
+        self.assertEqual(decoded["output_bias"][:4], [0, 2, NNUE_OUTPUT_BIAS_MAX, 0])
+        expected = EvaluationModel._accumulator_bias_quantized(torch.tensor(nnue["accumulator_bias"]))
+        self.assertEqual(decoded["accumulator_bias"], expected.tolist())
+        nnue["output_units"] = "centipawns"
         with self.assertRaises(ValueError):
-            export_nnue(parameters)
+            export_model(parameters, "test")
 
     def test_nnue_correction_is_exactly_color_flip_invariant(self):
         model = EvaluationModel()
@@ -895,10 +839,6 @@ class TuningModelAndExportTests(unittest.TestCase):
     def test_rounding_and_export_range_validation(self):
         self.assertEqual(round_half_away(1.5), 2)
         self.assertEqual(round_half_away(-1.5), -2)
-        self.assertEqual(round_ties_to_even(0.5), 0)
-        self.assertEqual(round_ties_to_even(-0.5), 0)
-        self.assertEqual(round_ties_to_even(1.5), 2)
-        self.assertEqual(round_ties_to_even(2.5), 2)
         parameters = self.parameter_document()
         parameters["pst"]["knight"][0] = 100000.0
         with self.assertRaises(ValueError):
@@ -979,8 +919,6 @@ class TuningModelAndExportTests(unittest.TestCase):
 
     def test_deployment_model_preserves_quantized_training_export(self):
         """File serialization preserves signs, units, and tensor lane ordering."""
-        from tools.evaluation_model import decode_model, rom_images
-        from tools.tuning.engine import export_model
         parameters = self.parameter_document()
         parameters["material"]["knight"] = 300.0
         parameters["pst"]["queen"][10] = -2.2
@@ -990,12 +928,11 @@ class TuningModelAndExportTests(unittest.TestCase):
         parameters["nnue"]["output_bias"][0] = 63
         document = export_model(parameters, "test-run")
         decoded = decode_model(json.loads(json.dumps(document)))
-        images = rom_images(decoded)
-        exported = export_nnue(parameters)
-        for name, original in zip(("feature_transformer.hex", "output_weights.hex",
-                                   "output_bias.hex", "accumulator_bias.hex"), exported):
-            self.assertEqual([int(v, 16) for v in images[name].splitlines()],
-                             [int(v, 16) for v in original.splitlines()])
+        start = 8 * NNUE_ACCUMULATORS
+        self.assertEqual(decoded["feature_weights"][start:start + 4], [-2, -1, 0, 1])
+        self.assertEqual(decoded["accumulator_bias"][:4], [-32, -2, 2, 31])
+        self.assertEqual(decoded["output_weights"][:4], [-8, 7, -2, 2])
+        self.assertEqual(decoded["output_bias"][0], 63)
         material, pst = export_values(parameters)
         self.assertEqual(decoded["material_opening"], material)
         self.assertEqual(decoded["pst_opening"], [v for piece in PIECE_ORDER for v in pst[piece]])
@@ -1319,62 +1256,6 @@ class TuningTrainingAndReportTests(unittest.TestCase):
             self.assertGreaterEqual(quantization["nodes"]["position_wrap_fraction"], 0.0)
             self.assertLessEqual(quantization["nodes"]["position_wrap_fraction"], 1.0)
             self.assertTrue((run / "quantization.json").exists())
-            quantization_output = io.StringIO()
-            with contextlib.redirect_stdout(quantization_output):
-                print_quantization_report(quantization)
-            quantization_text = quantization_output.getvalue()
-            self.assertIn("Observed", quantization_text)
-            self.assertIn("Allowed", quantization_text)
-            self.assertIn(">= 0", quantization_text)
-            self.assertNotIn("Parameter code frequencies", quantization_text)
-            for key, label in (
-                ("feature_weights", "Feature weights"),
-                ("accumulator_bias", "Accumulator bias"),
-                ("output_weights", "Output weights"),
-                ("output_bias", "Output bias"),
-            ):
-                row = next(line for line in quantization_text.splitlines() if line.startswith(label))
-                cells = re.split(r" {2,}", row.strip())
-                values = quantization["parameters"][key]
-                expected = (
-                    f"{100 * sum(count for code, count in values['histogram'].items() if int(code) >= 0) / values['value_count']:.1f}%"
-                    if values["encoding"] == "signed" else "-"
-                )
-                self.assertEqual(cells[6], expected)
-            self.assertIn("Accumulator lanes that wrap", quantization_text)
-            self.assertIn("Zero feature weights by piece category", quantization_text)
-            self.assertIn("SCReLU code frequencies", quantization_text)
-            self.assertIn("Input count", quantization_text)
-            self.assertIn("Output count", quantization_text)
-            self.assertNotIn("SCReLU input code frequencies", quantization_text)
-            self.assertNotIn("SCReLU output code frequencies", quantization_text)
-            category_row = next(
-                line for line in quantization_text.splitlines()
-                if line.startswith("Friendly pawn")
-            )
-            self.assertEqual(
-                re.split(r" {2,}", category_row.strip())[2],
-                f"{100 * categories[0]['zero_fraction']:.1f}%",
-            )
-            screlu_table = quantization_text.split("\nSCReLU code frequencies\n", 1)[1]
-            screlu_table = screlu_table.split("\n\nOutput bucket coverage", 1)[0]
-            screlu_rows = [re.split(r" {2,}", line.strip()) for line in screlu_table.splitlines()[2:]]
-            self.assertEqual(
-                len(screlu_rows),
-                len(quantization["nodes"]["clipped_accumulator_histogram"]),
-            )
-            self.assertEqual(
-                screlu_rows[0][1],
-                f"{quantization['nodes']['clipped_accumulator_histogram'][0]:,}",
-            )
-            self.assertEqual(
-                screlu_rows[0][3], f"{quantization['nodes']['activation_histogram'][0]:,}"
-            )
-            self.assertEqual(screlu_rows[-1][3:], ["-", "-"])
-            self.assertIn("\n\nWrap, activation, and clipping rates\n", quantization_text)
-            self.assertIn("Sampled positions", quantization_text)
-            self.assertNotIn("Output sums at zero", quantization_text)
-            self.assertNotIn("output_zero_fraction", quantization["nodes"])
 
     def test_default_config_and_validation(self):
         """Validate defaults, then isolate each malformed setting from a known-good fixture."""

@@ -7,11 +7,12 @@ import unittest
 from pathlib import Path
 
 from tools.evaluation_model import (
-    BASELINE_PATH, decode_model, load_model, pack_values, rom_images,
+    BASELINE_PATH, NNUE_OUTPUT_MAC_LANES, decode_model, load_model, pack_values, rom_images,
     tensor, unpack_values,
 )
 from tools.hardware_build.common import BuildError
-from tools.hardware_build.rtl_config import evaluation_config, write_rtl_config
+from tools.hardware_build.engine_config import evaluation_config
+from tools.hardware_build.rtl_config import write_rtl_config
 
 
 class EvaluationModelTests(unittest.TestCase):
@@ -42,7 +43,7 @@ class EvaluationModelTests(unittest.TestCase):
         # Place distinguishable signed values across feature and vector boundaries.
         model["feature_weights"][model["size"]:model["size"] + 4] = [-2, -1, 0, 1]
         model["output_weights"][:4] = [-8, 7, -1, 0]
-        model["output_weights"][256] = 3
+        model["output_weights"][NNUE_OUTPUT_MAC_LANES] = 3
         model["accumulator_bias"][:2] = [-32, 31]
         images = rom_images(model)
         self.assertEqual(int(images["feature_transformer.hex"].splitlines()[1], 16) & 255, 0b01001110)

@@ -36,7 +36,6 @@
     bit root_push_seen[0:THREAD_COUNT-1];
     bit root_stack_seen[0:THREAD_COUNT-1];
     bit root_stack_capture_pending[0:THREAD_COUNT-1];
-    bit repetition_root_request_seen;
     bit repetition_child_request_seen;
     bit repetition_child_draw_seen;
     bit all_threads_root_active_seen;

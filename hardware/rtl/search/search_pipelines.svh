@@ -126,7 +126,7 @@
         .clk(clk), .rst_n(core_rst_n), .flush(state == CTRL_FLUSH_RESPOND),
         .active_history_reset(repetition_history_reset), .active_history_write(repetition_history_write),
         .active_history_key(repetition_history_key), .init_start(repetition_init_start),
-        .init_busy(), .init_done(repetition_init_done), .init_failed(repetition_init_failed),
+        .init_done(repetition_init_done),
         .line_write_valid(repetition_line_write_valid), .line_write_thread(repetition_line_write_thread),
         .line_write_ply(repetition_line_write_ply), .line_write_key(repetition_line_write_key),
         .req_valid(repetition_req_valid), .req_thread(repetition_req_thread), .req_ply(repetition_req_ply),
@@ -255,22 +255,12 @@
     generate
         if (ENABLE_SEARCH_STATS) begin : gen_search_stats
             always_ff @(posedge clk) begin
-                if (!core_rst_n) begin
-                    stat_tt_lookups <= 40'd0;
-                    stat_tt_hits <= 40'd0;
-                    stat_cache_lookups <= 40'd0;
-                    stat_cache_hits <= 40'd0;
-                    stat_search_cycle <= 40'd0;
-                    for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
-                        for (int phase = 0; phase < ENGINE_STAT_PHASE_COUNT_VALUE; phase++) begin
-                            stat_phase_cycles[tid][phase] <= 40'd0;
-                        end
-                    end
-                end else if (state == CTRL_IDLE && req_valid
+                // Clear all counters together at reset or the start of a search.
+                if (!core_rst_n || (state == CTRL_IDLE && req_valid
                         && (req.operation == ENGINE_CTRL_SEARCH_DEPTH
                             || req.operation == ENGINE_CTRL_SEARCH_FIXED_TIME
                             || req.operation == ENGINE_CTRL_SEARCH_ON_CLOCK
-                            || req.operation == ENGINE_CTRL_SEARCH_NODES)) begin
+                            || req.operation == ENGINE_CTRL_SEARCH_NODES))) begin
                     stat_tt_lookups <= 40'd0;
                     stat_tt_hits <= 40'd0;
                     stat_cache_lookups <= 40'd0;
@@ -401,7 +391,6 @@
         .busy(),
         .done(time_management_done),
         .base_ms(allocated_base_ms),
-        .soft_ms(allocated_soft_ms),
         .next_depth_ms(allocated_next_depth_ms),
         .hard_ms(allocated_hard_ms)
     );

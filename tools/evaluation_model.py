@@ -6,10 +6,15 @@ import hashlib
 import json
 from pathlib import Path
 
+from software.engine.protocol import MAX_EVAL_SCORE
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EVALUATION_ROOT = REPO_ROOT / "hardware/data/evaluation"
 BASELINE_PATH = EVALUATION_ROOT / "baseline.nnue.json"
 PIECE_ORDER = ("pawn", "knight", "bishop", "rook", "queen", "king")
+NNUE_OUTPUT_MAC_LANES = 256
+PAWN_END_RANKS = (*range(8), *range(56, 64))
+UNUSED_FEATURES = frozenset(square + side * 384 for side in range(2) for square in PAWN_END_RANKS)
 ROM_FILES = ("feature_transformer.hex", "accumulator_bias.hex", "output_weights.hex",
              "output_bias.hex", "pst_values.hex", "pst_values_endgame.hex")
 
@@ -90,7 +95,7 @@ def decode_model(document):
         arch = document["architecture"]
         size = arch["accumulator"]["size"]
         ranges = arch["output"]["bucket_ranges"]
-        if type(size) is not int or size < 256 or size % 256:
+        if type(size) is not int or size < NNUE_OUTPUT_MAC_LANES or size % NNUE_OUTPUT_MAC_LANES:
             raise ValueError("accumulator size must be a positive multiple of the supported vector width")
         if not isinstance(ranges, list) or not ranges:
             raise ValueError("output bucket_ranges must be a nonempty list")
@@ -132,11 +137,11 @@ def decode_model(document):
         result["score_bound"] = max(phase_score_bound(result["material_" + phase], result["pst_" + phase])
                                     for phase in ("opening", "endgame"))
         # Unreachable pawn end ranks must remain zero in the canonical model.
-        for feature in (*range(8), *range(56, 64), *range(384, 392), *range(440, 448)):
+        for feature in UNUSED_FEATURES:
             if any(result["feature_weights"][feature*size:(feature+1)*size]):
                 raise ValueError("unreachable pawn transformer rows must be zero")
         for phase in ("opening", "endgame"):
-            if any(result["pst_" + phase][sq] for sq in (*range(8), *range(56, 64))):
+            if any(result["pst_" + phase][sq] for sq in PAWN_END_RANKS):
                 raise ValueError("unreachable pawn PST entries must be zero")
         return result
     except (KeyError, TypeError, AttributeError) as exc:
@@ -155,12 +160,12 @@ def model_digest(path):
 
 def phase_score_bound(material, words):
     """Bound a legal board using original pieces and at most eight promotions per side."""
-    if any(not -4095 <= value <= 4095 for value in material):
+    if any(abs(value) > MAX_EVAL_SCORE for value in material):
         raise ValueError("material must fit the negatable search-score range")
     extrema = {}
     for index, piece in enumerate(PIECE_ORDER):
         scores = [material[index] + value for value in words[index * 64:(index + 1) * 64]]
-        if min(scores) < -4095 or max(scores) > 4095:
+        if min(scores) < -MAX_EVAL_SCORE or max(scores) > MAX_EVAL_SCORE:
             raise ValueError(f"material plus PST for {piece} must fit the negatable search-score range")
         extrema[piece] = (min(scores), max(scores))
     # Captures can remove any non-king; each pawn can remain or promote to any piece.
@@ -175,7 +180,7 @@ def phase_score_bound(material, words):
     return upper - lower
 
 
-def rom_images(model, lanes=256):
+def rom_images(model):
     """Render ROM rows in the lane order expected by the existing RTL datapath."""
     def rows(values, bits, width):
         """Place the first logical lane in the least-significant ROM bits."""
@@ -185,7 +190,7 @@ def rom_images(model, lanes=256):
     return dict(zip(ROM_FILES, (
         rows(model["feature_weights"], 2, model["size"]),
         "".join(f"{value & 63:x}\n" for value in model["accumulator_bias"]),
-        rows(model["output_weights"], 4, lanes),
+        rows(model["output_weights"], 4, NNUE_OUTPUT_MAC_LANES),
         rows(model["output_bias"], 6, 1),
         rows(model["pst_opening"], 10, 1), rows(model["pst_endgame"], 10, 1))))
 

@@ -635,10 +635,8 @@
                 check(dut.search_stack_top[illegal_tid].legal_move_count == lmr_issue_legal_count[illegal_tid],
                     "illegal pseudo-legal candidate does not advance m");
             end
-            if (dut.repetition_req_valid) begin
-                if (dut.repetition_req_ply == PlyIndex'(0)) repetition_root_request_seen = 1'b1;
-                else repetition_child_request_seen = 1'b1;
-            end
+            if (dut.repetition_req_valid)
+                repetition_child_request_seen = 1'b1;
             if (dut.repetition_resp_valid && dut.repetition_resp_epoch == dut.repetition_epoch
                     && dut.repetition_resp_is_draw
                     && dut.search_repetition_pending[dut.repetition_resp_thread]

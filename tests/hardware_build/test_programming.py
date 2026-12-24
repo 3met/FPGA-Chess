@@ -6,7 +6,23 @@ from pathlib import Path
 from unittest import mock
 
 from tools.hardware_build.common import BuildError
-from tools.hardware_build.programming import validate_synthesized_artifact
+from tools.hardware_build.programming import flash_quartus, validate_synthesized_artifact
+
+
+class CableSelectionTests(unittest.TestCase):
+    def test_programmer_uses_the_matching_chain_and_position(self):
+        """A digit in a cable name must not override the numeric chain selection."""
+        scan = "1) USB-1 [port 2]\n  11111111\n2) USB-2 [port 1]\n  11111111\n  22222222\n"
+        for cable, device, chain, position in ((None, "22222222", "2", 2), ("1", "11111111", "1", 1)):
+            with self.subTest(cable=cable), mock.patch(
+                "tools.hardware_build.programming.require_tool"
+            ), mock.patch("tools.hardware_build.programming.run_command",
+                          side_effect=[(0, scan, 0), (0, "", 0)]) as run, mock.patch("builtins.print"):
+                target = {"mode": "jtag", "jtag_id": device, "synthesis_target": "fixture"}
+                flash_quartus("fixture", target, Path("image.sof"), cable, None, False)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index("-c") + 1], chain)
+                self.assertIn(f"p;image.sof@{position}", command)
 
 
 class ProgrammingReceiptTests(unittest.TestCase):

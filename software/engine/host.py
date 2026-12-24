@@ -8,21 +8,21 @@ import math
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from software.engine.client import FPGAClient, FPGACommunicationError, HostError
 from software.engine.protocol import (
     BAUD_RATE,
-    BITS_TO_PROMOTION,
     MATE_SCORE,
     MATE_THRESHOLD,
+    TIME_MAX_MS,
     AckResponse,
     BuildInfoResponse,
-    Command,
     DebugStatAddress,
     DebugStatResponse,
     ErrorResponse,
@@ -33,13 +33,11 @@ from software.engine.protocol import (
     cmd_get_debug_stat,
     cmd_get_search_result,
     cmd_get_status,
-    cmd_kill,
     cmd_make_move,
     cmd_new_game,
     cmd_perft,
     cmd_set_board,
     move_to_uci,
-    read_response,
 )
 from software.engine.search_metadata import SEARCH_STAT_PHASES
 from software.engine.transport import (
@@ -51,170 +49,11 @@ from software.engine.transport import (
 )
 from software.engine.uci_commands import (
     DEFAULT_MOVE_OVERHEAD_MS,
-    KNOWN_COMMANDS,
     ParsedGoCommand,
     parse_go_command,
     parse_position_args,
     split_command_line,
 )
-
-SEARCH_TIMEOUT_SECONDS = 24 * 60 * 60
-# BREAK restarts the DE1 SDRAM path. Startup time is negligible beside search
-# time, so wait for board initialization instead of queuing across reset.
-RESET_RECOVERY_SECONDS = 1.0
-INITIAL_STATUS_TIMEOUT_SECONDS = 1.0
-INITIALIZATION_ATTEMPTS = 3
-
-
-class HostError(RuntimeError):
-    """Raised for UCI-host-level errors."""
-
-
-class FPGACommunicationError(HostError):
-    """Raised when a transaction leaves the unframed byte stream at an unknown position."""
-
-
-class FPGAClient:
-    """Synchronous command/response client for the FPGA protocol."""
-
-    def __init__(self, transport: SerialByteTransport, response_timeout: float = 10.0) -> None:
-        self.transport = transport
-        self.response_timeout = response_timeout
-        self._normal_command_lock = threading.Lock()
-        self._synchronized = False
-
-    @property
-    def synchronized(self) -> bool:
-        return self._synchronized
-
-    def close(self) -> None:
-        self._synchronized = False
-        self.transport.close()
-
-    def request(self, command: bytes, timeout: float | None = None):
-        with self._normal_command_lock:
-            if not self._synchronized:
-                raise FPGACommunicationError("FPGA byte stream needs reset synchronization")
-            return self._exchange(command, self.response_timeout if timeout is None else timeout)
-
-    def search_request(self, command: bytes, command_sent: Callable[[], None] | None = None):
-        with self._normal_command_lock:
-            if not self._synchronized:
-                raise FPGACommunicationError("FPGA byte stream needs reset synchronization")
-            return self._exchange(command, SEARCH_TIMEOUT_SECONDS, search=True, command_sent=command_sent)
-
-    def kill(self) -> None:
-        if not self._synchronized:
-            raise FPGACommunicationError("FPGA byte stream needs reset synchronization")
-        try:
-            self.transport.write(cmd_kill())
-        except Exception as exc:
-            self._synchronized = False
-            raise FPGACommunicationError(f"Could not send FPGA Kill command: {exc}") from exc
-
-    @staticmethod
-    def _expected_response(command: bytes, search: bool = False) -> tuple[type, ...]:
-        """Return the only response classes valid for a completed command."""
-        if not command:
-            raise ValueError("FPGA command cannot be empty")
-        try:
-            opcode = Command(command[0])
-        except ValueError as exc:
-            raise ValueError(f"Unknown FPGA command opcode 0x{command[0]:02x}") from exc
-
-        if opcode == Command.GET_STATUS or opcode == Command.KILL:
-            expected = (StatusResponse,)
-        elif opcode in {Command.SET_BOARD, Command.MAKE_MOVE, Command.NEW_GAME}:
-            expected = (AckResponse,)
-        elif opcode in {
-            Command.SEARCH_DEPTH,
-            Command.SEARCH_FIXED_TIME,
-            Command.SEARCH_ON_CLOCK,
-            Command.SEARCH_NODES,
-        }:
-            expected = (SearchResultResponse, StatusResponse) if search else (SearchResultResponse,)
-        elif opcode == Command.PERFT:
-            expected = (PerftResultResponse, StatusResponse) if search else (PerftResultResponse,)
-        elif opcode == Command.GET_SEARCH_RESULT:
-            expected = (SearchResultResponse,)
-        elif opcode == Command.GET_DEBUG_STAT:
-            expected = (DebugStatResponse,)
-        elif opcode == Command.GET_BUILD_INFO:
-            expected = (BuildInfoResponse,)
-        else:
-            raise ValueError(f"No response contract for FPGA opcode 0x{opcode:02x}")
-        return (*expected, ErrorResponse)
-
-    def _exchange(
-        self,
-        command: bytes,
-        timeout: float,
-        search: bool = False,
-        command_sent: Callable[[], None] | None = None,
-    ):
-        """Perform one transaction and poison the stream after any ambiguous failure."""
-        expected = self._expected_response(command, search=search)
-        try:
-            self.transport.write(command)
-            if command_sent is not None:
-                command_sent()
-            response = read_response(lambda size: self.transport.read_exact(size, timeout))
-        except Exception as exc:
-            self._synchronized = False
-            raise FPGACommunicationError(
-                f"FPGA transaction 0x{command[0]:02x} failed; byte-stream position is unknown: {exc}"
-            ) from exc
-        if not isinstance(response, expected):
-            self._synchronized = False
-            raise FPGACommunicationError(
-                f"FPGA command 0x{command[0]:02x} returned unexpected {type(response).__name__}"
-            )
-        return response
-
-    def _remote_reset(self) -> None:
-        """Clear queued host bytes, hold FPGA reset with BREAK, and discard the interrupted reply."""
-        self._synchronized = False
-        self.transport.reset_output_buffer()
-        self.transport.reset_input_buffer()
-        self.transport.send_break()
-        time.sleep(RESET_RECOVERY_SECONDS)
-        # Drain interrupted replies after recovery, including bytes that were
-        # still in the USB/serial receive path when BREAK finished.
-        self.transport.reset_input_buffer()
-
-    def remote_reset(self) -> None:
-        with self._normal_command_lock:
-            self._remote_reset()
-
-    def initialize(self) -> None:
-        """Deterministically reset, verify, and initialize the FPGA command stream."""
-        last_error: Exception | None = None
-        with self._normal_command_lock:
-            for _attempt in range(INITIALIZATION_ATTEMPTS):
-                try:
-                    self._remote_reset()
-                    # The command is deliberately queued only after the recovery
-                    # delay, when SDRAM and every reset domain should be ready.
-                    startup_timeout = max(INITIAL_STATUS_TIMEOUT_SECONDS, self.response_timeout)
-                    status = self._exchange(cmd_get_status(), startup_timeout)
-                    if (
-                        not isinstance(status, StatusResponse)
-                        or status.status != 0x01
-                        or status.error != 0
-                        or status.active_operation != 0
-                    ):
-                        raise FPGACommunicationError(f"FPGA reset verification returned unhealthy status: {status}")
-                    response = self._exchange(cmd_new_game(), self.response_timeout)
-                    if not isinstance(response, AckResponse):
-                        raise FPGACommunicationError(f"FPGA New Game returned unexpected response: {response}")
-                    self._synchronized = True
-                    return
-                except Exception as exc:
-                    self._synchronized = False
-                    last_error = exc
-        raise HostError(
-            f"Could not initialize FPGA after {INITIALIZATION_ATTEMPTS} reset attempts: {last_error}"
-        ) from last_error
 
 
 class FPGAUCIHost:
@@ -239,8 +78,7 @@ class FPGAUCIHost:
         self.build_info: BuildInfoResponse | None = None
         self.board = chess.Board()
         self.position_synced = False
-        self._synced_base_fen: str | None = None
-        self._synced_moves: tuple[str, ...] = ()
+        self._result_board = None
         self.ponder_enabled = False
         self.move_overhead_ms = DEFAULT_MOVE_OVERHEAD_MS
         self.debug = False
@@ -276,21 +114,9 @@ class FPGAUCIHost:
                 client.close()
                 raise
             self.client = client
-            self._clear_position_sync()
+            self.position_synced = False
             self.logger.info("Connected to FPGA serial port %s at %d baud", transport.port, self.baudrate)
         return self.client
-
-    def _clear_position_sync(self) -> None:
-        """Invalidate the cached relationship between the local and FPGA positions."""
-        self.position_synced = False
-        self._synced_base_fen = None
-        self._synced_moves = ()
-
-    def _commit_position_sync(self, base_fen: str, moves: tuple[str, ...] = ()) -> None:
-        """Record a position only after every hardware mutation has succeeded."""
-        self.position_synced = True
-        self._synced_base_fen = base_fen
-        self._synced_moves = moves
 
     def _position_cache_valid(self) -> bool:
         """Return whether the cached history belongs to the live synchronized client."""
@@ -301,7 +127,8 @@ class FPGAUCIHost:
         client = self.client
         self.client = None
         self.build_info = None
-        self._clear_position_sync()
+        self._result_board = None
+        self.position_synced = False
         if client is not None:
             try:
                 client.close()
@@ -314,12 +141,8 @@ class FPGAUCIHost:
             self.client.close()
             self.client = None
             self.build_info = None
-        self._clear_position_sync()
-
-    def wait_for_search(self) -> None:
-        thread = self._search_thread
-        if thread is not None:
-            thread.join()
+        self._result_board = None
+        self.position_synced = False
 
     def stop_search(self, wait: bool = False) -> None:
         thread: threading.Thread | None
@@ -349,9 +172,6 @@ class FPGAUCIHost:
         if parsed is None:
             return True
         command, args = parsed
-        if command not in KNOWN_COMMANDS:
-            self.emit(f"info string unknown command: {command}")
-            return True
         try:
             if command == "uci":
                 self._handle_uci()
@@ -381,6 +201,8 @@ class FPGAUCIHost:
             elif command == "quit":
                 self.close()
                 return False
+            else:
+                self.emit(f"info string unknown command: {command}")
         except FPGACommunicationError as exc:
             self._invalidate_client()
             self.emit(f"info string communication error: {exc}")
@@ -394,7 +216,7 @@ class FPGAUCIHost:
         self.emit("id name FPGA Chess")
         self.emit("id author Emet Behrendt")
         self.emit("option name Ponder type check default false")
-        self.emit(f"option name Move Overhead type spin default {DEFAULT_MOVE_OVERHEAD_MS} min 0 max 16777215")
+        self.emit(f"option name Move Overhead type spin default {DEFAULT_MOVE_OVERHEAD_MS} min 0 max {TIME_MAX_MS}")
         self.emit("uciok")
 
     def _handle_help(self) -> None:
@@ -448,8 +270,8 @@ class FPGAUCIHost:
                 move_overhead_ms = int(value)
             except ValueError as exc:
                 raise HostError("Move Overhead must be an integer") from exc
-            if not 0 <= move_overhead_ms <= 0xFFFFFF:
-                raise HostError("Move Overhead must be between 0 and 16777215")
+            if not 0 <= move_overhead_ms <= TIME_MAX_MS:
+                raise HostError(f"Move Overhead must be between 0 and {TIME_MAX_MS}")
             self.move_overhead_ms = move_overhead_ms
         elif self.debug:
             self.emit(f"info string unknown option ignored: {name}")
@@ -457,9 +279,10 @@ class FPGAUCIHost:
     def _handle_ucinewgame(self) -> None:
         self.stop_search(wait=True)
         self.board = self.chess.Board()
-        self._clear_position_sync()
+        self.position_synced = False
         self._request_ack(self.connect(), cmd_new_game(), "ucinewgame")
-        self._commit_position_sync(self.board.fen())
+        self._result_board = None
+        self.position_synced = True
 
     def _handle_debug_command(self, args: list[str]) -> None:
         """Handle manual diagnostics requested through the UCI debug command."""
@@ -509,19 +332,19 @@ class FPGAUCIHost:
     def _debug_reset(self) -> None:
         """Reset the FPGA protocol and require a subsequent position replay."""
         self.stop_search(wait=True)
-        self._clear_position_sync()
+        self.position_synced = False
         if self.client is None:
             self.connect()
         else:
             self.client.initialize()
-        self.emit("info string reset sent; resend position before searching")
+        self.build_info = None
+        self._result_board = None
+        self.emit("info string reset sent")
 
     def _debug_sync(self) -> None:
-        """Replace the FPGA board with the current local board without move history."""
-        fen = self.board.fen()
-        self._clear_position_sync()
-        self._request_ack(self.connect(), cmd_set_board(fen), "sync")
-        self._commit_position_sync(fen)
+        """Replay the complete local position, including repetition history."""
+        self.position_synced = False
+        self._sync_position(self.board)
         self.emit("info string position synchronized")
 
     def _debug_status(self) -> None:
@@ -570,7 +393,10 @@ class FPGAUCIHost:
         response = self.connect().request(cmd_get_search_result())
         if isinstance(response, SearchResultResponse):
             reason = self._enum_name(response.end_reason)
-            move = self._format_bestmove(response.best_move, self.board)
+            # Cached results survive position changes and may be empty after reset.
+            move = "0000" if response.best_move.is_null else self._format_bestmove(
+                response.best_move, self._result_board
+            )
             self.emit(
                 f"info string result move={move} score={response.score} nodes={response.nodes} "
                 f"depth={response.completed_depth} end={reason}"
@@ -620,51 +446,45 @@ class FPGAUCIHost:
     def _handle_position(self, args: list[str]) -> None:
         if self._is_search_active():
             raise HostError("Cannot change position while search is active")
-        canonical_base, canonical_moves, board = self._validate_position(args)
-        cache_valid = self._position_cache_valid()
-        identical = (
-            cache_valid
-            and canonical_base == self._synced_base_fen
-            and canonical_moves == self._synced_moves
-        )
-        if identical:
-            self.board = board
-            return
-        extends_synced = (
-            cache_valid
-            and canonical_base == self._synced_base_fen
-            and canonical_moves[:len(self._synced_moves)] == self._synced_moves
-        )
-        synced_prefix_len = len(self._synced_moves) if extends_synced else 0
-        client = self.connect()
-        self._clear_position_sync()
-        try:
-            if not extends_synced:
-                self._request_ack(client, cmd_set_board(canonical_base), "set board")
-            for move in canonical_moves[synced_prefix_len:]:
-                self._request_ack(client, cmd_make_move(move), f"make move {move}")
-        except Exception:
-            self._clear_position_sync()
-            raise
+        board = self._validate_position(args)
+        self._sync_position(board)
         self.board = board
-        self._commit_position_sync(canonical_base, canonical_moves)
 
-    def _validate_position(self, args: list[str]) -> tuple[str, tuple[str, ...], Any]:
-        """Validate and canonicalize a complete UCI position without hardware I/O."""
+    def _sync_position(self, board: Any) -> None:
+        """Replay from the root unless the live board is a prefix of this history."""
+        base_fen = board.root().fen()
+        previous = self.board.move_stack
+        extends = (
+            self._position_cache_valid()
+            and self.board.root().fen() == base_fen
+            and board.move_stack[:len(previous)] == previous
+        )
+        if extends and len(board.move_stack) == len(previous):
+            return
+        client = self.connect()
+        self.position_synced = False
+        if not extends:
+            self._request_ack(client, cmd_set_board(base_fen), "set board")
+        start = len(previous) if extends else 0
+        for move in board.move_stack[start:]:
+            uci = move.uci()
+            self._request_ack(client, cmd_make_move(uci), f"make move {uci}")
+        self.position_synced = True
+
+    def _validate_position(self, args: list[str]) -> Any:
+        """Build the complete local game history before performing hardware I/O."""
         try:
             base_fen, move_tokens = parse_position_args(args)
-            base_board = self.chess.Board(base_fen)
+            board = self.chess.Board(base_fen)
         except ValueError as exc:
             raise HostError(str(exc)) from exc
-        status = base_board.status()
+        status = board.status()
         if status != self.chess.STATUS_VALID:
             reasons = ", ".join(
                 flag.lower().replace("_", " ")
                 for flag in self.chess.Status(status).name.split("|")
             )
             raise HostError(f"Invalid FEN: {reasons}")
-        board = base_board.copy(stack=False)
-        canonical_moves = []
         for move_token in move_tokens:
             try:
                 move = board.parse_uci(move_token)
@@ -672,18 +492,16 @@ class FPGAUCIHost:
                 raise HostError(f"Illegal move in position command: {move_token}") from exc
             if not move:
                 raise HostError(f"Illegal move in position command: {move_token}")
-            canonical_moves.append(move.uci())
             board.push(move)
-        return base_board.fen(), tuple(canonical_moves), board
+        return board
 
     def _handle_go(self, args: list[str]) -> None:
         if self._is_search_active():
             self.emit("info string search already active")
             return
-        if not self.position_synced:
-            self._handle_position(["fen", *self.board.fen().split()])
-
         parsed = self._build_go_command(args)
+        if not self._position_cache_valid():
+            self._sync_position(self.board)
         board_snapshot = self.board.copy(stack=False)
         self._stop_event.clear()
         self._ponderhit_event.clear()
@@ -712,7 +530,9 @@ class FPGAUCIHost:
         thread.start()
 
     def _build_go_command(self, args: list[str]) -> ParsedGoCommand:
-        parsed = parse_go_command(args, self.board.turn, self.move_overhead_ms)
+        """Use the connected image's maximum depth for explicit and ponder searches."""
+        max_depth = self._get_build_info().search_stack_depth - 1
+        parsed = parse_go_command(args, self.board.turn, max_depth, self.move_overhead_ms)
         if self.debug:
             for warning in parsed.warnings:
                 self.emit(f"info string {warning}")
@@ -776,6 +596,8 @@ class FPGAUCIHost:
                 self._stop_event.wait()
             if isinstance(response, StatusResponse):
                 response = self._get_killed_search_result()
+            if isinstance(response, SearchResultResponse):
+                self._result_board = board_snapshot
             # A canceled speculative search may stop before proving any legal move.
             # Its UCI completion is discarded by the consumer, not used as a played move.
             canceled_ponder = is_ponder and self._stop_event.is_set() and not self._ponderhit_event.is_set()
@@ -787,8 +609,6 @@ class FPGAUCIHost:
                     self.emit("bestmove 0000")
                 else:
                     self._emit_search_result(response, board_snapshot, search_elapsed)
-            elif isinstance(response, PerftResultResponse):
-                self.emit(f"info string perft depth {response.completed_depth} nodes {response.nodes}")
             elif response is None:
                 self.emit("bestmove 0000")
             elif isinstance(response, ErrorResponse):
@@ -874,7 +694,7 @@ class FPGAUCIHost:
         try:
             client = self.connect()
             if depth > 0:
-                self._clear_position_sync()
+                self.position_synced = False
                 root_moves = sorted(
                     board_snapshot.legal_moves,
                     key=lambda move: self._perft_root_move_key(board_snapshot, move),
@@ -893,6 +713,9 @@ class FPGAUCIHost:
                         command_sent=lambda: self._mark_hardware_search_started(client),
                     )
                     self._mark_hardware_search_finished()
+                    if isinstance(response, StatusResponse) and self._stop_event.is_set():
+                        self._raise_for_hardware_error(response, "perft stop")
+                        break
                     if not isinstance(response, PerftResultResponse):
                         self._raise_for_hardware_error(response, f"perft {move.uci()}")
                         raise HostError(f"perft {move.uci()} returned unexpected response: {response}")
@@ -906,14 +729,12 @@ class FPGAUCIHost:
             self.logger.exception("Perft divide worker failed")
         finally:
             try:
-                restore_fen = board_snapshot.fen()
-                self._clear_position_sync()
-                self._request_ack(self.connect(), cmd_set_board(restore_fen), "perft position restore")
-                self._commit_position_sync(restore_fen)
+                if depth > 0:
+                    self._sync_position(self.board)
             except Exception as exc:
                 if isinstance(exc, FPGACommunicationError):
                     self._invalidate_client()
-                self._clear_position_sync()
+                self.position_synced = False
                 self.emit(f"info string perft position restore failed: {exc}")
                 self.logger.exception("Failed to restore position after perft divide")
             finally:
@@ -1016,21 +837,10 @@ class FPGAUCIHost:
         if piece is not None and piece.piece_type == self.chess.PAWN:
             to_rank = self.chess.square_rank(move.to_square)
             promote = to_rank in (0, 7)
-        if promote:
-            promo_char = BITS_TO_PROMOTION[move.promotion]
-            promotion_piece = {
-                "q": self.chess.QUEEN,
-                "n": self.chess.KNIGHT,
-                "r": self.chess.ROOK,
-                "b": self.chess.BISHOP,
-            }[promo_char]
-            candidate = self.chess.Move(move.from_square, move.to_square, promotion=promotion_piece)
-        else:
-            candidate = self.chess.Move(move.from_square, move.to_square)
-        if candidate not in board_snapshot.legal_moves:
-            encoded = move_to_uci(move, promote=promote)
+        encoded = move_to_uci(move, promote=promote)
+        if self.chess.Move.from_uci(encoded) not in board_snapshot.legal_moves:
             raise HostError(f"FPGA returned illegal bestmove {encoded} for {board_snapshot.fen()}")
-        return candidate.uci()
+        return encoded
 
     def _raise_for_hardware_error(self, response: Any, context: str) -> None:
         """Convert explicit FPGA error responses into contextual host errors."""
@@ -1049,8 +859,9 @@ class FPGAUCIHost:
 
     def _get_build_info(self) -> BuildInfoResponse:
         """Read and cache immutable metadata for the connected FPGA image."""
+        client = self.connect()
         if self.build_info is None:
-            response = self.connect().request(cmd_get_build_info())
+            response = client.request(cmd_get_build_info())
             if not isinstance(response, BuildInfoResponse):
                 raise HostError(f"build information returned unexpected response: {response}")
             self.build_info = response

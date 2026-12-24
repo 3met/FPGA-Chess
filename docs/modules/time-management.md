@@ -19,7 +19,7 @@ The time-management module is a direct child of `search_controller`. It counts e
 | Input | `setup_*` | Various | One initial allocation request and its fixed-time or clock inputs. |
 | Input | `adaptive_*` | Various | One post-iteration soft-budget allocation request. |
 | Output | `busy`, `done` | 1 | Allocation status. |
-| Output | `base_ms`, `soft_ms`, `next_depth_ms`, `hard_ms` | Various | Registered search deadlines. |
+| Output | `base_ms`, `next_depth_ms`, `hard_ms` | Various | Registered search deadlines. |
 | Output | `elapsed_ms` | `TIME_BITS` | Saturating elapsed time in milliseconds. |
 
 Budget arithmetic is shared across allocation operations to minimize area. Type definitions are described in [data-model.md](../architecture/data-model.md).

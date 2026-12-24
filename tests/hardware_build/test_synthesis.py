@@ -8,6 +8,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+from tools.evaluation_model import ROM_FILES
 from tools.hardware_build.manifest import load_manifest
 from tools.hardware_build.engine_config import load_engine_config
 from tools.hardware_build.reports_quartus import quartus_bram_columns, quartus_bram_count, short_quartus_node, wrap_timing_node
@@ -113,8 +114,6 @@ class EngineBuildConfigTests(unittest.TestCase):
             project = write_quartus_project(manifest, target, build_dir, 2, 0x0123456789ABCDEF)
 
             self.assertEqual(project, build_dir / "fpga_chess")
-            for path in manifest["data_files"]:
-                self.assertEqual((build_dir / path).read_bytes(), Path(path).read_bytes())
             self.assertTrue((build_dir / "engine_build_config.svh").is_file())
             self.assertTrue((build_dir / "resolved_engine_config.json").is_file())
             resolved = json.loads(
@@ -146,6 +145,10 @@ class EngineBuildConfigTests(unittest.TestCase):
             for macro in target.get("verilog_macros", []):
                 self.assertIn(f'VERILOG_MACRO "{macro}"', qsf)
             self.assertIn("engine_build_config.svh", qsf)
+            for name in ROM_FILES:
+                self.assertTrue((build_dir / name).is_file())
+                self.assertIn(name, qsf)
+            self.assertNotIn("hardware/tb/", qsf)
             self.assertIn("set_global_assignment -name SMART_RECOMPILE ON", qsf)
             self.assertIn("set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED", qsf)
             self.assertIn('set_global_assignment -name FITTER_EFFORT "STANDARD FIT"', qsf)

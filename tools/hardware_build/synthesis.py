@@ -14,6 +14,7 @@ from .common import (
     BuildError,
     QUARTUS_ERROR_RE,
     REPO_ROOT,
+    artifact_digest,
     begin_synth_metadata,
     clean_dir,
     finish_synth_metadata,
@@ -110,12 +111,6 @@ def deterministic_build_id(manifest: dict, target: dict, resolved_config: dict |
     ))
     inputs.add(repo_path(type_config["evaluation_file"]))
     inputs.add(REPO_ROOT / "tools/evaluation_model.py")
-    inputs.update(repo_path(path) for path in manifest.get("data_files", []))
-    inputs.update(
-        repo_path(output)
-        for item in manifest.get("generated_data", {}).values()
-        for output in item["outputs"]
-    )
     for key in ("sdc", "qsf_template", "type_config"):
         if key in target:
             inputs.add(repo_path(target[key]))
@@ -194,15 +189,6 @@ def quartus_smart_commands(action: str, commands: list[list[str]]) -> list[list[
     return commands[first_index:]
 
 
-def artifact_digest(path: Path) -> str:
-    """Hash a completed programming artifact for later flash validation."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def validated_quartus_artifact(metadata: dict | None, build_id: int, artifact: Path) -> bool:
     """Accept cached Quartus output only with a matching successful receipt."""
     if not isinstance(metadata, dict) or metadata.get("status") != "complete":
@@ -231,20 +217,6 @@ def write_quartus_project(
     generated_build_config = None
     if "engine_config" in target:
         generated_build_config = write_engine_build_config(build_dir, build_id, resolved_config)
-    data_inputs = [repo_path(path) for path in manifest.get("data_files", [])] + [
-        repo_path(output)
-        for item in manifest.get("generated_data", {}).values()
-        for output in item["outputs"]
-    ]
-    ensure_existing(data_inputs)
-
-    copied_data_inputs: dict[Path, Path] = {}
-    for source in data_inputs:
-        dest = build_dir / rel(source)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, dest)
-        copied_data_inputs[source] = dest
-
     qpf.write_text(
         'QUARTUS_VERSION = "20.1"\nPROJECT_REVISION = "fpga_chess"\n',
         encoding="utf-8",
@@ -306,15 +278,9 @@ def write_quartus_project(
     for message_id in target.get("message_disable", []):
         lines.append(f"set_global_assignment -name MESSAGE_DISABLE {message_id}")
     lines.extend(qsf_assignment_for_source(build_dir / name) for name in ROM_FILES)
-    assigned_sources = set(sources)
     lines.extend(qsf_assignment_for_source(source) for source in sources)
     if generated_build_config is not None:
         lines.append(qsf_assignment_for_source(generated_build_config))
-    lines.extend(
-        qsf_assignment_for_source(copied_data_inputs[output])
-        for output in data_inputs
-        if output not in assigned_sources
-    )
     qip_files = [repo_path(qip) for qip in target.get("qip_files", [])]
     if "clock_generator" in target:
         qip_files.append(

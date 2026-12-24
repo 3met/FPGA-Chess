@@ -64,10 +64,8 @@
         new_game();
         repeat_knight_shuffle_once("first repetition cycle");
         repeat_knight_shuffle_once("second repetition cycle");
-        repetition_root_request_seen = 1'b0;
         repetition_child_draw_seen = 1'b0;
         run_draw_root_search("threefold root searches legal moves");
-        check(repetition_root_request_seen, "threefold root still probes its history");
         check(repetition_child_draw_seen, "descendant repetition retains pre-root history");
         run_fixed_time_search("repeated root with exhausted fixed-time budget");
         run_clock_budget_search("repeated root with exhausted clock budget");

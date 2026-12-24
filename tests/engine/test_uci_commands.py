@@ -3,7 +3,6 @@ import unittest
 from software.engine.protocol import Command, ProtocolError, STARTPOS_FEN
 from software.engine.uci_commands import (
     DEFAULT_MOVE_OVERHEAD_MS,
-    DEFAULT_SEARCH_DEPTH,
     parse_go_command,
     parse_position_args,
     split_command_line,
@@ -11,6 +10,8 @@ from software.engine.uci_commands import (
 
 
 class UCICommandParsingTests(unittest.TestCase):
+    MAX_DEPTH = 42
+
     def test_command_split_uses_only_the_leading_token_as_the_command(self):
         self.assertEqual(split_command_line("prefix DEBUG on"), ("prefix", ["DEBUG", "on"]))
         self.assertEqual(split_command_line("nonsense"), ("nonsense", []))
@@ -36,7 +37,7 @@ class UCICommandParsingTests(unittest.TestCase):
                 )
 
     def test_go_parsing_encodes_supported_limit_and_reports_ignored_constraints(self):
-        parsed = parse_go_command(["searchmoves", "e2e4", "depth", "3"], True)
+        parsed = parse_go_command(["searchmoves", "e2e4", "depth", "3"], True, self.MAX_DEPTH)
         self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, 3]))
         self.assertFalse(parsed.is_perft)
         self.assertFalse(parsed.wait_for_stop)
@@ -53,7 +54,7 @@ class UCICommandParsingTests(unittest.TestCase):
         parsed = parse_go_command(
             ["wtime", "1000", "btime", "2000", "winc", "10", "binc", "20", "movestogo", "30"],
             True,
-            move_overhead_ms=15,
+            max_depth=self.MAX_DEPTH, move_overhead_ms=15,
         )
         self.assertEqual(
             parsed.command,
@@ -63,48 +64,52 @@ class UCICommandParsingTests(unittest.TestCase):
         black = parse_go_command(
             ["wtime", "1000", "btime", "2000", "winc", "10", "binc", "20", "movestogo", "30"],
             False,
-            move_overhead_ms=15,
+            max_depth=self.MAX_DEPTH, move_overhead_ms=15,
         )
         self.assertEqual(black.command, bytes.fromhex("12d007001400001e000f0000"))
 
     def test_clock_search_accepts_one_remaining_clock(self):
-        white = parse_go_command(["wtime", "1000", "winc", "10"], True)
+        white = parse_go_command(["wtime", "1000", "winc", "10"], True, self.MAX_DEPTH)
         self.assertEqual(white.command, bytes.fromhex("12e803000a00000000") + DEFAULT_MOVE_OVERHEAD_MS.to_bytes(3, "little"))
 
-        black = parse_go_command(["btime", "2000", "binc", "20"], False)
+        black = parse_go_command(["btime", "2000", "binc", "20"], False, self.MAX_DEPTH)
         self.assertEqual(black.command, bytes.fromhex("12d007001400000000") + DEFAULT_MOVE_OVERHEAD_MS.to_bytes(3, "little"))
 
     def test_movetime_carries_move_overhead(self):
-        parsed = parse_go_command(["movetime", "250"], True, move_overhead_ms=10)
+        parsed = parse_go_command(["movetime", "250"], True, self.MAX_DEPTH, move_overhead_ms=10)
         self.assertEqual(parsed.command, bytes.fromhex("11fa00000a0000"))
 
-    def test_go_parsing_keeps_original_range_validation(self):
-        with self.assertRaisesRegex(ProtocolError, "depth must be between 0 and 31"):
-            parse_go_command(["depth", "32"], True)
+    def test_search_and_divide_respect_the_available_stack(self):
+        depth = str(self.MAX_DEPTH + 1)
+        with self.assertRaisesRegex(ProtocolError, "depth must be between"):
+            parse_go_command(["depth", depth], True, self.MAX_DEPTH)
+        self.assertTrue(parse_go_command(["perft", depth], True, self.MAX_DEPTH).is_perft)
+        with self.assertRaisesRegex(ProtocolError, "perft must be between"):
+            parse_go_command(["perft", str(self.MAX_DEPTH + 2)], True, self.MAX_DEPTH)
         with self.assertRaisesRegex(ProtocolError, "nodes must be nonnegative"):
-            parse_go_command(["nodes", "-1"], True)
+            parse_go_command(["nodes", "-1"], True, self.MAX_DEPTH)
 
     def test_go_parsing_rejects_recognized_fields_without_values(self):
         with self.assertRaisesRegex(ProtocolError, "go depth requires a value"):
-            parse_go_command(["depth"], True)
+            parse_go_command(["depth"], True, self.MAX_DEPTH)
         with self.assertRaisesRegex(ProtocolError, "go wtime requires a value"):
-            parse_go_command(["wtime", "btime", "1000"], True)
+            parse_go_command(["wtime", "btime", "1000"], True, self.MAX_DEPTH)
         with self.assertRaisesRegex(ProtocolError, "go searchmoves requires at least one move"):
-            parse_go_command(["searchmoves", "depth", "3"], True)
+            parse_go_command(["searchmoves", "depth", "3"], True, self.MAX_DEPTH)
 
     def test_unknown_tokens_are_ignored_and_infinite_waits_for_stop(self):
-        parsed = parse_go_command(["nonsense", "depth", "3"], True)
+        parsed = parse_go_command(["nonsense", "depth", "3"], True, self.MAX_DEPTH)
         self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, 3]))
         self.assertFalse(parsed.wait_for_stop)
 
-        parsed = parse_go_command(["infinite"], True)
-        self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, DEFAULT_SEARCH_DEPTH]))
+        parsed = parse_go_command(["infinite"], True, self.MAX_DEPTH)
+        self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, self.MAX_DEPTH]))
         self.assertTrue(parsed.wait_for_stop)
 
     def test_ponder_searches_to_max_depth_then_resumes_the_clock_limit(self):
-        parsed = parse_go_command(["ponder", "wtime", "1000", "btime", "2000", "winc", "10"], True)
+        parsed = parse_go_command(["ponder", "wtime", "1000", "btime", "2000", "winc", "10"], True, self.MAX_DEPTH)
 
-        self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, DEFAULT_SEARCH_DEPTH]))
+        self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, self.MAX_DEPTH]))
         self.assertTrue(parsed.is_ponder)
         self.assertFalse(parsed.wait_for_stop)
         self.assertEqual(

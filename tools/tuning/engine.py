@@ -7,14 +7,16 @@ import math
 import re
 from pathlib import Path
 
+from software.engine.protocol import EVAL_BITS, MAX_MATE_DISTANCE
 from tools.common.files import atomic_write_text
-from tools.evaluation_model import EVALUATION_ROOT, architecture, decode_model, format_model, tensor, pack_values
+from tools.evaluation_model import (
+    EVALUATION_ROOT, NNUE_OUTPUT_MAC_LANES, PAWN_END_RANKS, UNUSED_FEATURES,
+    architecture, decode_model, format_model, pack_values, tensor,
+)
 
 from .config import REPO_ROOT
 from .model import (
     EvaluationModel,
-    ENGINE_EVAL_BITS,
-    ENGINE_MAX_MATE_DISTANCE,
     NNUE_ACCUMULATORS,
     NNUE_ACTIVATION_BITS,
     NNUE_ACCUMULATOR_BITS,
@@ -33,7 +35,6 @@ from .model import (
 )
 
 
-NNUE_OUTPUT_MAC_LANES = 256
 FIXED_MATERIAL_128 = {"pawn": 128, "king": 0}
 PST_WORD_BITS = 10
 PST_MIN = -(1 << (PST_WORD_BITS - 1))
@@ -41,12 +42,8 @@ PST_MAX = (1 << (PST_WORD_BITS - 1)) - 1
 
 
 def round_half_away(value: float) -> int:
+    """Round material and PST half-units away from zero."""
     return math.floor(value + 0.5) if value >= 0 else math.ceil(value - 0.5)
-
-
-def round_ties_to_even(value: float) -> int:
-    """Match torch.round used by the quantization-aware NNUE forward pass."""
-    return round(value)
 
 
 def validate_export_ranges(material: list[int], pst: dict[str, list[int]]) -> None:
@@ -79,7 +76,7 @@ def export_values(parameters: dict, suffix: str = "") -> tuple[list[int], dict[s
         if len(table) != 64:
             raise ValueError(f"PST for {piece} must contain 64 entries")
         pst[piece] = [round_half_away(float(value) * 128.0 / 100.0) for value in table]
-    for square in (*range(8), *range(56, 64)):
+    for square in PAWN_END_RANKS:
         pst["pawn"][square] = 0
     validate_export_ranges(material, pst)
     return material, pst
@@ -187,100 +184,60 @@ def model_parameters(model: EvaluationModel, checkpoint: dict) -> dict:
     }
 
 
-def _clamp_output_weight(value: float) -> int:
-    return max(NNUE_OUTPUT_WEIGHT_MIN, min(NNUE_OUTPUT_WEIGHT_MAX, round_ties_to_even(value)))
-
-
-def _pack_output_row(row: list[float]) -> str:
-    """Pack one output row with the training target's signed weight width."""
-    if len(row) != NNUE_OUTPUT_MAC_LANES:
-        raise ValueError(f"each NNUE output row must contain {NNUE_OUTPUT_MAC_LANES} weights")
-    packed = 0
-    for lane, weight in enumerate(row):
-        packed |= (_clamp_output_weight(weight) & ((1 << NNUE_OUTPUT_WEIGHT_BITS) - 1)) << (
-            lane * NNUE_OUTPUT_WEIGHT_BITS
-        )
-    digits = (NNUE_OUTPUT_MAC_LANES * NNUE_OUTPUT_WEIGHT_BITS + 3) // 4
-    return f"{packed:0{digits}x}"
-
-
-def _pack_feature_row(row: list[int]) -> str:
-    """Pack four signed two-bit transformer weights per byte."""
-    if len(row) != NNUE_ACCUMULATORS:
-        raise ValueError(f"each NNUE feature row must contain {NNUE_ACCUMULATORS} weights")
-    encoded = bytearray()
-    for offset in range(0, NNUE_ACCUMULATORS, 4):
-        value = 0
-        for index, weight in enumerate(row[offset:offset + 4]):
-            integer = int(weight)
-            if integer < -2 or integer > 1:
-                raise ValueError("NNUE feature weights must fit signed two-bit range")
-            value |= (integer & 0x3) << (2 * index)
-        encoded.append(value)
-    # readmemh maps the leftmost digits to the most-significant byte.
-    return bytes(reversed(encoded)).hex()
-
-
-def export_nnue(parameters: dict) -> tuple[str, str, str, str]:
-    """Create packed feature, output, and accumulator-bias ROM images."""
+def _quantized_weights(parameters: dict) -> dict:
+    """Pack the training tensors directly in model order, without intermediate ROMs."""
     nnue = parameters.get("nnue")
-    if nnue is None:
+    if not isinstance(nnue, dict):
         raise ValueError("parameters must contain NNUE weights and biases")
-    rows = nnue["feature_weights"]
-    if len(rows) != NNUE_FEATURE_COUNT:
-        raise ValueError(
-            f"NNUE feature transformer must contain {NNUE_FEATURE_COUNT} rows"
-        )
     if nnue.get("output_units") != "pawn/128":
         raise ValueError("NNUE output parameters must use pawn/128 hardware score units")
     if nnue.get("output_buckets") != NNUE_OUTPUT_BUCKETS:
         raise ValueError(f"NNUE output layer must contain {NNUE_OUTPUT_BUCKETS} buckets")
-    # Spare hardware ports read unreachable pawn end-rank rows.
-    feature_text = "\n".join(
-        _pack_feature_row([0] * NNUE_ACCUMULATORS
-            if feature // 64 in (0, 6) and feature % 64 // 8 in (0, 7) else row)
-        for feature, row in enumerate(rows)
-    ) + "\n"
-    weights = nnue["output_weights"]
-    if len(weights) != NNUE_OUTPUT_BUCKETS or any(
-        len(bucket) != NNUE_OUTPUT_INPUTS for bucket in weights
-    ):
-        raise ValueError(
-            f"NNUE output layer must contain {NNUE_OUTPUT_BUCKETS}x{NNUE_OUTPUT_INPUTS} weights"
-        )
-    output_lines = []
-    for bucket in weights:
-        for offset in range(0, NNUE_OUTPUT_INPUTS, NNUE_OUTPUT_MAC_LANES):
-            output_lines.append(_pack_output_row(
-                bucket[offset:offset + NNUE_OUTPUT_MAC_LANES]
-            ))
-    biases = nnue["accumulator_bias"]
-    if len(biases) != NNUE_ACCUMULATORS:
-        raise ValueError(f"NNUE accumulator bias must contain {NNUE_ACCUMULATORS} values")
-    # BRAM initialization stores signed biases as two's-complement codes.
-    bias_values = [
-        max(NNUE_ACCUMULATOR_BIAS_MIN,
-            min(NNUE_ACCUMULATOR_BIAS_MAX, round_ties_to_even(value)))
-        for value in biases
-    ]
-    bias_mask = (1 << NNUE_ACCUMULATOR_BIAS_BITS) - 1
-    bias_text = "\n".join(f"{value & bias_mask:x}" for value in bias_values) + "\n"
-    output_bias = nnue["output_bias"]
-    if len(output_bias) != NNUE_OUTPUT_BUCKETS:
-        raise ValueError(f"NNUE output bias must contain {NNUE_OUTPUT_BUCKETS} values")
-    output_bias_values = [
-        max(0, min(NNUE_OUTPUT_BIAS_MAX, round_ties_to_even(value)))
-        for value in output_bias
-    ]
-    output_bias_text = "".join(
-        f"{value:02x}\n"
-        for value in output_bias_values
+
+    def rows(name: str, count: int, width: int) -> list:
+        """Check individual rows so uneven lengths cannot shift feature boundaries."""
+        values = nnue.get(name)
+        if (not isinstance(values, list) or len(values) != count
+                or any(not isinstance(row, list) or len(row) != width for row in values)):
+            raise ValueError(f"NNUE {name} must contain {count}x{width} weights")
+        return values
+
+    def biases(name: str, count: int, minimum: int, maximum: int) -> list[int]:
+        """Use ties-to-even rounding and clipping just as in the training forward pass."""
+        values = nnue.get(name)
+        if not isinstance(values, list) or len(values) != count:
+            raise ValueError(f"NNUE {name} must contain {count} values")
+        return [max(minimum, min(maximum, round(value))) for value in values]
+
+    features = rows("feature_weights", NNUE_FEATURE_COUNT, NNUE_ACCUMULATORS)
+    outputs = rows("output_weights", NNUE_OUTPUT_BUCKETS, NNUE_OUTPUT_INPUTS)
+    # Unreachable pawn rows are reserved for idle transformer ports.
+    zero_row = [0] * NNUE_ACCUMULATORS
+    feature_values = (
+        value for index, row in enumerate(features)
+        for value in (zero_row if index in UNUSED_FEATURES else row)
     )
-    return feature_text, "\n".join(output_lines) + "\n", output_bias_text, bias_text
+    output_values = (
+        max(NNUE_OUTPUT_WEIGHT_MIN, min(NNUE_OUTPUT_WEIGHT_MAX, round(value)))
+        for bucket in outputs for value in bucket
+    )
+    accumulator_bias = biases("accumulator_bias", NNUE_ACCUMULATORS,
+                              NNUE_ACCUMULATOR_BIAS_MIN, NNUE_ACCUMULATOR_BIAS_MAX)
+    output_bias = biases("output_bias", NNUE_OUTPUT_BUCKETS, 0, NNUE_OUTPUT_BIAS_MAX)
+    return {
+        "accumulator": {
+            "weights": tensor(feature_values, 2),
+            "biases": tensor(accumulator_bias, NNUE_ACCUMULATOR_BIAS_BITS),
+        },
+        "output": {
+            "weights": tensor(output_values, NNUE_OUTPUT_WEIGHT_BITS),
+            "biases": tensor(output_bias, NNUE_OUTPUT_BIAS_BITS, signed=False),
+        },
+    }
 
 
 def _require_matching_rtl() -> None:
-    """Reject ROM export if the training widths diverge from deployed RTL."""
+    """Reject model export if the training widths diverge from deployed RTL."""
     rtl = (REPO_ROOT / "hardware/rtl/nnue/defs.sv").read_text(encoding="utf-8")
     expected = {
         "NNUE_OUTPUT_MAC_LANES": NNUE_OUTPUT_MAC_LANES,
@@ -300,23 +257,13 @@ def _require_matching_rtl() -> None:
     chess_rtl = (REPO_ROOT / "hardware/rtl/chess_defs.sv").read_text(encoding="utf-8")
     score = re.search(r"typedef\s+logic\s+signed\s*\[\s*(\d+)\s*:\s*0\s*\]\s*EvalScore\s*;", chess_rtl)
     mate = re.search(r"localparam\s+int\s+MAX_MATE_DISTANCE\s*=\s*(\d+)\s*;", chess_rtl)
-    if (score is None or int(score.group(1)) + 1 != ENGINE_EVAL_BITS
-            or mate is None or int(mate.group(1)) != ENGINE_MAX_MATE_DISTANCE):
+    if (score is None or int(score.group(1)) + 1 != EVAL_BITS
+            or mate is None or int(mate.group(1)) != MAX_MATE_DISTANCE):
         raise RuntimeError("Score limits differ from RTL; update RTL or training configuration before engine-commit")
 
 
 def export_model(parameters: dict, name: str) -> dict:
     """Quantize training outputs once into a self-contained deployment model."""
-    feature, output, output_bias, bias = export_nnue(parameters)
-    def words(text, bits, width, signed=True):
-        """Recover quantized lane values from the shared training export arithmetic."""
-        values = []
-        for row in text.splitlines():
-            packed = int(row, 16)
-            for lane in range(width):
-                value = (packed >> (bits * lane)) & ((1 << bits) - 1)
-                values.append(value - (1 << bits) if signed and value >= 1 << (bits - 1) else value)
-        return values
     # Match training's piece-count bucket mapping, including the final count.
     ranges = []
     for count in range(2, 33):
@@ -333,11 +280,7 @@ def export_model(parameters: dict, name: str) -> dict:
     document = {
         "metadata": metadata,
         "architecture": architecture(NNUE_ACCUMULATORS, ranges),
-        "weights": {
-            "accumulator": {"weights": tensor(words(feature, 2, NNUE_ACCUMULATORS), 2),
-                            "biases": tensor(words(bias, 6, 1), 6)},
-            "output": {"weights": tensor(words(output, 4, NNUE_OUTPUT_MAC_LANES), 4),
-                       "biases": tensor(words(output_bias, 6, 1, False), 6, False)}},
+        "weights": _quantized_weights(parameters),
         "material": {"dtype": "int16"}, "pst": {"dtype": "int10", "encoding": "base64"}}
     for phase, suffix in (("opening", ""), ("endgame", "_endgame")):
         material, pst = export_values(parameters, suffix)

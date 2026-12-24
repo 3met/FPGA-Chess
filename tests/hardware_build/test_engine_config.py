@@ -213,21 +213,31 @@ class EngineConfigTests(unittest.TestCase):
                 "minimum_depth": 3, "deep_depth_threshold": 6,
                 "shallow_reduction": 3, "deep_reduction": 4}})
 
-    def test_rfp_margins_must_fit_the_evaluation_range(self):
-        with self.assertRaisesRegex(BuildError, "between 0 and 32767"):
-            self.load_temporary_config({"rfp": {"margin_per_depth": 32768}})
+    def test_rejects_search_policy_values_that_overflow_rtl(self):
+        """Reject values at the first unrepresentable bit before synthesis."""
+        for group, key, value in (
+            ("rfp", "margin_per_depth", 4096),
+            ("futility", "base_margin", 4096),
+            ("qsearch_delta_pruning", "margin", 4096),
+            ("time_management", "soft_factor_maximum", 16),
+            ("time_management", "single_legal_move_ms", 1 << 24),
+            ("time_management", "moves_to_go_buffer", 1 << 16),
+            ("time_management", "increment_fraction", [257, 258]),
+            ("time_management", "hard_base_multiplier", 1 << 24),
+        ):
+            with self.subTest(key=key), self.assertRaisesRegex(BuildError, key):
+                self.load_temporary_config({group: {key: value}})
+
+    def test_thread_offsets_must_fit_the_aspiration_window(self):
+        """Only helper threads need room for the extra delta."""
+        policy = {"aspiration": {"starting_delta": 4095}}
+        self.load_temporary_config(policy, {"engine": {"threads": 1}})
+        with self.assertRaisesRegex(BuildError, "thread offset"):
+            self.load_temporary_config(policy, {"engine": {"threads": 2}})
 
     def test_rfp_maximum_depth_must_be_positive(self):
         with self.assertRaisesRegex(BuildError, "at least 1"):
             self.load_temporary_config({"rfp": {"maximum_depth": 0}})
-
-    def test_qdelta_margin_must_fit_the_evaluation_range(self):
-        with self.assertRaisesRegex(BuildError, "between 0 and 32767"):
-            self.load_temporary_config({"qsearch_delta_pruning": {"margin": 32768}})
-
-    def test_futility_margins_must_fit_the_evaluation_range(self):
-        with self.assertRaisesRegex(BuildError, "between 0 and 32767"):
-            self.load_temporary_config({"futility": {"base_margin": 32768}})
 
     def test_futility_maximum_depth_must_be_positive(self):
         with self.assertRaisesRegex(BuildError, "at least 1"):

@@ -6,10 +6,10 @@ The repetition checker determines whether a search position has occurred at leas
 
 Repetition history has two parts:
 
-- Active-game history contains positions reached before the search root.
+- Active-game history includes the current root and its reversible predecessors.
 - Per-thread line history contains positions reached from the root along each active search line.
 
-The current root position is included in the active-game table. A root request subtracts its current occurrence from the returned count, while matching descendant requests count it when the reversible boundary includes ply zero. Search writes a line key when it accepts a legal child position. A request supplies the current ply and the earliest reversible ply; entries outside that range are ignored. A synthetic null child has no line key, so its descendants start the range after the null ply to exclude its unwritten slot and all earlier history.
+Only descendants request lookups. They count the root when their reversible history includes ply zero. Search writes a line key when it accepts a legal child position. A request supplies the current ply and the earliest reversible ply; entries outside that range are ignored. A synthetic null child has no line key, so its descendants start the range after the null ply to exclude its unwritten slot and all earlier history.
 
 Only positions with the same side-to-move parity can repeat. Active history is partitioned by parity relative to the root, and line history reads only plies matching the requested position's parity.
 

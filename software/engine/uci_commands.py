@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from software.engine.protocol import (
-    MAX_SEARCH_DEPTH,
     STARTPOS_FEN,
     ProtocolError,
     cmd_perft,
@@ -17,23 +16,7 @@ from software.engine.protocol import (
 )
 
 
-DEFAULT_SEARCH_DEPTH = MAX_SEARCH_DEPTH
 DEFAULT_MOVE_OVERHEAD_MS = 2
-
-KNOWN_COMMANDS = frozenset({
-    "uci",
-    "debug",
-    "isready",
-    "setoption",
-    "register",
-    "ucinewgame",
-    "position",
-    "go",
-    "stop",
-    "ponderhit",
-    "quit",
-    "help",
-})
 
 GO_VALUE_KEYS = frozenset({
     "searchmoves",
@@ -93,10 +76,11 @@ def parse_position_args(args: list[str]) -> tuple[str, list[str]]:
     return base_fen, rest[1:]
 
 
-def parse_depth(value: str, name: str) -> int:
+def parse_depth(value: str, name: str, max_depth: int) -> int:
+    """Reserve the root slot when checking a search against the connected image."""
     depth = int(value)
-    if not 0 <= depth <= MAX_SEARCH_DEPTH:
-        raise ProtocolError(f"{name} must be between 0 and {MAX_SEARCH_DEPTH}")
+    if not 0 <= depth <= max_depth:
+        raise ProtocolError(f"{name} must be between 0 and {max_depth}")
     return depth
 
 
@@ -146,6 +130,7 @@ def _go_values(args: list[str]) -> dict[str, str]:
 def parse_go_command(
     args: list[str],
     side_to_move_white: bool,
+    max_depth: int,
     move_overhead_ms: int = DEFAULT_MOVE_OVERHEAD_MS,
 ) -> ParsedGoCommand:
     """Parse UCI go arguments and encode the supported FPGA operation."""
@@ -158,11 +143,12 @@ def parse_go_command(
     if "mate" in values:
         warnings.append("mate constraints are ignored")
 
+    # Divide enumerates root moves locally. Only depth - 1 goes to hardware.
     if "perft" in values:
-        command = cmd_perft(parse_depth(values["perft"], "perft"))
+        command = cmd_perft(parse_depth(values["perft"], "perft", max_depth + 1))
         return ParsedGoCommand(command, True, False, False, None, tuple(warnings))
     if "depth" in values:
-        command = cmd_search_depth(parse_depth(values["depth"], "depth"))
+        command = cmd_search_depth(parse_depth(values["depth"], "depth", max_depth))
     elif "movetime" in values:
         command = cmd_search_fixed_time(
             parse_time(values["movetime"], "movetime"),
@@ -180,12 +166,12 @@ def parse_go_command(
             move_overhead_ms,
         )
     else:
-        command = cmd_search_depth(DEFAULT_SEARCH_DEPTH)
+        command = cmd_search_depth(max_depth)
     if is_ponder:
         # Pondering must not consume the ordinary move budget. Search to the
         # hardware depth ceiling, then restart the saved limit on ponderhit.
         return ParsedGoCommand(
-            cmd_search_depth(DEFAULT_SEARCH_DEPTH),
+            cmd_search_depth(max_depth),
             False,
             False,
             True,

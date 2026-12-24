@@ -118,7 +118,7 @@ module move_generator_quiet_history #(
         automatic logic [REWARD_BITS-1:0] reward_magnitude;
         automatic logic [DEPTH_REWARD_BITS-1:0] depth_reward;
         depth_reward = active_depth * REWARD_PER_DEPTH_BITS'(REWARD_PER_DEPTH);
-        reward_magnitude = (depth_reward >= DEPTH_REWARD_BITS'(MAXIMUM_REWARD))
+        reward_magnitude = (depth_reward >= MAXIMUM_REWARD)
             ? REWARD_BITS'(MAXIMUM_REWARD) : REWARD_BITS'(depth_reward);
         update_magnitude = update_is_malus
             ? REWARD_BITS'(reward_magnitude / MALUS_DIVISOR) : reward_magnitude;
@@ -130,7 +130,13 @@ module move_generator_quiet_history #(
     // saturation in separate cycles without adding update latency or backpressure.
     assign read_gravity_product = $signed(read_data) * $signed({1'b0, update_magnitude});
 
+    // Use signed arithmetic throughout the gravity correction, including
+    // negative priors. The write port applies the result only on an update.
     always_comb begin
+        automatic logic signed [UPDATE_BITS-1:0] updated_history;
+        updated_history = UPDATE_BITS'($signed(captured_value)) + UPDATE_BITS'(update_bonus)
+            - UPDATE_BITS'(captured_gravity_product / (2 ** (HISTORY_ENTRY_BITS - 1)));
+
         read_en = 1'b0;
         read_address = '0;
         write_en = init_busy;
@@ -150,15 +156,6 @@ module move_generator_quiet_history #(
         end
 
         if (!init_busy && state == HISTORY_UPDATE_WRITE) begin
-            automatic logic signed [HISTORY_ENTRY_BITS:0] relative_history;
-            automatic logic signed [PRODUCT_BITS-1:0] gravity_product;
-            automatic logic signed [UPDATE_BITS-1:0] updated_history;
-            // Signed gravity is centered on zero. The default is a reset prior,
-            // not the center of the update, and either bound can be negative.
-            relative_history = $signed(captured_value);
-            gravity_product = captured_gravity_product;
-            updated_history = UPDATE_BITS'(relative_history) + UPDATE_BITS'(update_bonus)
-                - UPDATE_BITS'(gravity_product / (2 ** (HISTORY_ENTRY_BITS - 1)));
             write_en = !write_conflicts_with_lookup;
             if (updated_history > UPDATE_BITS'(HISTORY_MAXIMUM)) write_data = HISTORY_MAXIMUM;
             else if (updated_history < UPDATE_BITS'(HISTORY_MINIMUM)) write_data = HISTORY_MINIMUM;
@@ -176,11 +173,7 @@ module move_generator_quiet_history #(
     );
 
     always_ff @(posedge clk) begin
-        if (!rst_n) begin
-            init_busy <= 1'b1;
-            clear_address <= '0;
-            state <= HISTORY_UPDATE_IDLE;
-        end else if (clear) begin
+        if (!rst_n || clear) begin
             init_busy <= 1'b1;
             clear_address <= '0;
             state <= HISTORY_UPDATE_IDLE;

@@ -25,7 +25,7 @@ Both commands print a summary and save the full measurements. Suite positions an
 | `--time-ms <milliseconds>` | Set the simulated search-time limit. This is the default limit type. |
 | `--target <target>` | Use a synthesis target's engine profile; defaults to `quartus-de1-soc`. |
 | `--engine-config <path>` | Use another engine profile. |
-| `--threads <count>`, `--stack-depth <plies>`, `--engine-clock-hz <Hz>` | Override the corresponding hardware settings for this run. |
+| `--threads <count>`, `--stack-depth <plies>`, `--engine-clock-hz <Hz>` | Override the corresponding hardware settings for this run. Overrides must still fit the search policy and hardware fields. |
 | `--simulator auto\|verilator\|modelsim` | Select the simulator; `auto` prefers Verilator. |
 | `--jobs <count>` | Run suite positions concurrently; applies to `profile` only. |
 | `--simulator-threads <count>` | Set Verilator execution threads within each position simulation. |

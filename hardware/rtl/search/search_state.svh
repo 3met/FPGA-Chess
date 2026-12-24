@@ -400,6 +400,12 @@
     logic [2:0] nnue_delta_step;
 
 
+    // Declare reset and cancellation before the first clocked process.
+    logic kill_pending;
+    logic reset_active = 1'b1, reset_pending = 1'b0;
+    wire core_rst_n = !reset_active;
+    wire reset_requested = reset_pending || !rst_n;
+
     // Shared transposition-table frontend request and result signals.
     logic tt_clear;
     logic tt_clear_busy;
@@ -430,7 +436,6 @@
     logic timer_run;
     TimeType elapsed_ms;
     SearchTimeBase search_base_ms;
-    TimeType search_soft_ms;
     TimeType search_next_depth_ms;
     TimeType search_hard_ms;
     logic time_management_cancel;
@@ -438,7 +443,6 @@
     logic time_adaptive_start;
     logic time_management_done;
     SearchTimeBase allocated_base_ms;
-    TimeType allocated_soft_ms;
     TimeType allocated_next_depth_ms;
     TimeType allocated_hard_ms;
     logic [3:0] pending_soft_factor;
@@ -478,7 +482,6 @@
     logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch;
     logic repetition_init_start;
     logic repetition_init_done;
-    logic repetition_init_failed;
     logic repetition_history_reset;
     logic repetition_history_write;
     ZobristKey repetition_history_key;
@@ -519,10 +522,6 @@
     SearchControllerState nnue_setup_return;
     Tile nnue_setup_old_tile, nnue_setup_new_tile;
     logic nnue_setup_same, nnue_quiescent, nnue_draining;
-    logic kill_pending;
-    logic reset_active = 1'b1, reset_pending = 1'b0;
-    wire core_rst_n = !reset_active;
-    wire reset_requested = reset_pending || !rst_n;
     initial begin
         for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
             search_board[tid] = '0;

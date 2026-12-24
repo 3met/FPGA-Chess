@@ -117,14 +117,13 @@
                 default: begin end
             endcase
         end else if (search_move_issue_valid) begin
-            automatic Move order_move = ordering_move_for_thread(search_move_issue_thread);
             move_cmd_suppress_valid = search_stack_top[search_move_issue_thread].direct_attempted;
             move_cmd_suppress_move = search_stack_top[search_move_issue_thread].tt_move;
             move_cmd_valid = 1'b1;
             if (search_direct_command[search_move_issue_thread]) begin
                 move_cmd = MOVE_GEN_VALIDATE_DIRECT;
                 move_cmd_suppress_valid = 1'b1;
-                move_cmd_suppress_move = order_move;
+                move_cmd_suppress_move = ordering_move_for_thread(search_move_issue_thread);
             end else begin
                 move_cmd = MOVE_GEN_GENERATE_NOISY;
             end

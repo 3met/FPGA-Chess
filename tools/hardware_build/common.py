@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import errno
+import hashlib
 import json
 import os
 import re
 import signal
 import shutil
 import subprocess
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -25,8 +28,7 @@ QUARTUS_ERROR_RE = re.compile(
     r"^\s*(?:internal\s+error|fatal|error(?:\s+\(\d+\))?):",
     flags=re.IGNORECASE | re.MULTILINE,
 )
-# The full eight-thread search-controller regression is intentionally large
-# and can take several minutes in the free ModelSim edition.
+# Search-controller regressions can take several minutes in the free ModelSim edition.
 RTL_TEST_TIMEOUT_SECONDS = 600
 RTL_COMPILE_TIMEOUT_SECONDS = 600
 
@@ -37,6 +39,15 @@ class BuildError(RuntimeError):
 
 def rel(path: Path) -> str:
     return path.relative_to(REPO_ROOT).as_posix()
+
+
+def artifact_digest(path: Path) -> str:
+    """Hash a completed programming artifact for later flash validation."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def repo_path(value: str) -> Path:
@@ -55,6 +66,31 @@ def require_tool(name: str) -> str:
     return found
 
 
+_worker = threading.local()
+
+
+@contextmanager
+def tool_workers(jobs: int):
+    """Cancel queued jobs and signal running tools before waiting for workers to exit."""
+    cancelled = threading.Event()
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=jobs, initializer=setattr, initargs=(_worker, "cancelled", cancelled)
+    ) as executor:
+        try:
+            yield executor
+        except BaseException:
+            executor.shutdown(wait=False, cancel_futures=True)
+            cancelled.set()
+            raise
+
+
+def _check_cancelled() -> None:
+    """Workers do not receive the main thread's interrupt signal."""
+    cancelled = getattr(_worker, "cancelled", None)
+    if cancelled is not None and cancelled.is_set():
+        raise concurrent.futures.CancelledError()
+
+
 @contextmanager
 def simulation_lock(path: Path):
     """Serialize runs sharing build artifacts; OS locks release on interruption."""
@@ -65,6 +101,7 @@ def simulation_lock(path: Path):
             handle.flush()
         started = time.monotonic()
         while True:
+            _check_cancelled()
             try:
                 if os.name == "nt":
                     import msvcrt
@@ -132,9 +169,10 @@ def process_group_options() -> dict[str, object]:
 
 def terminate_process_tree(proc: subprocess.Popen[str], force: bool = False) -> None:
     """Stop a launched tool and every process it started, on either supported host OS."""
-    if proc.poll() is not None:
-        return
+    # POSIX descendants may still hold the output pipe after their launcher exits.
     if os.name == "nt":
+        if proc.poll() is not None:
+            return
         # taskkill's /T includes vendor-tool worker processes that do not exit
         # when their immediate launcher is terminated.
         subprocess.run(
@@ -147,7 +185,7 @@ def terminate_process_tree(proc: subprocess.Popen[str], force: bool = False) -> 
     try:
         os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
     except ProcessLookupError:
-        pass  # The process group may exit after poll() above.
+        pass  # The launcher and its workers have already exited.
 
 
 def stop_process_tree(proc: subprocess.Popen[str]) -> None:
@@ -160,6 +198,21 @@ def stop_process_tree(proc: subprocess.Popen[str]) -> None:
         proc.wait()
 
 
+def _read_tool_output(proc: subprocess.Popen[str], timeout: float | None) -> str:
+    """Give parallel jobs a chance to observe cancellation during a long tool run."""
+    if not hasattr(_worker, "cancelled"):
+        return proc.communicate(timeout=timeout)[0]
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        _check_cancelled()
+        interval = 0.25 if deadline is None else min(0.25, max(0, deadline - time.monotonic()))
+        try:
+            return proc.communicate(timeout=interval)[0]
+        except subprocess.TimeoutExpired:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+
+
 def run_command(
     cmd: list[str],
     cwd: Path,
@@ -168,6 +221,8 @@ def run_command(
     tee_stdout: bool = False,
     timeout_seconds: float | None = None,
 ) -> tuple[int, str, float]:
+    """Run a tool in an isolated process group and retain its combined output."""
+    _check_cancelled()
     start = time.monotonic()
     if not live_log:
         # A wall-clock limit prevents a non-converging simulator delta cycle
@@ -184,7 +239,7 @@ def run_command(
         )
         timed_out = False
         try:
-            output, _ = proc.communicate(timeout=timeout_seconds)
+            output = _read_tool_output(proc, timeout_seconds)
         except subprocess.TimeoutExpired:
             timed_out = True
             terminate_process_tree(proc)

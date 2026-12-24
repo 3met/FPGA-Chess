@@ -456,13 +456,16 @@ def experiment_snapshot(config: dict, baseline: dict, parameters: list[Any]) -> 
         "stockfish": hash_file(platform_executable(config["stockfish_binary"])),
         "opening_book": hash_file(resolve_repo_path(config["opening_book"])),
     }
+    engine_path = REPO_ROOT / "hardware/config/engine/de1-soc.json"
+    engine = load_json(engine_path, "DE1-SoC engine profile")
     implementation_hash = hash_source_tree([
         REPO_ROOT / "hardware/rtl",
-        REPO_ROOT / "hardware/data",
+        resolve_repo_path(engine["evaluation_file"]),
         REPO_ROOT / "hardware/ip",
         REPO_ROOT / "hardware/constraints",
         REPO_ROOT / "hardware/build/manifest.json",
-        REPO_ROOT / "hardware/config/engine/de1-soc.json",
+        engine_path,
+        REPO_ROOT / "tools/evaluation_model.py",
         REPO_ROOT / "software/engine",
         REPO_ROOT / "tools/hardware_build",
         REPO_ROOT / "tools/stockfish_benchmark.py",

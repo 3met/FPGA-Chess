@@ -12,7 +12,7 @@ from pathlib import Path
 from .common import (
     BUILD_ROOT, REPO_ROOT, RTL_COMPILE_TIMEOUT_SECONDS, BuildError, clean_dir,
     print_failure_excerpt, rel, require_tool, rtl_source_dependencies, run_command,
-    simulation_lock,
+    simulation_lock, tool_workers,
 )
 from .rtl_config import load_type_config, write_rtl_config
 from .manifest import expand_source_set, load_manifest, repo_path
@@ -174,9 +174,10 @@ def compile_verilator(name: str, top: str, sources: list[Path], run_dir: Path,
     compile_log = run_dir / "compile.log"
     fingerprint_path = run_dir / "fingerprint.txt"
     objects = run_dir / "obj"
-    # Preserve shared bench flags across coroutines and clocked monitors.
+    # Keep bench state shared across coroutines. Override the generated makefile's
+    # optimization level to keep compilation of the large search benches practical.
     flags = ["--binary", "--timing", "--assert", "--localize-max-size", "0", "-Wno-fatal", "-O3",
-             "-CFLAGS", "-O2", "-j", "2", "--top-module", top,
+             "-MAKEFLAGS", "OPT_FAST=-Og", "-j", "2", "--top-module", top,
              *sim_config.get("verilator_args", [])]
     digest = hashlib.sha256()
     for tool in (verilator, compiler):
@@ -314,7 +315,7 @@ def command_test(args: argparse.Namespace) -> int:
     print("RTL simulator(s): " + ", ".join(backends), flush=True)
     tasks = [(backend, name) for backend in backends for name in test_names]
     failures = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as executor:
+    with tool_workers(jobs) as executor:
         futures = {executor.submit(run_test, manifest, name, args.timeout, backend):
                    (backend, name) for backend, name in tasks}
         for future in concurrent.futures.as_completed(futures):

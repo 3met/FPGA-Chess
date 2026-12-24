@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 from pathlib import Path
 
-from .common import BUILD_ROOT, REPO_ROOT, SYNTH_METADATA, BuildError, print_failure_excerpt, rel, require_tool, run_command
+from .common import BUILD_ROOT, REPO_ROOT, SYNTH_METADATA, BuildError, artifact_digest, print_failure_excerpt, rel, require_tool, run_command
 from .manifest import load_manifest
 
 
@@ -38,11 +37,6 @@ def validate_synthesized_artifact(target: dict, artifact: Path) -> None:
         raise BuildError(f"Synthesis receipt is unavailable or invalid: {metadata_path}") from exc
     if not isinstance(metadata, dict):
         raise BuildError(f"Synthesis receipt must contain a JSON object: {metadata_path}")
-    digest_builder = hashlib.sha256()
-    with artifact.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest_builder.update(chunk)
-    digest = digest_builder.hexdigest()
     try:
         artifact_name = rel(artifact)
     except ValueError:
@@ -52,7 +46,7 @@ def validate_synthesized_artifact(target: dict, artifact: Path) -> None:
         or metadata.get("build_id") is None
         or metadata.get("validated_build_id") != metadata.get("build_id")
         or metadata.get("artifact") != artifact_name
-        or metadata.get("artifact_sha256") != digest
+        or metadata.get("artifact_sha256") != artifact_digest(artifact)
     ):
         raise BuildError("Programming artifact is not from the latest successful synthesis; synthesize again")
 
@@ -61,8 +55,8 @@ JTAG_ID_RE = re.compile(r"^\s*([0-9A-Fa-f]{8})\b", re.MULTILINE)
 JTAG_CHAIN_RE = re.compile(r"^(\d+)\)\s+(.+)$", re.MULTILINE)
 
 
-def discover_quartus_device_index(jtag_id: str, cable: str | None) -> int:
-    """Find a unique device position by scanning the active JTAG chains."""
+def discover_quartus_device(jtag_id: str, cable: str | None) -> tuple[str, int]:
+    """Find the cable number and device position together across all JTAG chains."""
     require_tool("jtagconfig")
     code, output, _ = run_command(["jtagconfig"], REPO_ROOT)
     if code != 0:
@@ -76,14 +70,17 @@ def discover_quartus_device_index(jtag_id: str, cable: str | None) -> int:
                 found.append((chain.group(1), chain.group(2), index))
     if cable:
         # Quartus accepts either its numbered cable identifier or its displayed name.
-        found = [item for item in found if cable == item[0] or cable.casefold() in item[1].casefold()]
+        if cable.isdecimal():
+            found = [item for item in found if cable == item[0]]
+        else:
+            found = [item for item in found if cable.casefold() in item[1].casefold()]
     if not found:
         raise BuildError(f"No JTAG device with ID code 0x{jtag_id} was found; check the board and cable")
     if len(found) != 1:
         raise BuildError(
-            f"Found {len(found)} JTAG devices with ID code 0x{jtag_id}; pass --device-index to select one"
+            f"Found {len(found)} JTAG devices with ID code 0x{jtag_id}; select a --cable and --device-index"
         )
-    return found[0][2]
+    return found[0][0], found[0][2]
 
 
 def flash_quartus(
@@ -96,7 +93,7 @@ def flash_quartus(
 ) -> int:
     """Program a volatile FPGA image through the Quartus JTAG programmer."""
     if device_index is None:
-        device_index = discover_quartus_device_index(target["jtag_id"], cable)
+        cable, device_index = discover_quartus_device(target["jtag_id"], cable)
     command = ["quartus_pgm", "-m", target["mode"], "-o", f"p;{artifact}@{device_index}"]
     if cable:
         command.extend(["-c", cable])

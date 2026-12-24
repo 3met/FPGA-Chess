@@ -16,7 +16,6 @@ from software.engine.protocol import (
     decode_response,
     encode_fen,
     encode_move,
-    encode_time_ms,
     move_to_uci,
     normalize_fen,
     parse_uci_move,
@@ -91,11 +90,8 @@ class ProtocolEncodingTests(unittest.TestCase):
         self.assertEqual(move_to_uci(Move(12, 28)), "e2e4")
         self.assertEqual(move_to_uci(Move(52, 60, 1), promote=True), "e7e8n")
 
-    def test_time_is_24_bit_little_endian(self):
-        self.assertEqual(encode_time_ms(0x010203), bytes.fromhex("030201"))
-
     def test_timed_search_commands_encode_explicit_overhead(self):
-        self.assertEqual(cmd_search_fixed_time(250, 13), bytes.fromhex("11fa00000d0000"))
+        self.assertEqual(cmd_search_fixed_time(0x010203, 13), bytes.fromhex("110302010d0000"))
         self.assertEqual(
             cmd_search_on_clock(1000, 10, 30, 13),
             bytes.fromhex("12e803000a00001e000d0000"),

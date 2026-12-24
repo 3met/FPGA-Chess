@@ -22,7 +22,6 @@ from software.engine.protocol import (
 from tools.evaluation_model import ROM_FILES
 
 from .common import (
-    rtl_source_dependencies,
     BUILD_ROOT,
     RTL_COMPILE_TIMEOUT_SECONDS,
     REPO_ROOT,
@@ -31,13 +30,16 @@ from .common import (
     print_failure_excerpt,
     rel,
     require_tool,
+    rtl_source_dependencies,
     run_command,
+    tool_workers,
 )
 from .clocks import clock_rtl_parameters, resolve_clocks
 from .engine_config import (
     engine_config_digest,
     engine_rtl_parameter_values,
     load_engine_config,
+    validate_search_capacity,
 )
 from .manifest import expand_source_set, load_manifest
 from .profile_format import format_profile_topics
@@ -105,6 +107,7 @@ def _resolve_profile_config(args: argparse.Namespace, manifest: dict | None = No
         args.engine_clock_hz = config["clocks"]["engine"]["frequency_hz"]
     config["threads"] = args.threads
     config["stack_depth"] = args.stack_depth
+    validate_search_capacity(config)
     config["clocks"]["engine"]["frequency_hz"] = args.engine_clock_hz
     config["clocks"] = resolve_clocks(config["clocks"])
     config["digest"] = engine_config_digest(config)
@@ -546,7 +549,7 @@ def command_profile(args: argparse.Namespace) -> int:
         )
 
     reports: list[dict | None] = [None] * len(PROFILE_POSITIONS)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as executor:
+    with tool_workers(jobs) as executor:
         future_indices = {
             executor.submit(run_case, case): index
             for index, case in enumerate(PROFILE_POSITIONS)

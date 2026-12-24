@@ -43,7 +43,6 @@ module time_management #(
     output logic busy,
     output logic done,
     output logic [TIME_BITS+1:0] base_ms,
-    output TimeType soft_ms,
     output TimeType next_depth_ms,
     output TimeType hard_ms
 );
@@ -150,7 +149,6 @@ module time_management #(
             base_candidate <= 32'd0;
             adaptive_single_move_q <= 1'b0;
             base_ms <= '0;
-            soft_ms <= TimeType'(0);
             next_depth_ms <= TimeType'(0);
             hard_ms <= TimeType'(0);
         end else if (cancel) begin
@@ -172,7 +170,6 @@ module time_management #(
                             fixed_budget = (time_limit > move_overhead)
                                 ? time_limit - move_overhead : TimeType'(0);
                             base_ms <= (TIME_BITS+2)'(fixed_budget);
-                            soft_ms <= fixed_budget;
                             next_depth_ms <= fixed_budget;
                             hard_ms <= fixed_budget;
                             done <= 1'b1;
@@ -185,7 +182,6 @@ module time_management #(
                             state <= TM_BASE_START;
                         end else begin
                             base_ms <= '1;
-                            soft_ms <= TimeType'('1);
                             next_depth_ms <= TimeType'('1);
                             hard_ms <= TimeType'('1);
                             done <= 1'b1;
@@ -226,7 +222,6 @@ module time_management #(
 
                 TM_HARD_START: begin
                     base_ms <= (TIME_BITS+2)'(base_candidate);
-                    soft_ms <= TimeType'(base_candidate);
                     next_depth_ms <= TimeType'(0);
                     div_numerator <= 32'(usable_time) * HARD_TIME_NUMERATOR;
                     div_denominator <= 32'(HARD_TIME_DENOMINATOR);
@@ -254,7 +249,6 @@ module time_management #(
                         automatic TimeType capped_soft;
                         capped_soft = cap_soft_budget(
                             div_quotient, hard_ms, adaptive_single_move_q);
-                        soft_ms <= capped_soft;
                         div_numerator <= 32'(capped_soft) * NEXT_DEPTH_NUMERATOR;
                         div_denominator <= 32'(NEXT_DEPTH_DENOMINATOR);
                         div_start <= 1'b1;

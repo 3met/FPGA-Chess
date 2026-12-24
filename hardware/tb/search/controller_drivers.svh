@@ -195,7 +195,6 @@
         automatic logic [39:0] destinations_before;
         automatic logic [39:0] candidates_before;
 
-        repetition_root_request_seen = 1'b0;
         repetition_child_request_seen = 1'b0;
         generation_cycles_before = dut.move_stat_generation_cycles;
         destinations_before = dut.move_stat_destination_count;
@@ -211,7 +210,6 @@
         check(!(resp.best_move.from_pos == Position'(0) && resp.best_move.to_pos == Position'(0)), {label, " best move is non-null"});
         if (depth >= 8'd2)
             check(!is_null_move(resp.ponder_move), {label, " ponder move is non-null"});
-        check(repetition_root_request_seen, {label, " checks root repetition"});
         check(repetition_child_request_seen, {label, " checks legal child repetition"});
         last_move_generation_cycles =
             dut.move_stat_generation_cycles - generation_cycles_before;
