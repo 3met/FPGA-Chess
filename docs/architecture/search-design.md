@@ -28,7 +28,7 @@ Search nodes are counted when a speculative real move passes king-safety validat
 
 ## Thread State and Scheduling
 
-Each thread owns its search stack, current board and incremental state, alpha/beta values, depth and node counters, iterative-deepening result, scheduler phase, and per-pipeline in-flight state. Stack records contain the information required to restore a parent rather than a complete board at every ply.
+Each thread keeps its current board, incremental state, live node, iteration snapshot, phase, and in-flight flags. The board pipeline shares one RAM for frozen parents across threads. Shared board and node policy logic computes tagged decisions, while each thread applies its own accepted requests and completions. A shared iteration controller handles window retries and depth changes.
 
 The controller schedules thread work across board update, move generation, NNUE evaluation, repetition checking, and TT lookup/store. Requests and responses carry routing metadata, allowing completions from different threads and subsystems to overlap safely. The orchestration contract is defined in [search-controller.md](../modules/search-controller.md).
 

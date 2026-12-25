@@ -4,27 +4,17 @@ The search controller owns the active position, search threads and stacks, repet
 
 ## RTL Organization
 
-The implementation lives in `hardware/rtl/search/`. `search_controller.sv` defines the module parameters and ports; `defs.sv` owns the search FSM enums and packed NNUE plan, undo, and routing metadata. Public operation requests and responses remain in `engine_defs.sv`.
+The build manifest lists the modules under `hardware/rtl/search/` in dependency order. `search_controller.sv` connects them to the existing engine, timer, move generator, repetition checker, and TT interfaces. `defs.sv` defines phases, stack entries, pipeline results, and per-thread accept signals.
 
-| File | Responsibility |
-| ---- | -------------- |
-| `search_state.svh` | Local types, configuration checks, thread state, and pipeline signals. |
-| `search_pipelines.svh` | Shared pipeline instances, stack RAMs, transport ownership, and statistics. |
-| `search_policy.svh` | Scoring, pruning, aspiration windows, and LMR helpers. |
-| `search_helpers.svh` | Thread readiness, move classification, TT policy, and iteration restart. |
-| `search_results.svh` | Shared completed/partial result selection for Kill and budget stops. |
-| `search_scheduler.svh` | Registered stop/pruning checks, eligibility masks, and arbitration. |
-| `search_requests.svh` | Board, move, TT, and timer request construction from selected tags. |
-| `search_nnue_requests.svh` | NNUE plan arbitration, common plan launch, and serial square replacement. |
-| `search_nnue_control.svh` | NNUE evaluation tags, plan handoff, and completion routing. |
-| `search_nnue_update_encoder.sv` | Combinational module encoding incremental/undo features and null-move copies. |
-| `search_control.svh` | Reset, cancellation, response routing, command handling, and initialization. |
-| `search_run.svh` | Active-search node lifecycle and shared-pipeline completions. |
-| `search_iterations.svh` | Independent iterative-deepening passes, aspiration retries, and primary time decisions. |
+| Directory | Modules and ownership |
+| --- | --- |
+| `control/` | `search_master_controller` owns commands, position, stop and drain. `search_iteration_controller` shares aspiration and time decisions. `search_result_selector` chooses the primary result on a stop. |
+| `thread/` | Each `search_thread` owns one context and applies tagged updates. `search_thread_next_state` resolves its phase and dependencies. One `search_stack` holds all frozen parents. |
+| `scheduling/` | `search_scheduler` forms request masks, selects operands, and routes accepts. Each stalled lane uses a `search_arbiter` to retain its grant. |
+| `pipelines/` | `search_board_pipeline` aligns board tags, stack commits, and repetition requests. `search_nnue_controller` owns root setup, update launch, and evaluation tags. `search_nnue_update_encoder` encodes feature changes. |
+| `policy/` | `search_board_policy_pipeline` handles descent and return. `search_node_policy_pipeline` classifies TT, evaluation, and terminal results. `search_policy_defs` provides shared functions. |
 
-Move-response payload selection uses registered pending flags, while qualified valid signals control admission. Search and perft preselect board-update move data independently of lifecycle state and cancellation, preventing flush decoding from entering thread arbitration and square-data muxes. This preserves response ordering and board-pipeline latency.
-
-The headers are implementation fragments, not standalone modules. `search_run.svh` is included inside the state case in `search_control.svh` and includes NNUE control and iteration handling; sequential updates retain one clocked process and their precedence. The NNUE encoder adds no register boundary, and controller-owned launch state preserves immediate child preparation and plan handoff. Plan payloads travel together in a struct while pending, in-flight, and accumulator-valid flags remain separate. Compile the package and modules through the manifest; build fingerprints include the transitive headers.
+`search_statistics.sv` implements optional performance counters. The cycle profiler observes tagged events separately.
 
 ## Operations
 
@@ -60,19 +50,19 @@ Requests and responses use ready/valid handshakes. Each accepted operation produ
 
 The active board is canonical controller state between commands. Board operations use [board_update_pipeline](board-update-pipeline.md) to update it and its incremental state. New Game restores the starting position and clears repetition context.
 
-Each search thread owns its current position, search stack, alpha/beta window, iterative-deepening state, and node count. The stack retains the state needed to reverse a child and resume its parent.
+Each thread keeps its live board, top node, phase, pending work, and iteration snapshot in registers. The master counts nodes across threads and publishes the primary result.
 
 Reset drains accepted board and NNUE work before clearing ownership and valid bits. Existing per-thread boards and plies survive with the selected accumulator snapshots so serial setup can replace their features without reloading biases. Stack and response payloads initialize when their work is admitted; invalid pipeline tags and unused RAM contents need no clearing.
 
-The packed stack uses one synchronous simple dual-port RAM per thread, with the current node held in registers. Each cycle outside reset writes the current ply and reads the parent ply. Original alpha is reconstructed from the stored root window, the fixed beta of a scout or null child, or the saved parent's beta for a full-window child; it requires no additional RAM access or search cycle.
+A single synchronous simple dual-port RAM stores parent records at `thread_id * SEARCH_STACK_DEPTH + ply`. A legal descent or null push freezes the parent, including the original alpha used for TT bounds. Rejected moves, validation probes, and prunes leave the stack untouched. Reverse issue reads the parent while the board pipeline undoes the move. A read can overlap a write for another thread. Perft borrows thread zero.
 
-The primary thread owns the published result and last completed iteration. Helper threads cooperate through the TT and never delay or overwrite the primary result. Threads advance through iterative deepening independently.
+Each thread independently completes iterative-deepening passes. The shared iteration controller selects a completed pass, prioritizes the primary, and returns a retry, restart, timing request, or finish decision. Helpers park at the depth limit. Only the primary publishes results.
 
 The controller uses [time_management](time-management.md) to allocate clock budgets and adjust stopping decisions after completed primary iterations. The hard deadline remains active during allocation.
 
 ## Shared-Pipeline Scheduling
 
-The controller schedules work across:
+The controller schedules work across these subsystems.
 
 - [board update](board-update-pipeline.md)
 - [move generation](move-generator.md)
@@ -85,11 +75,11 @@ A thread has at most one in-flight request in each subsystem, with generation an
 
 TT store bounds and promotion filtering are decoded independently for each instantiated search thread before arbitration selects the request payload. Promotion filtering reads pawn flags only from the two penultimate ranks; accepted store completion uses the selected request handshake directly.
 
-Child-depth and late-move-reduction arithmetic use each thread's local parent state before arbitration enables the selected write. Immediate move responses supply their live bucket metadata, preserving the same dispatch cycle.
+A stalled ready/valid request keeps its owner and payload until acceptance or cancellation. Each lane favors the primary and rotates among eligible helpers on accepted helper requests. Independent lanes may accept different threads in the same cycle.
 
 Board payloads select the active position, perft context, or search context from the held command independently of operation admission. Live response and valid decoding controls only the operation and move, keeping it off the wide board-data mux without adding a dispatch cycle.
 
-Move-command and bucket-pop responses update their thread before a continuation becomes eligible for normal dispatch on the next cycle. This keeps downstream admission out of response-state feedback; independent work from other threads can still issue during response handling.
+A successful pop or direct validation can forward its move to the board lane immediately. The thread also saves the move and bucket. A pop wins a simultaneous bypass, and the other thread retries from its registers. The accepted board tag starts shared depth, window, and pruning calculations alongside the board update.
 
 Before search, serial setup brings each thread's existing board and accumulator to the active position by replacing only differing squares. Legal child preparation completes NNUE and repetition work before the child becomes runnable. Incremental requests combine the complete move into one transformer transaction and stream its result directly from the parent slot into the child slot.
 
@@ -101,7 +91,7 @@ Reset, New Game, Kill, and search restart prevent outstanding responses from cha
 
 ## Node Lifecycle
 
-The controller applies the search policy described in [search-design.md](../architecture/search-design.md), coordinating terminal checks, TT lookup, pruning, move generation, child search, and return to the parent. Fixed RFP eligibility and full null-move eligibility are cached with the node at TT probe issue, keeping policy comparisons out of shared dispatch while preserving them on parent restoration. The saved null-move bit combines position, depth, check, consecutive-null, fifty-move, and mate-bound restrictions; child probes cannot overwrite the parent's eligibility. Return-score and quiet-history decisions use each thread's local parent state; arbitration enables only the selected thread's update in the same cycle. Quiet-history classification reuses the completed NNUE undo plan's capture and promotion metadata, which remains owned by the returning move until its result is folded.
+The controller applies the search policy described in [search-design.md](../architecture/search-design.md). RFP and null-move eligibility are cached at TT issue and restored with the node. A real child becomes runnable after both repetition and NNUE complete in either order, including on the same edge. During reversal the board policy compares the returned score with the frozen parent and classifies quiet moves from undo metadata. The thread holds the decision through any NNUE restore and folds it once, including any required PVS or LMR re-search.
 
 Move generation produces pseudo-legal candidates. The controller applies each candidate speculatively and rejects it if the moving side remains in check. Accepted children update repetition and NNUE state; returning from a child restores the parent position and folds the child score into its result.
 
@@ -109,7 +99,7 @@ Generation and move reads can overlap. Generation and direct-validation commands
 
 TT moves pass through the same legality checks as generated moves. Retained TT responses complete child validation before entry-time pruning or evaluation can run, preserving the probed node's board, depth, and history context until the response is resolved. The controller enforces the root and repetition-sensitive cutoff restrictions described in [transposition-table.md](transposition-table.md).
 
-Perft uses the same generation, legality, and reversal paths but counts fixed-depth leaves instead of evaluating positions.
+Perft uses the same generation, legality, and reversal paths but counts fixed-depth leaves instead of evaluating positions. During root setup, Kill lets the current scan finish and suppresses traversal, including when it arrives on the final square. Once traversal starts, cancellation restores thread zero's board and ply to the root matching its unchanged accumulator.
 
 ## Stops and Results
 

@@ -47,20 +47,20 @@ class EngineBuildConfigTests(unittest.TestCase):
             for role in ("memory", "communication"):
                 self.assertIn(f"{role.upper()}_CLOCK_FREQ = {profile['clocks'][role]['frequency_hz']};", text)
 
-    def test_build_id_tracks_nested_search_implementation_headers(self):
-        """Editing a nested controller include must prevent reuse of an old bitstream."""
+    def test_build_id_tracks_search_policy_pipeline(self):
+        """Editing a policy pipeline must prevent reuse of an old bitstream."""
         manifest = load_manifest()
         target = manifest["synthesis_targets"]["quartus-de1-soc"]
         original_id = deterministic_build_id(manifest, target)
-        header = Path("hardware/rtl/search/search_run.svh").resolve()
+        source = Path("hardware/rtl/search/policy/search_board_policy_pipeline.sv").resolve()
         read_bytes = Path.read_bytes
 
-        def changed_header_bytes(path):
+        def changed_source_bytes(path):
             # Simulate an edit without modifying tracked RTL during the test.
             contents = read_bytes(path)
-            return contents + b"\n// changed search implementation\n" if path.resolve() == header else contents
+            return contents + b"\n// changed search implementation\n" if path.resolve() == source else contents
 
-        with mock.patch.object(Path, "read_bytes", changed_header_bytes):
+        with mock.patch.object(Path, "read_bytes", changed_source_bytes):
             self.assertNotEqual(deterministic_build_id(manifest, target), original_id)
 
     def test_build_id_tracks_trained_model_inputs(self):

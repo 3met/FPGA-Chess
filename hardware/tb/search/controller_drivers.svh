@@ -83,16 +83,16 @@
                 #1;
                 phase_total += debug_stat_value;
             end
-            check(phase_total == dut.stat_search_cycle,
+            check(phase_total == dut.statistics.stat_search_cycle,
                 $sformatf("%s thread %0d phase total matches search cycles", label, tid));
         end
         $display("Search cycle profile %s: nodes=%0d total=%0d ready=%0d tt=%0d eval=%0d move=%0d board=%0d reverse=%0d repetition=%0d store=%0d terminal=%0d done=%0d",
-            label, resp.nodes_count, dut.stat_search_cycle,
-            dut.stat_phase_cycles[0][0], dut.stat_phase_cycles[0][1],
-            dut.stat_phase_cycles[0][2], dut.stat_phase_cycles[0][3],
-            dut.stat_phase_cycles[0][4], dut.stat_phase_cycles[0][5],
-            dut.stat_phase_cycles[0][6], dut.stat_phase_cycles[0][7],
-            dut.stat_phase_cycles[0][8], dut.stat_phase_cycles[0][9]);
+            label, resp.nodes_count, dut.statistics.stat_search_cycle,
+            dut.statistics.stat_phase_cycles[0][0], dut.statistics.stat_phase_cycles[0][1],
+            dut.statistics.stat_phase_cycles[0][2], dut.statistics.stat_phase_cycles[0][3],
+            dut.statistics.stat_phase_cycles[0][4], dut.statistics.stat_phase_cycles[0][5],
+            dut.statistics.stat_phase_cycles[0][6], dut.statistics.stat_phase_cycles[0][7],
+            dut.statistics.stat_phase_cycles[0][8], dut.statistics.stat_phase_cycles[0][9]);
     endtask : check_search_stats
 
     task automatic hold_request_until_ready(input EngineControllerRequest request, input string label);
@@ -158,7 +158,7 @@
             nnue_metadata_clear &= dut.nnue_state_valid[tid];
         end
         check(nnue_metadata_clear, "new game drains NNUE plans and prepares valid start-position states");
-        check(dut.nnue_update_idle && dut.nnue_eval_ready,
+        check(dut.nnue_control.nnue_update_idle && dut.nnue_control.nnue_eval_ready,
             "new game leaves the NNUE datapath idle and ready");
     endtask : new_game
 

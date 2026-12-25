@@ -107,4 +107,112 @@ package search_defs;
         ThreadID thread_id;
         PlyIndex ply;
     } SearchPipelineTag;
+
+    // Share the configured ply width across independently compiled modules.
+    typedef PlyIndex SearchDepth;
+    typedef logic [$bits(EvalScore)-2:0] AspirationDelta;
+    typedef logic [TIME_BITS+1:0] SearchTimeBase;
+    localparam int REPETITION_EPOCH_BITS = 4;
+    localparam int SEARCH_BOARD_TAG_PIPE_LEN = board_update_pipeline_defs::BOARD_UPDATE_PIPELINE_STAGE_CNT;
+    typedef logic [$clog2(SEARCH_BOARD_TAG_PIPE_LEN+1)-1:0] BoardWaitCount;
+    typedef struct packed {
+        ThreadID main;
+        ThreadID board;
+        ThreadID move;
+        ThreadID quiet;
+        ThreadID eval;
+        ThreadID tt_lookup;
+        ThreadID tt_store;
+        ThreadID return_result;
+        ThreadID tt_response;
+    } SearchDispatchCursors;
+
+    typedef struct packed {
+        Move move;
+        Move best_move;
+        EvalScore best_score;
+        // Preserve stand pat after best_score changes so qsearch delta pruning
+        // always uses the node's static evaluation.
+        EvalScore static_eval;
+        EvalScore alpha;
+        EvalScore initial_alpha;
+        EvalScore beta;
+        Move tt_move;
+        PlyIndex repetition_start;
+        SearchDepth remaining_depth;
+        logic [7:0] legal_move_count;
+        move_generator_defs::MoveOrderState move_order_state;
+        logic direct_attempted;
+        logic has_legal;
+        logic tt_checked;
+        logic has_tt_move;
+        logic stand_pat_done;
+        logic static_eval_valid;
+        logic node_in_check;
+        logic scout_search;
+        // Preserve the node's entry window independently of later alpha raises.
+        logic zero_window_node;
+        // Cache beta == alpha + 1 so null eligibility does not add on dispatch.
+        logic unit_window;
+        logic count_move_on_return;
+        logic null_attempted;
+        logic entered_by_null;
+        logic rfp_checked;
+        // Cache fixed entry-time policy tests before shared pipeline arbitration.
+        logic rfp_eligible;
+        // Position, depth, and mate-bound eligibility belong to the saved node.
+        logic null_eligible;
+        // The entering move supplies squares and promotion choice; turn and
+        // null-move state reconstruct the rest of the reversible NNUE delta.
+        SearchNnueUndo nnue_undo;
+        logic [11:0] failed_quiet0;
+        logic [11:0] failed_quiet1;
+        logic [11:0] failed_quiet2;
+        logic [1:0] failed_quiet_count;
+    } SearchStackEntry;
+    typedef enum logic [1:0] {SETUP_REMOVE, SETUP_ADD, SETUP_WAIT, SETUP_COPY} NnueSetupStep;
+
+    // Resolve exactly one action for each speculative board result.
+    typedef enum logic [3:0] {
+        BOARD_IGNORE, BOARD_ENTER, BOARD_NULL, BOARD_RESTORE, BOARD_DRAW_PROOF,
+        BOARD_VALIDATE, BOARD_REPLAY, BOARD_FUTILITY_EVAL, BOARD_PRUNE, BOARD_QDELTA
+    } BoardAction;
+    typedef struct packed {
+        BoardAction action;
+        ThreadID tid;
+        PlyIndex ply;
+        SearchStackEntry node;
+        SearchNnuePlan plan;
+        PlyIndex repetition_start;
+        logic reduced;
+        logic refresh;
+    } BoardPolicyResult;
+
+    // An uncached reverse can wait for NNUE without repeating the comparisons.
+    typedef struct packed {
+        EvalScore score;
+        logic research, better, raises, unit_window, cutoff, exact, quiet;
+    } ReturnPolicy;
+
+    typedef struct packed {
+        EvalScore score;
+        logic cutoff, validate, raises, unit_window;
+    } NodePolicyResult;
+
+    typedef struct packed {
+        ThreadID tid;
+        SearchDepth depth;
+        EvalScore alpha, beta;
+        AspirationDelta delta;
+        logic unit_window;
+        logic publish, restart, finish, scale, timeout, start_timer, timer_done;
+        logic [7:0] stable_depths;
+        logic [3:0] soft_factor;
+    } IterationResult;
+
+    // Local acceptance events are independent across resources.
+    typedef struct packed {
+        logic board, move_cmd, quiet, pop, lookup, store, evaluate, rfp;
+        logic terminal, consume_tt, fold;
+    } ThreadAccepts;
 endpackage : search_defs

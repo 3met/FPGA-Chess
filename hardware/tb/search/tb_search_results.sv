@@ -7,7 +7,7 @@ import tt_defs::*;
 
 module tb_search_results;
     // Supply only the primary-thread snapshot fields read by the production helper.
-    typedef PlyIndex SearchDepth;
+    import search_policy_defs::*;
     SearchDepth search_completed_depth, search_thread_target_depth[1];
     Move search_completed_best_move, search_completed_ponder_move;
     EvalScore search_completed_score;
@@ -23,13 +23,11 @@ module tb_search_results;
     EngineControllerResponse completed, iteration, partial, empty;
     int pass_count = 0, fail_count = 0;
 
-    // A null move is identified by its squares; promotion bits may be don't-cares.
-    function automatic logic is_null_move(input Move move);
-        return move.from_pos == Position'(0) && move.to_pos == Position'(0);
-    endfunction
-
-    // Compile the actual selector without the controller's unrelated search pipelines.
-    `include "hardware/rtl/search/search_results.svh"
+    EngineControllerRequest active_req;
+    EngineControllerResponse stopped_result;
+    logic [7:0] stop_reason;
+    logic allow_partial;
+    search_result_selector #(.SEARCH_THREAD_COUNT(1)) dut (.*);
 
     // Use ordinary opening moves as distinct completed, iteration, and partial fixtures.
     function automatic Move make_move(input Position from_pos, input Position to_pos, input PromoType promo);
@@ -46,11 +44,16 @@ module tb_search_results;
     endtask
 
     task automatic expect_response(
-        input logic active, input logic allow_partial, input logic [7:0] reason,
+        input logic active, input logic partial_allowed, input logic [7:0] reason,
         input EngineControllerResponse expected, input string label
     );
         expected.end_reason = reason;
-        check(stopped_search_response(active, allow_partial, reason) === expected, label);
+        active_req = '0;
+        active_req.operation = active ? ENGINE_CTRL_SEARCH_DEPTH : ENGINE_CTRL_PERFT;
+        stop_reason = reason;
+        allow_partial = partial_allowed;
+        #1;
+        check(stopped_result === expected, label);
     endtask
 
     initial begin

@@ -27,7 +27,7 @@ The number of search threads and search stack depth are build parameters. Perft,
 
 ## Search Pipelines
 
-The five major search subsystems are board update, NNUE evaluation, ordered move generation, TT lookup, and TT store.
+The major search datapaths handle board update, NNUE evaluation, ordered move generation, TT lookup, and TT store. Shared policy logic runs alongside board updates and classifies node-entry results. A separate controller handles completed iterations.
 
 Board update and move generation are shared across search threads. Move generation has independent noisy/direct and quiet paths, while NNUE serializes feature updates through one shared path. Each search thread has at most one in-flight request in each major component.
 
@@ -39,7 +39,7 @@ The main pipelines are designed for throughput, subject to their ready/valid int
 
 The FPGA maintains active game state between commands. The host can send setup, make-move, new-game, perft, and search commands; the Python host is responsible for parsing and validating UCI inputs before encoding those commands.
 
-Search owns per-thread state. Each thread keeps an active search stack and move records for reverse traversal rather than storing a full `FullBoard` at every ply. The board update pipeline transforms board states and move records but does not own the engine position.
+Search owns per-thread state. Each thread holds its current board and top node in registers. Frozen parents share a stack RAM, and move records support reverse traversal. The board update pipeline transforms board states and move records but does not own the engine position.
 
 Zobrist hashes and both material/PST scores are maintained incrementally by board update. NNUE root state is built once per thread and child states are maintained through reversible feature deltas.
 

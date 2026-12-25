@@ -93,16 +93,28 @@
     ],
     "search-nnue-updates": [
       "@common",
+      "hardware/rtl/board_update_pipeline/board_update_pipeline_defs.sv",
+      "hardware/rtl/move_generator/defs.sv",
       "hardware/rtl/nnue/defs.sv",
       "hardware/rtl/search/defs.sv",
-      "hardware/rtl/search/search_nnue_update_encoder.sv"
+      "hardware/rtl/search/pipelines/search_nnue_update_encoder.sv"
     ],
-    "search-results-test": [
-      "@common",
-      "hardware/rtl/board_update_pipeline/board_update_pipeline_defs.sv",
+    "search-resources-test": [
+      "@search-nnue-updates",
       "hardware/rtl/engine_defs.sv",
       "hardware/rtl/tt/tt_defs.sv",
-      "hardware/rtl/search/defs.sv"
+      "hardware/rtl/search/policy/search_policy_defs.sv",
+      "hardware/rtl/memory/sync_read_simple_dual_port_ram.sv",
+      "hardware/rtl/search/thread/search_stack.sv",
+      "hardware/rtl/search/scheduling/search_arbiter.sv",
+      "hardware/rtl/search/thread/search_thread_next_state.sv"
+    ],
+    "search-results-test": [
+      "@search-nnue-updates",
+      "hardware/rtl/engine_defs.sv",
+      "hardware/rtl/tt/tt_defs.sv",
+      "hardware/rtl/search/policy/search_policy_defs.sv",
+      "hardware/rtl/search/control/search_result_selector.sv"
     ],
     "search-controller": [
       "@board-update-pipeline",
@@ -113,6 +125,20 @@
       "hardware/rtl/engine_defs.sv",
       "@time-management",
       "@search-nnue-updates",
+      "hardware/rtl/search/policy/search_policy_defs.sv",
+      "hardware/rtl/search/search_statistics.sv",
+      "hardware/rtl/search/control/search_result_selector.sv",
+      "hardware/rtl/search/thread/search_stack.sv",
+      "hardware/rtl/search/control/search_iteration_controller.sv",
+      "hardware/rtl/search/control/search_master_controller.sv",
+      "hardware/rtl/search/pipelines/search_nnue_controller.sv",
+      "hardware/rtl/search/policy/search_node_policy_pipeline.sv",
+      "hardware/rtl/search/policy/search_board_policy_pipeline.sv",
+      "hardware/rtl/search/pipelines/search_board_pipeline.sv",
+      "hardware/rtl/search/scheduling/search_arbiter.sv",
+      "hardware/rtl/search/scheduling/search_scheduler.sv",
+      "hardware/rtl/search/thread/search_thread_next_state.sv",
+      "hardware/rtl/search/thread/search_thread.sv",
       "hardware/rtl/search/search_controller.sv"
     ],
     "engine-rtl": [
@@ -298,6 +324,11 @@
       "source_set": "search-nnue-updates",
       "testbench": "hardware/tb/search/tb_search_nnue_update_encoder.sv",
       "top": "tb_search_nnue_update_encoder"
+    },
+    "search-resources": {
+      "source_set": "search-resources-test",
+      "testbench": "hardware/tb/search/tb_search_resources.sv",
+      "top": "tb_search_resources"
     },
     "search-results": {
       "source_set": "search-results-test",

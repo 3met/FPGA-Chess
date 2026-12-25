@@ -119,9 +119,9 @@
             automatic int reduction;
             if (move_number < 2) move_number = 2;
             while (parent_depth < SEARCH_STACK_DEPTH - 1) begin
-                reduction = int'(dut.lmr_bucket_reduction(
-                    dut.lmr_reduction(dut.floor_log2_8(8'(parent_depth)),
-                        dut.floor_log2_8(8'(move_number))),
+                reduction = int'(dut.board_lane.policy.lmr_bucket_reduction(
+                    dut.board_lane.policy.lmr_reduction(dut.board_lane.policy.floor_log2_8(8'(parent_depth)),
+                        dut.board_lane.policy.floor_log2_8(8'(move_number))),
                     8'(parent_depth), move_generator_defs::QUIET_LOW_BUCKET));
                 if (reduction > 0 && parent_depth - 1 - reduction > 0) break;
                 parent_depth++;
@@ -190,7 +190,11 @@
 
         new_game();
         apply_game_move(make_move(Position'(12), Position'(28), PROMO_QUEEN), "make e2e4");
+        stop_during_perft_setup(1'b0);
+        stop_during_perft_setup(1'b1);
         run_perft(8'd1, NodeCountType'(20), "after e2e4 perft depth 1");
+        apply_game_move(make_move(Position'(52), Position'(36), PROMO_QUEEN), "make e7e5");
+        stop_during_perft_setup(1'b0, 1'b1);
 
         new_game();
         kill_active_perft("kill active perft");
@@ -256,29 +260,28 @@
             automatic int bucket = int'(nnue_output_bucket(PieceCount'(3)));
             for (int row = bucket * NNUE_OUTPUT_MAC_CYCLES;
                     row < (bucket + 1) * NNUE_OUTPUT_MAC_CYCLES; row++)
-                dut.nnue_evaluator.output_weight_rows[row] = 0;
-            dut.nnue_evaluator.output_bias[bucket] = 0;
+                dut.nnue_control.nnue_evaluator.output_weight_rows[row] = 0;
+            dut.nnue_control.nnue_evaluator.output_bias[bucket] = 0;
             new_game();
             setup_kings_only();
             set_tile(WHITE_PAWN, Position'(8), "NNUE baseline white pawn a2");
             run_search_depth_record(8'd0, "NNUE baseline search",
                 baseline_move, baseline_score, baseline_nodes);
             for (int row = 0; row < NNUE_FEATURE_COUNT; row++)
-                dut.nnue_evaluator.load_feature(row, '0);
+                dut.nnue_control.nnue_evaluator.load_feature(row, '0);
             // Every legal root move keeps the same pawn correction, including a pawn push.
             for (int square = 0; square < 64; square++)
-                dut.nnue_evaluator.load_feature(square, {NNUE_ROW_BYTES{8'h55}});
+                dut.nnue_control.nnue_evaluator.load_feature(square, {NNUE_ROW_BYTES{8'h55}});
             for (int row = bucket * NNUE_OUTPUT_MAC_CYCLES;
                     row < (bucket + 1) * NNUE_OUTPUT_MAC_CYCLES; row++)
-                dut.nnue_evaluator.output_weight_rows[row] = {NNUE_OUTPUT_MAC_LANES{4'h1}};
+                dut.nnue_control.nnue_evaluator.output_weight_rows[row] = {NNUE_OUTPUT_MAC_LANES{4'h1}};
             for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++)
-                dut.nnue_evaluator.load_bias(lane, 4'd2);
+                dut.nnue_control.nnue_evaluator.load_bias(lane, 4'd2);
             // Replacing model RAM also replaces all accumulator images with
             // biases; reset their matching existing board contexts to empty.
-            for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-                dut.search_board[tid] = '0;
-                dut.search_ply[tid] = '0;
-            end
+            clear_contexts = 1'b1;
+            #1;
+            clear_contexts = 1'b0;
             new_game();
             setup_kings_only();
             set_tile(WHITE_PAWN, Position'(8), "NNUE correction white pawn a2");
@@ -319,4 +322,12 @@
             $fatal(1, "search controller testbench failed");
         end
         $finish;
+    end
+
+    // Model replacement in the fixture clears every matching saved position.
+    for (genvar tid = 0; tid < THREAD_COUNT; tid++) begin : gen_model_reload
+        always @(posedge clear_contexts) begin
+            dut.gen_thread[tid].context_regs.search_board <= '0;
+            dut.gen_thread[tid].context_regs.search_ply <= '0;
+        end
     end

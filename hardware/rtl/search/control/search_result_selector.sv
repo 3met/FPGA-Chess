@@ -1,37 +1,41 @@
-// Result selection for cancellation and search budgets.
-// Included in search_controller scope.
+// Select a complete primary snapshot at a stop or cancellation boundary.
+import chess_defs::*;
+import chess_helpers::*;
+import board_update_pipeline_defs::*;
+import engine_defs::*;
+import search_defs::*;
+import move_generator_defs::*;
+import nnue_defs::*;
+import tt_defs::*;
+import search_policy_defs::*;
 
-    // A stopped first iteration may return any resolved legal move. Later
-    // iterations may publish only exact root candidates; losing-mate bounds and
-    // weakened completed mates roll back to the preceding iteration.
-    function automatic logic partial_root_result_eligible(
-        input SearchDepth completed_depth,
-        input EvalScore completed_score,
-        input logic has_completed_move,
-        input logic best_exact,
-        input Move best_move,
-        input EvalScore best_score
-    );
-        if (!has_completed_move || is_null_move(best_move))
-            return 1'b0;
-        if (completed_depth == SearchDepth'(0))
-            return 1'b1;
-        if (!best_exact || best_score <= -MATE_THRESHOLD)
-            return 1'b0;
-        if (completed_score >= MATE_THRESHOLD)
-            return best_score >= completed_score;
-        if (completed_score <= -MATE_THRESHOLD)
-            return best_score >= MATE_THRESHOLD;
-        return 1'b1;
-    endfunction : partial_root_result_eligible
-
-    // Classify active operations before snapshotting a canceled search result.
-    function automatic logic is_search_operation(input EngineControllerOp operation);
-        return operation == ENGINE_CTRL_SEARCH_DEPTH
-            || operation == ENGINE_CTRL_SEARCH_FIXED_TIME
-            || operation == ENGINE_CTRL_SEARCH_ON_CLOCK
-            || operation == ENGINE_CTRL_SEARCH_NODES;
-    endfunction : is_search_operation
+module search_result_selector #(
+    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT
+) (
+    input EngineControllerRequest active_req,
+    input Move search_best_move[0:SEARCH_THREAD_COUNT-1],
+    input Move search_ponder_move[0:SEARCH_THREAD_COUNT-1],
+    input EvalScore search_root_best_score[0:SEARCH_THREAD_COUNT-1],
+    input logic search_root_has_completed_move[0:SEARCH_THREAD_COUNT-1],
+    input logic search_root_best_exact[0:SEARCH_THREAD_COUNT-1],
+    input NodeCountType search_nodes,
+    input SearchDepth search_thread_target_depth[0:SEARCH_THREAD_COUNT-1],
+    input SearchDepth search_completed_depth,
+    input Move search_completed_best_move,
+    input Move search_root_fallback_move,
+    input Move search_completed_ponder_move,
+    input EvalScore search_completed_score,
+    input EvalScore search_thread_root_alpha[0:SEARCH_THREAD_COUNT-1],
+    input EvalScore search_thread_root_beta[0:SEARCH_THREAD_COUNT-1],
+    input logic search_thread_aspiration_active[0:SEARCH_THREAD_COUNT-1],
+    input Move search_thread_iteration_best_move[0:SEARCH_THREAD_COUNT-1],
+    input Move search_thread_iteration_ponder_move[0:SEARCH_THREAD_COUNT-1],
+    input EvalScore search_thread_iteration_score[0:SEARCH_THREAD_COUNT-1],
+    input SearchThreadPhase search_thread_phase[0:SEARCH_THREAD_COUNT-1],
+    input logic [7:0] stop_reason,
+    input logic allow_partial,
+    output EngineControllerResponse stopped_result
+);
 
     // Prefer a completed pass, then an eligible resolved partial root candidate.
     // Time stops use a legal fallback if no pass finished; kills may use partial scores.
@@ -81,3 +85,8 @@
         end
         return result;
     endfunction : stopped_search_response
+
+    assign stopped_result = stopped_search_response(
+        is_search_operation(active_req.operation), allow_partial, stop_reason);
+
+endmodule : search_result_selector

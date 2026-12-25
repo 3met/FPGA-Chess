@@ -373,6 +373,12 @@ module move_generator_read_pipeline #(
 
             pop_ready[tid] = rst_n && !clear && !flush
                 && !generation_starting && (!stage_valid[tid] || service[tid]);
+        end
+    end
+
+    // Registered responses stay visible independently of the consumer's grant.
+    always_comb begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             pop_resp_pending[tid] = result_valid[tid];
             pop_resp_valid[tid] = result_valid[tid] && rst_n && !clear && !flush;
             pop_resp_ply[tid] = result_ply[tid];
@@ -381,7 +387,12 @@ module move_generator_read_pipeline #(
             pop_resp_move[tid] = result_found[tid]
                 ? (result_bypass[tid] ? result_forward[tid] : ram_move[tid])
                 : Move'('x);
+        end
+    end
 
+    // Form the RAM address after admission so pop_valid cannot feed pop_ready.
+    always_comb begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             pointer_load_issue[tid] = 1'b0;
             pointer_read_ply[tid] = stage_ply[tid];
             if (pop_ready[tid] && pop_valid[tid]

@@ -188,3 +188,6 @@
         .debug_stat_address(debug_stat_address),
         .debug_stat_value(debug_stat_value)
     );
+
+    bit [THREAD_COUNT-1:0] priority_test;
+    bit clear_contexts;

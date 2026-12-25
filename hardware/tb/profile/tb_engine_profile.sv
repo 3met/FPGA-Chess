@@ -634,9 +634,9 @@ module tb_engine_profile #(
                 engine_state_cycles[int'(dut.command_layer.state)] + 1;
             controller_state_cycles[int'(dut.controller.state)] =
                 controller_state_cycles[int'(dut.controller.state)] + 1;
-            if (!dut.controller.nnue_update_idle)
+            if (!dut.controller.nnue_control.nnue_update_idle)
                 nnue_update_busy_cycles = nnue_update_busy_cycles + 1;
-            if (dut.controller.nnue_update_valid && !dut.controller.nnue_update_ready)
+            if (dut.controller.nnue_control.nnue_update_valid && !dut.controller.nnue_update_ready)
                 nnue_update_backpressure_cycles = nnue_update_backpressure_cycles + 1;
             generator_state_cycles[int'(dut.controller.move_generator.noisy_lane.state)] =
                 generator_state_cycles[int'(dut.controller.move_generator.noisy_lane.state)] + 1;
@@ -697,22 +697,22 @@ module tb_engine_profile #(
                 // adding profiler state to the synthesizable controller.
                 if (int'(dut.controller.search_thread_phase[tid]) == int'(SEARCH_PHASE_READY)) begin
                     automatic logic dispatched =
-                        (dut.controller.search_tt_lookup_issue_valid
+                        (dut.controller.scheduler.search_tt_lookup_issue_valid
                             && dut.controller.tt_lookup_req_ready
                             && dut.controller.search_tt_lookup_issue_thread == ThreadID'(tid))
                         || (dut.controller.search_eval_issue_valid
                             && dut.controller.search_eval_issue_thread == ThreadID'(tid))
-                        || (dut.controller.search_move_issue_valid
+                        || (dut.controller.scheduler.search_move_issue_valid
                             && ((dut.controller.move_cmd_valid && dut.controller.move_cmd_ready)
                                 || (dut.controller.move_pop_valid && dut.controller.move_pop_ready)
                                 || (dut.controller.move_pop_valid_vec[tid]
                                     && dut.controller.move_pop_ready_vec[tid]))
-                            && dut.controller.search_move_issue_thread == ThreadID'(tid))
-                        || (dut.controller.search_quiet_issue_valid
+                            && dut.controller.scheduler.search_move_issue_thread == ThreadID'(tid))
+                        || (dut.controller.scheduler.search_quiet_issue_valid
                             && dut.controller.move_quiet_cmd_valid
                             && dut.controller.move_quiet_cmd_ready
-                            && dut.controller.search_quiet_issue_thread == ThreadID'(tid))
-                        || (dut.controller.search_null_issue_valid
+                            && dut.controller.scheduler.search_quiet_issue_thread == ThreadID'(tid))
+                        || (dut.controller.scheduler.search_null_issue_valid
                             && dut.controller.search_board_issue_thread == ThreadID'(tid));
                     automatic MoveOrderState order_state =
                         dut.controller.search_stack_top[tid].move_order_state;
@@ -724,13 +724,13 @@ module tb_engine_profile #(
                         thread_ready_transition[tid] = thread_ready_transition[tid] + 1;
                     end else if (dispatched) begin
                         thread_ready_dispatch[tid] = thread_ready_dispatch[tid] + 1;
-                    end else if (dut.controller.search_tt_lookup_mask[tid]
+                    end else if (dut.controller.scheduler.search_tt_lookup_mask[tid]
                             && !dut.controller.tt_lookup_req_ready) begin
                         thread_ready_tt_blocked[tid] = thread_ready_tt_blocked[tid] + 1;
                         any_ready_tt_blocked = 1'b1;
-                    end else if (dut.controller.search_tt_lookup_mask[tid]
-                            || dut.controller.search_eval_mask[tid]
-                            || dut.controller.search_null_mask[tid]) begin
+                    end else if (dut.controller.scheduler.search_tt_lookup_mask[tid]
+                            || dut.controller.scheduler.search_eval_mask[tid]
+                            || dut.controller.scheduler.search_null_mask[tid]) begin
                         thread_ready_arbitration[tid] = thread_ready_arbitration[tid] + 1;
                     end else if (order_state == MOVE_ORDER_GENERATE_QUIET
                             && !dut.controller.move_quiet_cmd_ready) begin
@@ -743,8 +743,8 @@ module tb_engine_profile #(
                         thread_ready_noisy_move_blocked[tid] =
                             thread_ready_noisy_move_blocked[tid] + 1;
                         any_ready_move_blocked = 1'b1;
-                    end else if (dut.controller.search_move_mask[tid]
-                            || dut.controller.search_quiet_mask[tid]
+                    end else if (dut.controller.scheduler.search_move_mask[tid]
+                            || dut.controller.scheduler.search_quiet_mask[tid]
                             ) begin
                         thread_ready_arbitration[tid] = thread_ready_arbitration[tid] + 1;
                     end else begin
@@ -784,12 +784,10 @@ module tb_engine_profile #(
                 null_searches <= null_searches + 1;
             // Observe the selected null return at the same parent-score decision as search.
             if (int'(dut.controller.state) == int'(CTRL_SEARCH_RUN)
-                    && !dut.controller.search_stop_requested()) begin
+                    && !dut.controller.master.search_stopping) begin
                 for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
-                    if (dut.controller.search_return_mask[tid]
-                            && dut.controller.search_select_thread(
-                                dut.controller.search_return_mask,
-                                dut.controller.search_dispatch.return_result) == ThreadID'(tid)
+                    if (dut.controller.scheduler.search_return_mask[tid]
+                            && dut.controller.return_tid == ThreadID'(tid)
                             && dut.controller.search_return_was_null[tid]
                             && -dut.controller.search_return_score[tid]
                                 >= dut.controller.search_stack_top[tid].beta)
@@ -808,7 +806,7 @@ module tb_engine_profile #(
                     // PVS applies only to real main-search moves. Match the
                     // child-window decision's has_legal test for scout attempts.
                     if (dut.controller.board_update_op != BOARD_PUSH_NULL_OP
-                            && !dut.controller.search_in_qsearch(dut.controller.search_board_issue_thread)) begin
+                            && !dut.controller.scheduler.search_in_qsearch(dut.controller.search_board_issue_thread)) begin
                         if (dut.controller.search_pvs_research[dut.controller.search_board_issue_thread])
                             pvs_researches <= pvs_researches + 1;
                         else if (dut.controller.search_stack_top[dut.controller.search_board_issue_thread].has_legal)
@@ -830,11 +828,11 @@ module tb_engine_profile #(
                     && dut.controller.search_board_tag_valid_pipe[
                     SEARCH_BOARD_TAG_PIPE_LEN - 1
                 ]) begin
-                automatic int tid = int'(dut.controller.search_board_tag_pipe[
+                automatic int tid = int'(dut.controller.board_lane.search_board_tag_pipe[
                     SEARCH_BOARD_TAG_PIPE_LEN - 1
                 ]);
                 automatic logic reverse_complete =
-                    dut.controller.search_board_op_tag_pipe[
+                    dut.controller.board_lane.search_board_op_tag_pipe[
                         SEARCH_BOARD_TAG_PIPE_LEN - 1
                     ] == BOARD_REVERSE_MOVE_OP;
                 automatic int legal_bucket = ordinal_bucket(
@@ -845,7 +843,7 @@ module tb_engine_profile #(
                 // work, not searched candidate moves.
                 if (reverse_complete) begin
                     board_reverse_completions <= board_reverse_completions + 1;
-                end else if (dut.controller.search_board_op_tag_pipe[
+                end else if (dut.controller.board_lane.search_board_op_tag_pipe[
                         SEARCH_BOARD_TAG_PIPE_LEN - 1] == BOARD_PUSH_NULL_OP) begin
                     board_null_completions <= board_null_completions + 1;
                 end else begin
@@ -922,7 +920,7 @@ module tb_engine_profile #(
                             && dut.controller.move_generator.live_thread[lane]
                                 == dut.controller.move_pop_resp_thread
                             && dut.controller.move_generator.live_ply[lane]
-                                == dut.controller.move_pop_resp_ply) begin
+                                == dut.controller.scheduler.move_pop_resp_ply) begin
                         if (lane == 0) early_noisy_reads++;
                         else early_quiet_reads++;
                     end
@@ -985,11 +983,11 @@ module tb_engine_profile #(
                     bucket_pops[int'(dut.controller.move_pop_resp_bucket)] <=
                         bucket_pops[int'(dut.controller.move_pop_resp_bucket)] + 1;
                     selected_bucket_valid[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(dut.controller.move_pop_resp_ply)] <= 1'b1;
+                        [int'(dut.controller.scheduler.move_pop_resp_ply)] <= 1'b1;
                     selected_bucket_move[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(dut.controller.move_pop_resp_ply)] <= dut.controller.move_pop_resp_move;
+                        [int'(dut.controller.scheduler.move_pop_resp_ply)] <= dut.controller.move_pop_resp_move;
                     selected_bucket[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(dut.controller.move_pop_resp_ply)] <= dut.controller.move_pop_resp_bucket;
+                        [int'(dut.controller.scheduler.move_pop_resp_ply)] <= dut.controller.move_pop_resp_bucket;
                 end else begin
                     move_pop_misses <= move_pop_misses + 1;
                 end
@@ -1030,12 +1028,12 @@ module tb_engine_profile #(
             // An accepted evaluator request is one static evaluation.
             if (dut.controller.search_eval_issue_valid) evaluations <= evaluations + 1;
             if (dut.controller.search_eval_result_valid) eval_completions <= eval_completions + 1;
-            if (dut.controller.nnue_update_valid && dut.controller.nnue_update_ready) begin
+            if (dut.controller.nnue_control.nnue_update_valid && dut.controller.nnue_update_ready) begin
                 nnue_update_requests = nnue_update_requests + 1;
                 if (int'(dut.controller.state) == int'(CTRL_SEARCH_ROOT_INIT)) begin
                     nnue_root_rows = nnue_root_rows + 1;
-                end else if (dut.controller.nnue_update_req.complete
-                        && !dut.controller.nnue_update_req.apply) begin
+                end else if (dut.controller.nnue_control.nnue_update_req.complete
+                        && !dut.controller.nnue_control.nnue_update_req.apply) begin
                     nnue_completion_markers = nnue_completion_markers + 1;
                 end else begin
                     nnue_delta_requests = nnue_delta_requests + 1;
@@ -1444,7 +1442,7 @@ module tb_engine_profile #(
         emit("components.eval.update_backpressure_cycles",
             nnue_update_backpressure_cycles);
         emit("components.eval.accumulator_wrap_lanes",
-            dut.controller.nnue_evaluator.profile_accumulator_wrap_lanes);
+            dut.controller.nnue_control.nnue_evaluator.profile_accumulator_wrap_lanes);
         emit("components.repetition.requests", repetition_requests);
         emit("components.repetition.responses", repetition_responses);
         emit("stalls.move_not_ready", move_stall_cycles);
