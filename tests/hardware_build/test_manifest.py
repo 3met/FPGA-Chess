@@ -4,11 +4,26 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.hardware_build.common import BuildError
+from tools.hardware_build.common import REPO_ROOT, BuildError
 from tools.hardware_build.manifest import expand_source_set, load_manifest, validate_manifest
 
 
 class SourceSetTests(unittest.TestCase):
+    def test_portable_rtl_dependencies(self):
+        """Engine simulation stays transport-independent and UART works without chess RTL."""
+        manifest = load_manifest()
+        rtl = REPO_ROOT / "hardware/rtl"
+        for name, allowed in (
+            ("engine", {"engine", "common"}),
+            ("engine-profile", {"engine", "common"}),
+            ("uart", {"io", "common"}),
+            ("sdram", {"common"}),
+        ):
+            with self.subTest(source_set=name):
+                for source in expand_source_set(manifest, name):
+                    if source.is_relative_to(rtl):
+                        self.assertIn(source.relative_to(rtl).parts[0], allowed, str(source))
+
     def test_shared_references_preserve_first_seen_order(self):
         """Shared dependencies appear once at their earliest reference."""
         with tempfile.TemporaryDirectory() as temporary:

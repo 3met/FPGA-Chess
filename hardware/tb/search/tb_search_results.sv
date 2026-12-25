@@ -1,13 +1,13 @@
 `timescale 1ns/1ps
 
 import chess_defs::*;
+import engine_types::*;
 import engine_defs::*;
 import search_defs::*;
-import tt_defs::*;
 
 module tb_search_results;
     // Supply only the primary-thread snapshot fields read by the production helper.
-    import search_policy_defs::*;
+    import search_helpers::*;
     SearchDepth search_completed_depth, search_thread_target_depth[1];
     Move search_completed_best_move, search_completed_ponder_move;
     EvalScore search_completed_score;

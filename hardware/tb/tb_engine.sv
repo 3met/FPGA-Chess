@@ -1,20 +1,22 @@
 `timescale 1ns/1ns
 
 import chess_defs::*;
+import engine_types::*;
 import board_update_pipeline_defs::*;
 import engine_defs::*;
+import engine_protocol_defs::*;
 
 module tb_engine;
 
     logic clk;
     logic rst_n;
-    logic [7:0] data_in;
-    logic data_in_valid;
-    logic ready_for_result;
+    logic [7:0] rx_data;
+    logic rx_valid;
+    logic tx_ready;
     logic error_flag;
-    logic ready;
-    logic [7:0] data_out;
-    logic data_out_valid;
+    logic rx_ready;
+    logic [7:0] tx_data;
+    logic tx_valid;
 
     logic search_req_valid;
     logic search_req_ready;
@@ -25,7 +27,7 @@ module tb_engine;
     logic [7:0] debug_stat_address;
     logic [39:0] debug_stat_value;
 
-    assign debug_stat_value = 40'd0;
+    initial debug_stat_value = '0;
 
     int pass_count = 0;
     int fail_count = 0;
@@ -38,13 +40,9 @@ module tb_engine;
     ) dut (
         .clk(clk),
         .rst_n(rst_n),
-        .data_in(data_in),
-        .data_in_valid(data_in_valid),
-        .ready_for_result(ready_for_result),
-        .error_flag(error_flag),
-        .ready(ready),
-        .data_out(data_out),
-        .data_out_valid(data_out_valid),
+        .rx_data, .rx_valid, .rx_ready,
+        .tx_data, .tx_valid, .tx_ready,
+        .error_flag,
         .search_req_valid(search_req_valid),
         .search_req_ready(search_req_ready),
         .search_req(search_req),
@@ -72,9 +70,9 @@ module tb_engine;
     endtask : check
 
     task automatic reset_dut();
-        data_in = 8'h00;
-        data_in_valid = 1'b0;
-        ready_for_result = 1'b1;
+        rx_data = 8'h00;
+        rx_valid = 1'b0;
+        tx_ready = 1'b1;
         search_req_ready = 1'b1;
         search_resp_valid = 1'b0;
         search_resp = EngineControllerResponse'('0);
@@ -82,31 +80,29 @@ module tb_engine;
         do_clock(3);
         rst_n = 1'b1;
         do_clock(2);
-        check(ready, "engine ready after reset");
+        check(rx_ready, "engine ready after reset");
         check(!error_flag, "error clear after reset");
     endtask : reset_dut
 
     task automatic send_byte(input logic [7:0] value);
-        while (!ready) begin
-            do_clock(1);
-        end
-        data_in = value;
-        data_in_valid = 1'b1;
+        rx_data = value;
+        rx_valid = 1'b1;
+        while (!rx_ready) do_clock(1);
         do_clock(1);
-        data_in_valid = 1'b0;
-        data_in = 8'h00;
+        rx_valid = 1'b0;
+        rx_data = 8'h00;
     endtask : send_byte
 
     task automatic expect_byte(input logic [7:0] expected, input string label);
         #1;
-        while (!data_out_valid) begin
+        while (!(tx_valid && tx_ready)) begin
             do_clock(1);
         end
         #1;
-        if (data_out !== expected) begin
-            $display("[BYTE MISMATCH] %s expected=0x%02h actual=0x%02h time=%0t", label, expected, data_out, $time);
+        if (tx_data !== expected) begin
+            $display("[BYTE MISMATCH] %s expected=0x%02h actual=0x%02h time=%0t", label, expected, tx_data, $time);
         end
-        check(data_out === expected, label);
+        check(tx_data === expected, label);
         do_clock(1);
     endtask : expect_byte
 
@@ -168,7 +164,7 @@ module tb_engine;
 
         for (int idx = 0; idx < cycles; idx++) begin
             #1;
-            output_seen |= data_out_valid;
+            output_seen |= tx_valid;
             do_clock(1);
         end
         check(!output_seen, label);
@@ -269,12 +265,33 @@ module tb_engine;
         expect_byte(8'h04, "build clock byte 3");
         expect_byte(8'd24, "build search stack depth");
 
-        ready_for_result = 1'b0;
+        // Wait for valid before raising ready. A queued RX command must stay
+        // unconsumed until the previous response has fully transferred.
+        tx_ready = 0;
         send_byte(ENGINE_CMD_GET_STATUS);
+        rx_data = ENGINE_CMD_GET_DEBUG_STAT;
+        rx_valid = 1;
         do_clock(5);
-        check(!data_out_valid, "output pauses when downstream not ready");
-        ready_for_result = 1'b1;
+        check(tx_valid && tx_data == ENGINE_RESP_STATUS && !rx_ready, "status held under backpressure");
+        tx_ready = 1;
         expect_status_response(8'h01, ENGINE_ERR_NONE, 8'h00);
+        check(rx_ready, "next command accepted only after last status byte");
+        do_clock(1);
+        rx_valid = 0;
+        debug_stat_value = 40'h123456789a;
+        send_byte(8'd4);
+        expect_byte(ENGINE_RESP_DEBUG_STAT, "queued command response");
+        expect_byte(8'd4, "queued debug address");
+        tx_ready = 0;
+        do_clock(1);
+        debug_stat_value = '0;
+        repeat (4) begin
+            do_clock(1);
+            check(tx_valid && tx_data == 8'h9a, "debug byte stable despite live counter changes");
+        end
+        tx_ready = 1;
+        for (int idx = 0; idx < 5; idx++)
+            expect_byte(8'(40'h123456789a >> (8 * idx)), "debug response retains a single sample");
 
         send_byte(8'h55);
         expect_error_response(ENGINE_ERR_UNKNOWN_OPCODE);
@@ -417,6 +434,14 @@ module tb_engine;
         expect_byte(ENGINE_RESP_SEARCH_RESULT, "cached search response type");
         expect_byte(8'h70, "cached search best move byte 0");
         expect_byte(8'h0c, "cached search best move byte 1");
+        // A stalled read must preserve the RAM output and the response index.
+        tx_ready = 1'b0;
+        while (!tx_valid) do_clock(1);
+        repeat (4) begin
+            do_clock(1);
+            check(tx_valid && tx_data == 8'hf0, "cached score stable under backpressure");
+        end
+        tx_ready = 1'b1;
         expect_byte(8'hf0, "cached search score byte 0");
         expect_byte(8'hff, "cached search score byte 1");
         expect_byte(8'h05, "cached search nodes byte 0");
@@ -576,7 +601,7 @@ module tb_engine;
 
         send_byte(ENGINE_CMD_KILL);
         do_clock(3);
-        check(ready && !data_out_valid, "late idle kill is ignored without a stale response");
+        check(rx_ready && !tx_valid, "late idle kill is ignored without a stale response");
 
         send_byte(ENGINE_CMD_SEARCH_DEPTH);
         send_byte(8'd4);
@@ -620,16 +645,16 @@ module tb_engine;
             accept_request(captured);
             if (delayed != 0) send_byte(ENGINE_CMD_KILL);
             else begin
-                data_in = ENGINE_CMD_KILL;
-                data_in_valid = 1'b1;
+                rx_data = ENGINE_CMD_KILL;
+                rx_valid = 1'b1;
             end
             search_resp = '0;
             search_resp.nodes_count = NodeCountType'(7);
             search_resp.completed_depth = 8'd1;
             search_resp_valid = 1'b1;
             do_clock(1);
-            data_in_valid = 1'b0;
-            data_in = '0;
+            rx_valid = 1'b0;
+            rx_data = '0;
             while (!search_resp_ready) begin
                 check(!search_req_valid, "completed operation suppresses redundant kill request");
                 do_clock(1);
@@ -668,13 +693,13 @@ module tb_engine;
                     do_clock(5);
                 end
                 3: begin
-                    ready_for_result = 0;
+                    tx_ready = 0;
                     send_byte(ENGINE_CMD_GET_BUILD_INFO);
                     do_clock(4);
                 end
             endcase
             reset_dut();
-            check(!search_req_valid && !data_out_valid, "reset discards interrupted transaction");
+            check(!search_req_valid && !tx_valid, "reset discards interrupted transaction");
             send_byte(ENGINE_CMD_GET_SEARCH_RESULT);
             expect_byte(ENGINE_RESP_SEARCH_RESULT, "reset cached result header");
             repeat (13) expect_byte(8'd0, "reset masks stale result RAM");

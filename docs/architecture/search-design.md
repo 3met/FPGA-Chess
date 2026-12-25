@@ -46,7 +46,7 @@ Repetition history is not part of the Zobrist key, so a stored score may be unsa
 
 ## Mate and Draw Scores
 
-Finite evaluations are clamped below the mate-score range. Mate scores encode distance in plies, and search infinity lies outside that range. Score limits are defined in `hardware/rtl/chess_defs.sv` and mate encoding in `hardware/rtl/tt/tt_defs.sv`.
+Finite evaluations are clamped below the mate-score range. Mate scores encode distance in plies, and search infinity lies outside that range. [chess_defs](../../hardware/rtl/engine/chess_defs.sv) defines the score limits and mate band. [tt_defs](../../hardware/rtl/engine/tt/tt_defs.sv) converts between root-relative and node-relative mate distances.
 
 For positive root-relative ply `ply`, winning mate is `MATE_SCORE - ply + 1` and losing mate is `-MATE_SCORE + ply - 1`. TT stores normalize mate scores relative to the stored node and restore them relative to the current root, saturating distance at the mate-band endpoints. A node already in checkmate has zero remaining plies, so its score is not cached in the TT. An already-checkmated root uses the closest losing-mate code; the host recognizes that terminal board and reports UCI `mate 0`.
 

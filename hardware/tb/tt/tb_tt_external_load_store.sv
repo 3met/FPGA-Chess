@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
 import chess_defs::*;
+import engine_types::*;
 import tt_defs::*;
 module tb_tt_external_load_store;
     parameter int TAG_BITS = 32;

@@ -13,12 +13,12 @@
                     for (int destination_file = 0; destination_file < 8; destination_file++) begin
                         if (destination_file >= file_index - 1 && destination_file <= file_index + 1) begin
                             move.to_pos = Position'((color_index == 0 ? 56 : 0) + destination_file);
-                            check(search_policy_defs::is_promotion_move(board, move) == (PieceType'(piece_index) == PAWN),
+                            check(chess_helpers::is_promotion_move(board, move) == (PieceType'(piece_index) == PAWN),
                                 "promotion classification on either back rank");
                         end
                     end
                     move.to_pos = Position'((color_index == 0 ? 40 : 16) + file_index);
-                    check(!search_policy_defs::is_promotion_move(board, move), "non-promotion destination stays ordinary");
+                    check(!chess_helpers::is_promotion_move(board, move), "non-promotion destination stays ordinary");
                 end
             end
         end
@@ -31,22 +31,22 @@
                 automatic int expected = base + correction;
                 if (expected > int'(MAX_NON_MATE_EVAL_SCORE)) expected = int'(MAX_NON_MATE_EVAL_SCORE);
                 if (expected < -int'(MAX_NON_MATE_EVAL_SCORE)) expected = -int'(MAX_NON_MATE_EVAL_SCORE);
-                check(int'(search_policy_defs::add_nnue_correction(PstEvalScore'(base), NnueCorrection'(correction))) == expected,
+                check(int'(search_helpers::add_nnue_correction(PstEvalScore'(base), NnueCorrection'(correction))) == expected,
                     "combined static evaluation clips after wide cancellation");
             end
         end
 
         // Probe both mate-range boundaries and the adjacent finite scores.
-        check(search_policy_defs::null_beta_eligible(MATE_THRESHOLD - EvalScore'(1))
-                && search_policy_defs::null_beta_eligible(-MATE_THRESHOLD + EvalScore'(1))
-                && search_policy_defs::null_beta_eligible(DRAW_EVAL_SCORE),
+        check(search_helpers::null_beta_eligible(MATE_THRESHOLD - EvalScore'(1))
+                && search_helpers::null_beta_eligible(-MATE_THRESHOLD + EvalScore'(1))
+                && search_helpers::null_beta_eligible(DRAW_EVAL_SCORE),
             "null pruning accepts finite beta bounds");
-        check(!search_policy_defs::null_beta_eligible(MATE_THRESHOLD)
-                && !search_policy_defs::null_beta_eligible(-MATE_THRESHOLD)
-                && !search_policy_defs::null_beta_eligible(MATE_SCORE)
-                && !search_policy_defs::null_beta_eligible(-MATE_SCORE)
-                && !search_policy_defs::null_beta_eligible(MAX_EVAL_SCORE)
-                && !search_policy_defs::null_beta_eligible(-MAX_EVAL_SCORE),
+        check(!search_helpers::null_beta_eligible(MATE_THRESHOLD)
+                && !search_helpers::null_beta_eligible(-MATE_THRESHOLD)
+                && !search_helpers::null_beta_eligible(MATE_SCORE)
+                && !search_helpers::null_beta_eligible(-MATE_SCORE)
+                && !search_helpers::null_beta_eligible(MAX_EVAL_SCORE)
+                && !search_helpers::null_beta_eligible(-MAX_EVAL_SCORE),
             "null pruning excludes winning and losing mate bounds and infinity");
 
         check(dut.board_lane.policy.lmr_table_value_for_params(128, 256, 1, 1) == 8'd1,
@@ -103,9 +103,9 @@
         check(!dut.board_lane.policy.lmr_eligible(PlyIndex'(1), 8'd3, 8'd1, 1'b0), "LMR excludes the first two legal moves");
         check(dut.board_lane.policy.lmr_eligible(PlyIndex'(1), 8'd3, 8'd2, 1'b0), "LMR includes the third legal move");
         check(!dut.board_lane.policy.lmr_eligible(PlyIndex'(1), 8'd3, 8'd2, 1'b1), "LMR excludes full-depth recovery");
-        check(search_policy_defs::search_needs_research(1'b1, 1'b1, EvalScore'(20), EvalScore'(10), EvalScore'(20)),
+        check(search_helpers::search_needs_research(1'b1, 1'b1, EvalScore'(20), EvalScore'(10), EvalScore'(20)),
             "LMR verifies a reduced beta cutoff at full depth");
-        check(!search_policy_defs::search_needs_research(1'b1, 1'b0, EvalScore'(20), EvalScore'(10), EvalScore'(20)),
+        check(!search_helpers::search_needs_research(1'b1, 1'b0, EvalScore'(20), EvalScore'(10), EvalScore'(20)),
             "ordinary PVS beta cutoff does not require full-depth recovery");
         check(dut.node_policy.rfp_node_eligible(5'd5, 1'b1, 1'b0, EvalScore'(0)),
             "RFP includes finite zero-window nodes at its maximum depth");

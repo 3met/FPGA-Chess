@@ -8,13 +8,18 @@ The internal design passes explicit board-state values through shared pipelines.
 
 The number of search threads and search stack depth are build parameters. Perft, Zobrist hashing, the transposition table, and incremental evaluation use the same core datapaths as normal search.
 
+## RTL boundaries
+
+The [board top level](../../hardware/rtl/boards/de1_soc/de1_soc.sv) selects a host transport, memory controller, clocks, and reset policy. The [engine](../modules/engine.md) accepts an ordered command byte stream and returns an ordered response byte stream. Both use ready/valid on the engine clock. Command parsing stays in the engine, so a transport adapter in `hardware/rtl/io/` only needs to preserve byte order, buffer stalls, and expose transport faults and reset requests to the board.
+
+Shared RAMs, FIFOs, clocking helpers, and the SDRAM controller live in `hardware/rtl/common/`. The TT clock-domain bridge lives with its request and response types in `hardware/rtl/engine/tt/`.
+
 ## Major Blocks
 
 | Block                      | Role                                                                                                                                        |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | Host Python process        | Implements UCI, validates/parses positions and moves, logs activity, and communicates with the FPGA.                                        |
-| RX decode                  | Converts UART input into command/data bytes, buffers them across the UART/engine clock boundary, and detects UART BREAK remote reset.       |
-| TX encode                  | Converts FPGA output bytes into UART output and reports backpressure.                                                                       |
+| [UART](../modules/uart.md) | Buffers both byte streams across clock domains, serializes responses, and detects BREAK and receive errors. |
 | Engine                     | Contains the command layer and search controller, receives host commands, maintains engine/search state, and returns results.               |
 | Search controller          | Owns search threads, search stacks, alpha/beta state, pipeline dispatch, and result routing.                                                |
 | Board update pipeline      | Applies push move, commit move, reverse move, and board setup operations.                                                                   |

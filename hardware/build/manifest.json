@@ -14,107 +14,117 @@
     }
   },
   "source_sets": {
-    "common": [
-      "hardware/rtl/chess_defs.sv",
-      "hardware/rtl/chess_helpers.sv"
+    "engine-types": [
+      "hardware/rtl/engine/engine_types.sv"
+    ],
+    "chess": [
+      "hardware/rtl/engine/chess_defs.sv",
+      "hardware/rtl/engine/chess_helpers.sv"
     ],
     "async-fifo": [
-      "hardware/rtl/memory/async_fifo.sv"
+      "hardware/rtl/common/memory/async_fifo.sv"
     ],
     "synchronous-fifo": [
-      "hardware/rtl/memory/synchronous_fifo.sv"
+      "hardware/rtl/common/memory/synchronous_fifo.sv"
     ],
     "reset-control": [
-      "hardware/rtl/reset_release.sv"
+      "hardware/rtl/common/clocking/reset_release.sv",
+      "hardware/rtl/common/clocking/pll_startup_controller.sv"
     ],
     "uart": [
-      "@common",
       "@async-fifo",
-      "hardware/rtl/rx_decode.sv",
-      "hardware/rtl/tx_encode.sv"
+      "hardware/rtl/io/uart/uart_receiver.sv",
+      "hardware/rtl/io/uart/uart_transmitter.sv",
+      "hardware/rtl/io/uart/uart.sv"
     ],
     "nnue-packed-products": [
-      "hardware/rtl/nnue/nnue_packed_products.sv"
+      "hardware/rtl/engine/nnue/nnue_packed_products.sv"
     ],
     "nnue": [
-      "@common",
-      "hardware/rtl/nnue/defs.sv",
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/engine/nnue/nnue_defs.sv",
       "@nnue-packed-products",
-      "hardware/rtl/nnue/nnue_evaluator.sv"
+      "hardware/rtl/engine/nnue/nnue_evaluator.sv"
     ],
     "move-generator": [
-      "@common",
-      "hardware/rtl/memory/sync_read_simple_dual_port_ram.sv",
-      "hardware/rtl/move_generator/defs.sv",
-      "hardware/rtl/move_generator/move_generator_bucket_store.sv",
-      "hardware/rtl/move_generator/move_generator_read_pipeline.sv",
-      "hardware/rtl/move_generator/move_generator_history_table.sv",
-      "hardware/rtl/move_generator/move_generator_quiet_history.sv",
-      "hardware/rtl/move_generator/move_generator_lane.sv",
-      "hardware/rtl/move_generator/move_generator.sv"
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/common/memory/sync_read_simple_dual_port_ram.sv",
+      "hardware/rtl/engine/move_generator/move_generator_defs.sv",
+      "hardware/rtl/engine/move_generator/move_generator_bucket_store.sv",
+      "hardware/rtl/engine/move_generator/move_generator_read_pipeline.sv",
+      "hardware/rtl/engine/move_generator/move_generator_history_table.sv",
+      "hardware/rtl/engine/move_generator/move_generator_quiet_history.sv",
+      "hardware/rtl/engine/move_generator/move_generator_lane.sv",
+      "hardware/rtl/engine/move_generator/move_generator.sv"
     ],
     "board-update-pipeline": [
-      "@common",
-      "hardware/rtl/zobrist_defs.sv",
-      "hardware/rtl/generated/zobrist_hash_pkg.sv",
-      "hardware/rtl/board_update_pipeline/board_update_pipeline_defs.sv",
-      "hardware/rtl/memory/sync_read_simple_dual_port_ram.sv",
-      "hardware/rtl/memory/sync_read_dual_port_rom.sv",
-      "hardware/rtl/board_update_pipeline/board_update_pipeline.sv"
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/engine/generated/zobrist_hash_pkg.sv",
+      "hardware/rtl/engine/board_update_pipeline/board_update_pipeline_defs.sv",
+      "hardware/rtl/common/memory/sync_read_simple_dual_port_ram.sv",
+      "hardware/rtl/common/memory/sync_read_dual_port_rom.sv",
+      "hardware/rtl/engine/board_update_pipeline/board_update_pipeline.sv"
     ],
     "tt-load-store": [
-      "@common",
-      "hardware/rtl/memory/sync_read_simple_dual_port_ram.sv",
-      "hardware/rtl/memory/synchronous_fifo.sv",
-      "hardware/rtl/tt/tt_defs.sv",
-      "hardware/rtl/memory/async_fifo.sv",
-      "hardware/rtl/memory/tt_memory_cdc_bridge.sv",
-      "hardware/rtl/tt/tt_cache_bank.sv",
-      "hardware/rtl/tt/tt_replacement.sv",
-      "hardware/rtl/tt/tt_external_load_store.sv"
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/common/memory/sync_read_simple_dual_port_ram.sv",
+      "hardware/rtl/common/memory/synchronous_fifo.sv",
+      "hardware/rtl/engine/tt/tt_defs.sv",
+      "hardware/rtl/common/memory/async_fifo.sv",
+      "hardware/rtl/engine/tt/tt_memory_cdc_bridge.sv",
+      "hardware/rtl/engine/tt/tt_cache_bank.sv",
+      "hardware/rtl/engine/tt/tt_replacement.sv",
+      "hardware/rtl/engine/tt/tt_external_load_store.sv"
+    ],
+    "sdram": [
+      "hardware/rtl/common/sdram/sdram_defs.sv",
+      "hardware/rtl/common/sdram/sdr_sdram_controller.sv"
     ],
     "tt-sdram-controller": [
-      "@common",
-      "hardware/rtl/tt/tt_defs.sv",
-      "hardware/rtl/memory/sdram_defs.sv",
-      "hardware/rtl/memory/sdr_sdram_controller.sv"
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/engine/tt/tt_defs.sv",
+      "@sdram"
     ],
     "repetition-checker": [
-      "@common",
-      "hardware/rtl/memory/sync_read_simple_dual_port_ram.sv",
-      "hardware/rtl/repetition_defs.sv",
-      "hardware/rtl/repetition_checker.sv"
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/common/memory/sync_read_simple_dual_port_ram.sv",
+      "hardware/rtl/engine/repetition/repetition_defs.sv",
+      "hardware/rtl/engine/repetition/repetition_checker.sv"
     ],
     "time-management": [
-      "@common",
-      "hardware/rtl/time_management/timer.sv",
-      "hardware/rtl/time_management/unsigned_iterative_divider.sv",
-      "hardware/rtl/time_management/time_management.sv"
+      "@engine-types",
+      "hardware/rtl/engine/search/master/time_management/timer.sv",
+      "hardware/rtl/engine/search/master/time_management/unsigned_iterative_divider.sv",
+      "hardware/rtl/engine/search/master/time_management/search_time_allocator.sv"
     ],
     "search-nnue-updates": [
-      "@common",
-      "hardware/rtl/board_update_pipeline/board_update_pipeline_defs.sv",
-      "hardware/rtl/move_generator/defs.sv",
-      "hardware/rtl/nnue/defs.sv",
-      "hardware/rtl/search/defs.sv",
-      "hardware/rtl/search/pipelines/search_nnue_update_encoder.sv"
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/engine/board_update_pipeline/board_update_pipeline_defs.sv",
+      "hardware/rtl/engine/move_generator/move_generator_defs.sv",
+      "hardware/rtl/engine/nnue/nnue_defs.sv",
+      "hardware/rtl/engine/search/search_defs.sv",
+      "hardware/rtl/engine/search/pipelines/search_nnue_update_encoder.sv"
     ],
     "search-resources-test": [
       "@search-nnue-updates",
-      "hardware/rtl/engine_defs.sv",
-      "hardware/rtl/tt/tt_defs.sv",
-      "hardware/rtl/search/policy/search_policy_defs.sv",
-      "hardware/rtl/memory/sync_read_simple_dual_port_ram.sv",
-      "hardware/rtl/search/thread/search_stack.sv",
-      "hardware/rtl/search/scheduling/search_arbiter.sv",
-      "hardware/rtl/search/thread/search_thread_next_state.sv"
+      "hardware/rtl/common/memory/sync_read_simple_dual_port_ram.sv",
+      "hardware/rtl/engine/search/stack/search_stack.sv",
+      "hardware/rtl/engine/search/scheduling/search_arbiter.sv",
+      "hardware/rtl/engine/search/thread/search_thread_next_state.sv"
     ],
     "search-results-test": [
       "@search-nnue-updates",
-      "hardware/rtl/engine_defs.sv",
-      "hardware/rtl/tt/tt_defs.sv",
-      "hardware/rtl/search/policy/search_policy_defs.sv",
-      "hardware/rtl/search/control/search_result_selector.sv"
+      "hardware/rtl/engine/engine_defs.sv",
+      "hardware/rtl/engine/tt/tt_defs.sv",
+      "hardware/rtl/engine/search/search_helpers.sv",
+      "hardware/rtl/engine/search/master/search_result_selector.sv"
     ],
     "search-controller": [
       "@board-update-pipeline",
@@ -122,67 +132,67 @@
       "@nnue",
       "@tt-load-store",
       "@repetition-checker",
-      "hardware/rtl/engine_defs.sv",
+      "hardware/rtl/engine/engine_defs.sv",
       "@time-management",
       "@search-nnue-updates",
-      "hardware/rtl/search/policy/search_policy_defs.sv",
-      "hardware/rtl/search/search_statistics.sv",
-      "hardware/rtl/search/control/search_result_selector.sv",
-      "hardware/rtl/search/thread/search_stack.sv",
-      "hardware/rtl/search/control/search_iteration_controller.sv",
-      "hardware/rtl/search/control/search_master_controller.sv",
-      "hardware/rtl/search/pipelines/search_nnue_controller.sv",
-      "hardware/rtl/search/policy/search_node_policy_pipeline.sv",
-      "hardware/rtl/search/policy/search_board_policy_pipeline.sv",
-      "hardware/rtl/search/pipelines/search_board_pipeline.sv",
-      "hardware/rtl/search/scheduling/search_arbiter.sv",
-      "hardware/rtl/search/scheduling/search_scheduler.sv",
-      "hardware/rtl/search/thread/search_thread_next_state.sv",
-      "hardware/rtl/search/thread/search_thread.sv",
-      "hardware/rtl/search/search_controller.sv"
+      "hardware/rtl/engine/search/search_helpers.sv",
+      "hardware/rtl/engine/engine_protocol_defs.sv",
+      "hardware/rtl/engine/search/search_statistics.sv",
+      "hardware/rtl/engine/search/master/search_result_selector.sv",
+      "hardware/rtl/engine/search/stack/search_stack.sv",
+      "hardware/rtl/engine/search/master/search_iteration_controller.sv",
+      "hardware/rtl/engine/search/master/search_master_fsm.sv",
+      "hardware/rtl/engine/search/pipelines/search_nnue_controller.sv",
+      "hardware/rtl/engine/search/pipelines/search_node_policy_pipeline.sv",
+      "hardware/rtl/engine/search/pipelines/search_board_policy_pipeline.sv",
+      "hardware/rtl/engine/search/pipelines/search_board_pipeline.sv",
+      "hardware/rtl/engine/search/scheduling/search_arbiter.sv",
+      "hardware/rtl/engine/search/thread/search_thread_actions.sv",
+      "hardware/rtl/engine/search/scheduling/search_scheduler.sv",
+      "hardware/rtl/engine/search/thread/search_thread_next_state.sv",
+      "hardware/rtl/engine/search/thread/search_thread.sv",
+      "hardware/rtl/engine/search/search.sv"
     ],
-    "engine-rtl": [
-      "@common",
-      "hardware/rtl/board_update_pipeline/board_update_pipeline_defs.sv",
-      "hardware/rtl/engine_defs.sv",
-      "hardware/rtl/engine_command_layer.sv",
-      "hardware/rtl/engine.sv"
+    "engine-command-layer": [
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/engine/board_update_pipeline/board_update_pipeline_defs.sv",
+      "hardware/rtl/engine/engine_defs.sv",
+      "hardware/rtl/engine/engine_protocol_defs.sv",
+      "hardware/rtl/engine/engine_command_layer.sv"
     ],
     "host-link": [
       "@uart",
       "@reset-control",
-      "hardware/rtl/board_update_pipeline/board_update_pipeline_defs.sv",
-      "hardware/rtl/engine_defs.sv",
-      "hardware/rtl/engine_command_layer.sv"
+      "@engine-command-layer"
     ],
     "engine": [
       "@search-controller",
-      "@engine-rtl"
+      "@engine-command-layer",
+      "hardware/rtl/engine/engine.sv"
     ],
     "portable-rtl": [
+      "@engine",
       "@uart",
-      "@search-controller",
-      "@engine-rtl"
+      "@reset-control",
+      "@sdram"
     ],
     "quartus-de1-soc": [
-      "@portable-rtl",
-      "hardware/rtl/reset_release.sv",
-      "hardware/rtl/memory/tt_memory_cdc_bridge.sv",
-      "hardware/rtl/memory/sdram_defs.sv",
-      "hardware/rtl/memory/sdr_sdram_controller.sv",
-      "hardware/rtl/de1_soc.sv"
+      "@engine",
+      "@uart",
+      "@reset-control",
+      "@sdram",
+      "hardware/rtl/boards/de1_soc/de1_soc.sv"
     ],
     "vivado-generic": [
-      "@portable-rtl"
+      "@engine"
     ],
     "vivado-nnue": [
       "@nnue"
     ],
     "engine-profile": [
-      "@portable-rtl",
-      "hardware/rtl/memory/tt_memory_cdc_bridge.sv",
-      "hardware/rtl/memory/sdram_defs.sv",
-      "hardware/rtl/memory/sdr_sdram_controller.sv",
+      "@engine",
+      "@sdram",
       "hardware/tb/profile/sdram_chip_model.sv",
       "hardware/tb/profile/cache_wait_profiler.sv",
       "hardware/tb/profile/tt_latency_profiler.sv",
@@ -206,8 +216,8 @@
       "hardware/tb/profile/sdram_chip_model.sv"
     ],
     "tt-cache-bank": [
-      "hardware/rtl/memory/sync_read_simple_dual_port_ram.sv",
-      "hardware/rtl/tt/tt_cache_bank.sv"
+      "hardware/rtl/common/memory/sync_read_simple_dual_port_ram.sv",
+      "hardware/rtl/engine/tt/tt_cache_bank.sv"
     ],
     "profile-clocks": []
   },
@@ -224,7 +234,7 @@
     },
     "time-management": {
       "source_set": "time-management",
-      "testbench": "hardware/tb/time_management/tb_time_management.sv",
+      "testbench": "hardware/tb/search/tb_time_management.sv",
       "top": "tb_time_management"
     },
     "repetition-checker": {
@@ -297,18 +307,18 @@
     },
     "uart-primitives": {
       "source_set": "uart",
-      "testbench": "hardware/tb/tb_uart_primitives.sv",
+      "testbench": "hardware/tb/io/uart/tb_uart_primitives.sv",
       "top": "tb_uart_primitives"
     },
-    "rx-decode": {
+    "uart-rx": {
       "source_set": "uart",
-      "testbench": "hardware/tb/tb_rx_decode.sv",
-      "top": "tb_rx_decode"
+      "testbench": "hardware/tb/io/uart/tb_uart_rx.sv",
+      "top": "tb_uart_rx"
     },
-    "tx-encode": {
+    "uart-tx": {
       "source_set": "uart",
-      "testbench": "hardware/tb/tb_tx_encode.sv",
-      "top": "tb_tx_encode"
+      "testbench": "hardware/tb/io/uart/tb_uart_tx.sv",
+      "top": "tb_uart_tx"
     },
     "engine": {
       "source_set": "engine",
@@ -317,7 +327,7 @@
     },
     "host-link": {
       "source_set": "host-link",
-      "testbench": "hardware/tb/tb_host_link.sv",
+      "testbench": "hardware/tb/io/uart/tb_host_link.sv",
       "top": "tb_host_link"
     },
     "search-nnue-updates": {
@@ -407,7 +417,7 @@
       "outputs": [
         "hardware/tb/board_update_pipeline/data/zobrist_tile_reference.hex",
         "hardware/tb/board_update_pipeline/data/zobrist_ep_reference.hex",
-        "hardware/rtl/generated/zobrist_hash_pkg.sv"
+        "hardware/rtl/engine/generated/zobrist_hash_pkg.sv"
       ]
     }
   },
@@ -450,8 +460,8 @@
         334003,
         334004
       ],
-      "sdc": "hardware/constraints/engine.sdc",
-      "qsf_template": "hardware/constraints/DE1_SoC.qsf",
+      "sdc": "hardware/constraints/de1_soc/engine.sdc",
+      "qsf_template": "hardware/constraints/de1_soc/DE1_SoC.qsf",
       "qip_files": []
     },
     "vivado-generic": {

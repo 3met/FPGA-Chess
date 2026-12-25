@@ -18,9 +18,7 @@ Each command has an opcode and a fixed-size payload. Packets contain no request 
 
 Every command starts with one opcode byte. Payload bytes immediately follow the opcode and have the fixed size shown in the command table.
 
-`data_in_valid` qualifies command and payload bytes. If the engine is waiting for a payload byte and `data_in_valid` is deasserted, the engine remains in its current input state until the next valid byte arrives.
-
-The engine asserts `ready` when it can accept the next command byte. During fixed-size payload reception, `ready` may mean ready for the next payload byte rather than ready for a new command.
+At the [engine interface](../modules/engine.md), a command or payload byte transfers on `rx_valid && rx_ready`. The transport holds `rx_data` and `rx_valid` while stalled. During payload reception, `rx_ready` accepts the next payload byte. Between bytes the parser keeps its position.
 
 The host should send no normal command while the engine is searching. The expected mid-search communication is the in-band Kill command, UART BREAK for remote reset, or output-flow control.
 
@@ -136,12 +134,12 @@ Error byte values:
 | `0` | No error. |
 | `1` | Unknown opcode. |
 | `2` | Malformed payload or reserved bits were nonzero. |
-| `3` | RX overflow. |
-| `4` | UART framing error. |
+| `3` | Reserved for RX overflow. The DE1-SoC handles this fault at board level. |
+| `4` | Reserved for UART framing errors. The DE1-SoC handles this fault at board level. |
 | `5` | Internal engine error. |
 
 ## Backpressure
 
-Engine output is valid only when `data_out_valid` is asserted. If the host-side output path cannot accept another byte, the engine pauses response streaming until `ready_for_result` is asserted again.
+The engine presents each response byte on `tx_data` with `tx_valid` high, even when `tx_ready` is low. A byte transfers only on `tx_valid && tx_ready`. The transport forwards the bytes in order. The host uses the response length to identify the end of a response because gaps between valid bytes are allowed.
 
 If the RX FIFO is full, normal incoming bytes may be dropped and RX overflow is latched. A board-level framing or overflow error holds the engine inactive until BREAK because the command boundary can no longer be trusted. The host avoids overflow by serializing synchronous commands and not streaming commands faster than the FPGA can accept them. UART BREAK is still recognized when the FIFO is full.

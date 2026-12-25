@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 
 import chess_defs::*;
+import engine_types::*;
 import move_generator_defs::*;
 
 // Exercise signed ordinary history with an independent narrow, negative-prior policy.

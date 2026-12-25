@@ -1,6 +1,6 @@
 # DE1-SoC Top Level (`de1_soc`)
 
-The `de1_soc` module is the board-specific top level for the Terasic DE1-SoC. It connects physical clocks, reset controls, UART, SDR SDRAM, and diagnostics to the vendor-neutral engine and portable memory controller.
+The [`de1_soc` top level](../../hardware/rtl/boards/de1_soc/de1_soc.sv) uses the [DE1-SoC constraints](../../hardware/constraints/de1_soc/). It connects physical clocks, reset controls, UART, SDR SDRAM, and diagnostics to the vendor-neutral engine and portable memory controller.
 
 ## External Memory
 
@@ -24,7 +24,7 @@ The SDRAM geometry and timing follow the [Intel DE1-SoC SDRAM tutorial](https://
 | -------- | ---- |
 | `CLOCK_50` | Reference for board-specific clock generation. |
 | `KEY` | Physical reset and PLL-restart controls. |
-| [UART GPIO](../usage/de1-soc-uci.md#hardware-connection) | Host RX/TX connection through `rx_decode` and `tx_encode`. |
+| [UART GPIO](../usage/de1-soc-uci.md#hardware-connection) | Host connection through the [UART adapter](uart.md). |
 | `DRAM_*` | External transposition-table memory interface. |
 | LEDs and seven-segment displays | Optional visibility into traffic, readiness, errors, and PLL status. |
 | `SW[9]` | Blanks the diagnostic displays. |

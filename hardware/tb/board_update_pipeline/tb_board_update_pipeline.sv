@@ -1,9 +1,9 @@
 `timescale 1ns/1ns
 
 import chess_defs::*;
+import engine_types::*;
 import chess_helpers::*;
 import board_update_pipeline_defs::*;
-import zobrist_defs::*;
 import zobrist_hash_pkg::*;
 
 module tb_board_update_pipeline;

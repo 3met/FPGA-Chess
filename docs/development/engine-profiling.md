@@ -85,7 +85,7 @@ Use `--output <directory>` instead of `--name` to choose another location, then 
 
 ## Read the Measurements
 
-The simulated design includes the portable engine and production external-TT path: cache, clock-domain bridge, and SDR SDRAM controller. Engine and memory clocks come from the selected profile. The SDRAM model checks timing and returned data and models memory and IO delays. UART, PLL, displays, and the board wrapper are outside the measurement boundary. Instrumentation runs in the testbench.
+The simulated design includes the portable engine and production external-TT path: cache, clock-domain bridge, and SDR SDRAM controller. Engine and memory clocks come from the selected profile. The SDRAM model checks timing and returned data and models memory and IO delays. UART, PLL, displays, and the board wrapper are outside the measurement boundary. Response serialization spans the first valid byte through acceptance of the last result byte, including intervening read cycles. Instrumentation runs in the testbench.
 
 For comparisons, use the same positions and search limit and record any engine-profile overrides. Engine throughput measures simulated hardware performance; simulator speed measures how fast the host runs that simulation. Total profiling wall time includes configuration, simulator preparation, and all position simulations. Search timing runs from request acceptance to response presentation; setup, serialization, and TT-store drain are reported separately.
 

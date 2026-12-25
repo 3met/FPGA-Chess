@@ -22,10 +22,9 @@ def resolve_clocks(value: dict) -> dict:
             raise BuildError(f"clocks.{role}.phase_ps must fit a signed 31-bit value")
         if not 1 <= clock["duty_percent"] <= 99:
             raise BuildError(f"clocks.{role}.duty_percent must be between 1 and 99")
-        if role != "memory_io" and not 1000 <= clock["frequency_hz"] <= 1_000_000_000:
-            raise BuildError(f"clocks.{role}.frequency_hz must be between 1000 and 1000000000")
-        if role == "engine" and clock["frequency_hz"] % 1000:
-            raise BuildError("clocks.engine.frequency_hz must be a multiple of 1000 for the millisecond timer")
+        minimum_hz = 1_000_000 if role == "engine" else 1000
+        if role != "memory_io" and not minimum_hz <= clock["frequency_hz"] <= 1_000_000_000:
+            raise BuildError(f"clocks.{role}.frequency_hz must be between {minimum_hz} and 1000000000")
         resolved[role] = dict(clock)
     return resolved
 

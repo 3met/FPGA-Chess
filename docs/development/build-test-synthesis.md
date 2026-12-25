@@ -60,7 +60,7 @@ The `nnue-packed-products` bench exhausts the packed arithmetic through the port
 
 ```text
 vlib work/build/nnue-cyclone-v
-vlog -sv -work work/build/nnue-cyclone-v +define+FPGA_CHESS_CYCLONE_V hardware/rtl/nnue/nnue_packed_products.sv hardware/tb/nnue/tb_nnue_packed_products.sv
+vlog -sv -work work/build/nnue-cyclone-v +define+FPGA_CHESS_CYCLONE_V hardware/rtl/engine/nnue/nnue_packed_products.sv hardware/tb/nnue/tb_nnue_packed_products.sv
 vsim -c -lib work/build/nnue-cyclone-v -L cyclonev_ver tb_nnue_packed_products -do "run -all; quit -f"
 ```
 
@@ -70,7 +70,9 @@ Compile source sets without running a testbench:
 python -m tools.hardware_build compile --set portable-rtl
 ```
 
-This command requires ModelSim/Questa. Repeat `--set` to select more source sets.
+This command requires ModelSim/Questa. Repeat `--set` to select more source sets. The `engine` and `uart` sets compile independently. The `portable-rtl` set also covers shared clocking and SDRAM. The `quartus-de1-soc` target combines these with its board wrapper. The profiler uses `engine` and `sdram` without UART.
+
+Run `uart-primitives`, `uart-rx`, `uart-tx`, and `host-link` to check the serial link. The `engine` bench exercises command parsing and byte-stream backpressure with a simulated search controller.
 
 ## Generate Hardware Data
 

@@ -1,25 +1,21 @@
-# Time Management (`time_management`)
+# Time Management
 
-The time-management module is a direct child of `search_controller`. It counts elapsed milliseconds and owns the exact control-plane arithmetic for initial clock budgets, adaptive soft budgets, and next-depth thresholds. The search controller supplies policy inputs and consumes only registered budget results.
+[Search](../../hardware/rtl/engine/search/search.sv) instantiates the elapsed timer and budget allocator separately. The master FSM controls both and enforces the hard deadline. The iteration controller decides whether to start the next depth using the [time policy](../architecture/time-management.md).
 
-## Parameters
+## Elapsed timer
 
-| Parameter Name | Description |
-| -------------- | ----------- |
-| `CLOCK_FREQ` | Clock frequency in Hertz; it must be a whole multiple of 1 kHz. |
-| Time policy parameters | The allocation constants generated from the selected search profile. |
+The [timer](../../hardware/rtl/engine/search/master/time_management/timer.sv) counts enabled clock cycles while `run` is high. Pausing preserves partial milliseconds. Synchronous `rst` clears both counters. The `time_ms` output saturates at the maximum `TimeType` value.
 
-## Ports
+`CLOCK_FREQ` is the engine frequency in hertz, at least 1 MHz. Rounding cycles per millisecond to the nearest integer at elaboration gives exact ticks for clocks divisible by 1 kHz and at most half a cycle of error per tick otherwise.
 
-| Direction | Port Name | Size | Description |
-| --------- | --------- | ---- | ----------- |
-| Input | `clk` | 1 | Clock. |
-| Input | `rst_n`, `cancel` | 1 | Synchronous module reset and arithmetic cancellation. |
-| Input | `timer_reset`, `timer_run` | 1 | Elapsed-time control; pausing preserves the partial millisecond. |
-| Input | `setup_*` | Various | One initial allocation request and its fixed-time or clock inputs. |
-| Input | `adaptive_*` | Various | One post-iteration soft-budget allocation request. |
-| Output | `busy`, `done` | 1 | Allocation status. |
-| Output | `base_ms`, `next_depth_ms`, `hard_ms` | Various | Registered search deadlines. |
-| Output | `elapsed_ms` | `TIME_BITS` | Saturating elapsed time in milliseconds. |
+## Budget allocator
 
-Budget arithmetic is shared across allocation operations to minimize area. Type definitions are described in [data-model.md](../architecture/data-model.md).
+The master pulses either `setup_start` or `adaptive_start` for one cycle with its inputs and waits for `done` before issuing another request. The [allocator](../../hardware/rtl/engine/search/master/time_management/search_time_allocator.sv) shares one iterative divider across requests. It has no queue. Reset or cancellation aborts outstanding arithmetic without a completion and leaves the timer independent.
+
+| Signal | Purpose |
+| --- | --- |
+| `clk`, `rst_n`, `cancel` | Clock, synchronous active-low reset, and cancellation. |
+| `setup_start` | Compute the initial budgets from the search mode, clock inputs, and move overhead. |
+| `adaptive_start` | Recompute the next-depth threshold from the base budget, hard limit, adaptive factor, and single-move flag. |
+| `done` | One-cycle pulse marking valid results. Fixed-time and untimed setup can complete on the request edge. |
+| `base_ms`, `hard_ms`, `next_depth_ms` | Registered base budget, hard deadline, and next-depth threshold. |

@@ -62,6 +62,7 @@ module tb_sdr_sdram_controller #(
     sdr_sdram_controller #(
         .CLOCK_FREQ(133_333_333),
         .ENTRY_COUNT(2),
+        .WORDS_PER_ENTRY(TT_WORDS_PER_ENTRY), .BURST_BITS(TT_BURST_BITS),
         .CAS_LATENCY(TEST_CAS_LATENCY)
     ) dut (
         .clk,

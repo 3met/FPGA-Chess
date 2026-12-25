@@ -1,6 +1,7 @@
 `timescale 1ns/1ns
 
 import chess_defs::*;
+import engine_types::*;
 import move_generator_defs::*;
 
 module tb_move_generator;

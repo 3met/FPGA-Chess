@@ -1,6 +1,14 @@
 # Data Model
 
-This document defines common datatypes and constants shared by the hardware modules. The corresponding SystemVerilog package is `chess_defs` in `hardware/rtl/chess_defs.sv`.
+The engine shares the following SystemVerilog packages. Subsystem-specific types live alongside their consumers.
+
+| Package | Responsibility |
+| --- | --- |
+| [chess_defs](../../hardware/rtl/engine/chess_defs.sv) | Pieces, coordinates, moves, board state, Zobrist types and score ranges. |
+| [chess_helpers](../../hardware/rtl/engine/chess_helpers.sv) | Board geometry, move classification, Zobrist feature encoding and score arithmetic. |
+| [engine_types](../../hardware/rtl/engine/engine_types.sv) | Thread and ply indices, time and node counters. |
+| [engine_defs](../../hardware/rtl/engine/engine_defs.sv) | Command state, search requests, results and termination reasons. |
+| [engine_protocol_defs](../../hardware/rtl/engine/engine_protocol_defs.sv) | Host opcodes, response identifiers, errors and debug addresses. |
 
 Unless otherwise stated, multi-bit scalar values are unsigned. Numeric enum values are assigned in declaration order starting at zero.
 
@@ -28,7 +36,6 @@ Unless otherwise stated, multi-bit scalar values are unsigned. Numeric enum valu
 | `5`   | `QUEEN`       | Queen. |
 | `6`   | `KING`        | King. |
 | `7`   | `SPARE_PIECE` | Reserved. Do not emit in normal board states. |
-| `x`   | `UNKNOWN_PIECE` | Unknown or don't-care piece type. |
 
 ### `PromoType`
 
@@ -40,7 +47,6 @@ Unless otherwise stated, multi-bit scalar values are unsigned. Numeric enum valu
 | `1`   | `PROMO_KNIGHT` | Knight. |
 | `2`   | `PROMO_ROOK`   | Rook. |
 | `3`   | `PROMO_BISHOP` | Bishop. |
-| `x`   | `PROMO_UNKNOWN` | Unknown or don't-care promotion piece. |
 
 ## Board Positioning
 
@@ -150,7 +156,7 @@ The canonical internal representation is two fields:
 
 ### Search Depth
 
-`PlyIndex` identifies a search ply. Engine profiles select the allocated stack depth; the generated `rtl_config` package supplies the shared capacity, and `chess_defs` derives the index width from it.
+`PlyIndex` identifies a search ply. The generated `rtl_config` package supplies the stack capacity selected by the engine profile. `engine_types` derives the index width from that capacity.
 
 ### Evaluation Scores
 
@@ -165,7 +171,7 @@ The canonical internal representation is two fields:
 | Magnitude `3840` through `4094` | Mate distances 255 through one ply. |
 | `-3839` through `3839` | Finite evaluation, saturated at ±29.9921875 pawns. |
 
-`MAX_EVAL_SCORE` and `MIN_EVAL_SCORE` are the negatable infinity endpoints. `MAX_NON_MATE_EVAL_SCORE` is the finite ceiling, `DRAW_EVAL_SCORE` is zero, and `UNKNOWN_EVAL_SCORE` is an unknown simulation value. `MATE_SCORE` denotes mate in one; a mate at positive distance `d` has magnitude `MATE_SCORE - d + 1`. There are no holes between the bands. Score increments/decrements and aspiration windows saturate at infinity; TT conversions saturate within the mate band.
+`MAX_EVAL_SCORE` and `MIN_EVAL_SCORE` are the negatable infinity endpoints. `DRAW_EVAL_SCORE` is zero. `MATE_THRESHOLD` is one above the finite ceiling `MAX_NON_MATE_EVAL_SCORE`. `MATE_SCORE` denotes mate in one. A mate at positive distance `d` has magnitude `MATE_SCORE - d + 1`. Score increments and aspiration windows saturate at infinity. TT conversions saturate within the mate band.
 
 `PieceCount` is a six-bit side-state value covering zero through the standard-chess maximum of 32. Board update maintains it incrementally and the NNUE output layer uses it for phase-head selection.
 
@@ -182,9 +188,10 @@ Material values are available in two forms:
 | `TimeType` | Unsigned time in milliseconds; wire width is defined in [binary-encoding.md](../protocols/binary-encoding.md). |
 | `NodeCountType` | Unsigned search or perft node count. |
 | `ZobristKey` | Full 64-bit position key. |
+| `ZobristFeature` | A piece and square concatenated as `{tile, pos}` for the generated hash function. |
 | `ThreadID` | Search-thread routing identity. |
 
-Engine builds derive shared thread and stack capacities from the same resolved profile that supplies module parameters. Standalone module builds select an explicit type-capacity profile. `chess_defs` derives `ThreadID` and `PlyIndex` widths; TT depth uses the ply width. Modules may allocate fewer entries than these capacities for isolated instances. Identifier widths cover indices through capacity minus one, while occupancy counters must also represent the full capacity.
+Engine builds derive shared thread and stack capacities from the same resolved profile that supplies module parameters. Standalone module builds select an explicit type-capacity profile. `engine_types` derives `ThreadID` and `PlyIndex` widths. TT depth uses the ply width. Modules may allocate fewer entries than these capacities for isolated instances. Identifier widths cover indices through capacity minus one, while occupancy counters must also represent the full capacity.
 
 ## Directions
 

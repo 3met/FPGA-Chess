@@ -27,7 +27,7 @@ class ClockTests(unittest.TestCase):
     def test_invalid_and_missing_settings_are_rejected(self):
         cases = []
         for role, setting, value in (("engine", "frequency_hz", True),
-                                     ("engine", "frequency_hz", 60_000_001),
+                                     ("engine", "frequency_hz", 999_999),
                                      ("memory", "frequency_hz", 0),
                                      ("memory_io", "duty_percent", 100),
                                      ("communication", "phase_ps", 1.5)):
@@ -44,6 +44,13 @@ class ClockTests(unittest.TestCase):
         for clocks in cases:
             with self.subTest(clocks=clocks), self.assertRaises(BuildError):
                 resolve_clocks(clocks)
+
+    def test_engine_clock_accepts_fractional_cycles_per_millisecond(self):
+        """Keep the actual clock in the profile. Only the RTL timer rounds its tick."""
+        clocks = fixture_clocks()
+        for hz in (1_000_000, 1_000_600):
+            clocks["engine"]["frequency_hz"] = hz
+            self.assertEqual(clock_rtl_parameters(resolve_clocks(clocks))["ENGINE_CLOCK_FREQ"], hz)
 
     def test_alternate_engine_profile_drives_profiler_and_all_pll_outputs(self):
         manifest = load_manifest()

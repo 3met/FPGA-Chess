@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
 import chess_defs::*;
+import engine_types::*;
 import search_defs::*;
 import board_update_pipeline_defs::*;
 

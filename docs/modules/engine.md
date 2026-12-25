@@ -1,8 +1,8 @@
 # Engine (`engine`)
 
-The engine module is the complete vendor-neutral chess core between the RX/TX stream wrappers. It contains an `engine_command_layer` that parses fixed-size command payloads and streams responses, plus the `search_controller` that owns board and search state.
+The [engine](../../hardware/rtl/engine/engine.sv) connects to the host transport through two independent byte streams. It contains an `engine_command_layer` that parses fixed-size command payloads and streams responses, and a `search` module that owns board and search state.
 
-The typed `EngineControllerRequest` and `EngineControllerResponse` boundary is internal to `engine`. Board wrappers therefore do not know about controller operations.
+[engine_defs](../../hardware/rtl/engine/engine_defs.sv) defines the command FSM state `EngineCommandState` and the internal `EngineControllerRequest` and `EngineControllerResponse` interface. [engine_protocol_defs](../../hardware/rtl/engine/engine_protocol_defs.sv) defines the byte encodings used by the host. Board wrappers only handle the transport streams.
 
 ## Ports
 
@@ -10,17 +10,22 @@ The typed `EngineControllerRequest` and `EngineControllerResponse` boundary is i
 | --------- | --------- | ---- | ----------- |
 | Input | `clk` | 1 | Engine clock. |
 | Input | `rst_n` | 1 | Synchronous active-low reset. |
-| Input | `data_in` | 8 | Command or payload byte from RX decode. |
-| Input | `data_in_valid` | 1 | Indicates `data_in` is valid. |
-| Input | `ready_for_result` | 1 | Indicates the downstream output path can accept another result byte. |
-| Output | `error_flag` | 1 | Indicates the engine has detected a protocol or internal error. |
-| Output | `ready` | 1 | Indicates the engine can accept the next command or payload byte for its current input state. |
-| Output | `data_out` | 8 | Response byte. |
-| Output | `data_out_valid` | 1 | Indicates `data_out` is valid. |
+| Input | `rx_data`, `rx_valid` | 8, 1 | Command or payload byte and its validity. |
+| Output | `rx_ready` | 1 | The command layer can accept the next input byte. |
+| Output | `tx_data`, `tx_valid` | 8, 1 | Response byte and its validity. |
+| Input | `tx_ready` | 1 | The transport can accept the response byte. |
+| Output | `error_flag` | 1 | Protocol or engine error. |
+| Input | `tt_memory_clk`, `tt_memory_rst_n` | 1 each | Memory-side clock and synchronous active-low reset. |
 | Input | `tt_memory_ready`, `tt_memory_error` | 1 each | Status of the selected TT memory backend. |
 | Request/response | `tt_mem_*` | See `tt_defs.sv` | Vendor-neutral TT memory command, write-data, read-data, and completion channels. |
 
 Engine profiles configure hardware resources, clocks, and instrumentation. Search profiles configure search and move-ordering policy. The build validates that the selected policy fits the hardware configuration.
+
+## Byte streams
+
+Each rising edge of `clk` transfers one byte in a direction when both its `valid` and `ready` are high. The producer asserts `valid` independently of `ready` and holds both the byte and `valid` until acceptance. A response may have gaps between bytes. Reset suppresses `rx_ready` and `tx_valid` and discards any pending response.
+
+The [command layer](../../hardware/rtl/engine/engine_command_layer.sv) advances its response index only on an accepted byte. It captures a debug statistic once per response so a stalled transfer cannot mix counter samples.
 
 ## Commands
 
@@ -37,4 +42,4 @@ Reset uses the same serial starting-position setup before the controller accepts
 ## Child Modules
 
 - `engine_command_layer`
-- [`search_controller`](search-controller.md)
+- [`search`](search-controller.md)

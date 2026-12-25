@@ -238,7 +238,7 @@ def _quantized_weights(parameters: dict) -> dict:
 
 def _require_matching_rtl() -> None:
     """Reject model export if the training widths diverge from deployed RTL."""
-    rtl = (REPO_ROOT / "hardware/rtl/nnue/defs.sv").read_text(encoding="utf-8")
+    rtl = (REPO_ROOT / "hardware/rtl/engine/nnue/nnue_defs.sv").read_text(encoding="utf-8")
     expected = {
         "NNUE_OUTPUT_MAC_LANES": NNUE_OUTPUT_MAC_LANES,
         "NNUE_ACCUMULATOR_BITS": NNUE_ACCUMULATOR_BITS,
@@ -254,7 +254,7 @@ def _require_matching_rtl() -> None:
                 f"{name} differs from RTL; update RTL or training configuration before engine-commit"
             )
     # Keep training's finite-score band aligned with the search score encoding.
-    chess_rtl = (REPO_ROOT / "hardware/rtl/chess_defs.sv").read_text(encoding="utf-8")
+    chess_rtl = (REPO_ROOT / "hardware/rtl/engine/chess_defs.sv").read_text(encoding="utf-8")
     score = re.search(r"typedef\s+logic\s+signed\s*\[\s*(\d+)\s*:\s*0\s*\]\s*EvalScore\s*;", chess_rtl)
     mate = re.search(r"localparam\s+int\s+MAX_MATE_DISTANCE\s*=\s*(\d+)\s*;", chess_rtl)
     if (score is None or int(score.group(1)) + 1 != EVAL_BITS

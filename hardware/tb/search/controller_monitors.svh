@@ -125,7 +125,7 @@
 
     always @(posedge clk) begin
         if (rst_n && dut.scheduler.search_tt_store_issue_valid) begin
-            assert (dut.tt_store_req.bound_type == search_policy_defs::tt_bound_for_score(
+            assert (dut.tt_store_req.bound_type == search_helpers::tt_bound_for_score(
                     dut.search_return_score[dut.scheduler.search_tt_store_issue_thread],
                     reference_entry_alpha[dut.scheduler.search_tt_store_issue_thread][dut.search_ply[dut.scheduler.search_tt_store_issue_thread]],
                     dut.search_stack_top[dut.scheduler.search_tt_store_issue_thread].beta))
@@ -443,7 +443,7 @@
                 end
                 if (dut.search_eval_issue_valid
                         && dut.search_eval_issue_thread == ThreadID'(idx)
-                        && dut.scheduler.search_thread_rfp_ready(idx)) begin
+                        && dut.actions[idx].rfp) begin
                     rfp_eval_seen = 1'b1;
                 end
                 if (root_stack_capture_pending[idx]) begin
@@ -783,7 +783,7 @@
                         "cached RFP eligibility matches the node entry window");
                     check(dut.search_stack_top[tid].null_eligible
                             == (dut.node_policy.search_thread_null_candidate(tid)
-                                && search_policy_defs::null_beta_eligible(dut.search_stack_top[tid].beta)),
+                                && search_helpers::null_beta_eligible(dut.search_stack_top[tid].beta)),
                         "cached null-move eligibility matches the current node");
                 end
             end
@@ -829,6 +829,6 @@
             && dut.search_board_issue_valid && dut.search_board_issue_is_null) begin
         automatic int tid = int'(dut.search_board_issue_thread);
         assert (dut.node_policy.search_thread_null_candidate(tid)
-                && search_policy_defs::null_beta_eligible(dut.search_stack_top[tid].beta))
+                && search_helpers::null_beta_eligible(dut.search_stack_top[tid].beta))
             else $fatal(1, "null probe violates current node eligibility");
     end

@@ -1,8 +1,11 @@
 `timescale 1ns/1ns
 
 import chess_defs::*;
+import engine_types::*;
+import chess_helpers::*;
 import board_update_pipeline_defs::*;
 import engine_defs::*;
+import engine_protocol_defs::*;
 import search_defs::*;
 import move_generator_defs::*;
 import nnue_defs::*;

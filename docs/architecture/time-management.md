@@ -16,4 +16,4 @@ After a completed primary iteration, the soft budget adjusts according to the be
 
 After each completed iteration, the primary thread starts another depth only if elapsed time is below the configured fraction of the capped soft budget. Helper threads do not control this decision or the published result.
 
-The [time-management module](../modules/time-management.md) measures elapsed time and computes budgets; the [search controller](../modules/search-controller.md) enforces stopping and selects the result.
+The [timer and budget allocator](../modules/time-management.md) operate independently. The [search controller](../modules/search-controller.md) enforces stopping and selects the result.

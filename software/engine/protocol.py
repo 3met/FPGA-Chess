@@ -11,7 +11,7 @@ from enum import IntEnum
 
 # These host constants mirror the named RTL constants shown in each comment.
 # Keep the assertions here so changes which exceed their wire representation fail loudly.
-BAUD_RATE = 2_000_000  # hardware/rtl/de1_soc.sv BAUD_RATE
+BAUD_RATE = 2_000_000  # hardware/rtl/boards/de1_soc/de1_soc.sv BAUD_RATE
 MAX_DEPTH_BYTE = 0xFF  # EngineControllerRequest.depth_limit
 # chess_defs reserves the score extrema for infinity and the next band for mate.
 EVAL_BITS = 13
@@ -19,9 +19,9 @@ MAX_EVAL_SCORE = (1 << (EVAL_BITS - 1)) - 1
 MAX_MATE_DISTANCE = 255
 MATE_THRESHOLD = MAX_EVAL_SCORE - MAX_MATE_DISTANCE
 MATE_SCORE = MAX_EVAL_SCORE - 1
-FULL_BOARD_BYTES = 36  # hardware/rtl/engine_command_layer.sv Set Board payload
-TIME_MAX_MS = (1 << 24) - 1  # chess_defs::TimeType
-NODE_COUNT_MAX = (1 << 40) - 1  # chess_defs::NodeCountType
+FULL_BOARD_BYTES = 36  # hardware/rtl/engine/engine_command_layer.sv Set Board payload
+TIME_MAX_MS = (1 << 24) - 1  # engine_types::TimeType
+NODE_COUNT_MAX = (1 << 40) - 1  # engine_types::NodeCountType
 
 assert 0 < MATE_THRESHOLD < MATE_SCORE < (1 << 15)
 

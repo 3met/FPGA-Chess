@@ -91,8 +91,8 @@
                 && dut.board_lane.policy.futility_move_eligible(
                     dut.search_ply[tid], dut.board_lane.policy.depth_d,
                     dut.search_board_in_check[tid], 1'b0,
-                    search_policy_defs::is_quiet_move(dut.search_board[tid], dut.search_pending_move[tid]),
-                    search_policy_defs::is_promotion_move(dut.search_board[tid], dut.search_pending_move[tid]),
+                    chess_helpers::is_quiet_move(dut.search_board[tid], dut.search_pending_move[tid]),
+                    chess_helpers::is_promotion_move(dut.search_board[tid], dut.search_pending_move[tid]),
                     dut.search_stack_top[tid].has_tt_move
                         && dut.search_pending_move[tid] == dut.search_stack_top[tid].tt_move,
                     dut.search_stack_top[tid].has_legal, dut.search_pvs_research[tid]);
@@ -265,10 +265,10 @@
             dut.gen_thread[tid].context_regs.search_node_init_done = 1'b1;
             dut.gen_thread[tid].context_regs.search_tt_validation_pending = 1'b0;
             #1;
-            check(dut.scheduler.search_thread_null_ready(tid), "fixture permits a null probe before TT validation");
+            check(dut.actions[tid].null_move, "fixture permits a null probe before TT validation");
             dut.gen_thread[tid].context_regs.search_tt_validation_pending = 1'b1;
             #1;
-            check(!dut.scheduler.search_thread_null_ready(tid) && dut.scheduler.search_thread_move_ready(tid),
+            check(!dut.actions[tid].null_move && dut.actions[tid].move_cmd,
                 "pending TT validation selects the real move before a null probe");
 
             dut.gen_thread[tid].context_regs.search_stack_top.remaining_depth = dut.RFP_MAXIMUM_DEPTH;
@@ -279,12 +279,12 @@
             dut.gen_thread[tid].context_regs.search_stack_top.rfp_checked = 1'b0;
             dut.gen_thread[tid].context_regs.search_tt_validation_pending = 1'b0;
             #1;
-            check(dut.scheduler.search_thread_rfp_ready(tid) && dut.scheduler.search_thread_eval_ready(tid),
+            check(dut.actions[tid].rfp && dut.actions[tid].evaluate,
                 "fixture permits reverse futility evaluation before TT validation");
             dut.gen_thread[tid].context_regs.search_tt_validation_pending = 1'b1;
             #1;
-            check(!dut.scheduler.search_thread_rfp_ready(tid) && !dut.scheduler.search_thread_eval_ready(tid)
-                    && dut.scheduler.search_thread_move_ready(tid),
+            check(!dut.actions[tid].rfp && !dut.actions[tid].evaluate
+                    && dut.actions[tid].move_cmd,
                 "pending TT validation selects the real move before pruning evaluation");
 
             dut.gen_thread[tid].context_regs.search_tt_validation_pending = 1'b0;
@@ -588,10 +588,10 @@
         request.operation = ENGINE_CTRL_SEARCH_DEPTH; request.depth_limit = 1;
         pulse_request(request, "pending TT restart");
         wait_cycles = 0;
-        while (!dut.scheduler.search_thread_tt_lookup_ready(0) && wait_cycles < 10000) begin
+        while (!dut.actions[0].lookup && wait_cycles < 10000) begin
             do_clock(1); wait_cycles++;
         end
-        check(dut.scheduler.search_thread_tt_lookup_ready(0), "restarted thread reaches a different position probe");
+        check(dut.actions[0].lookup, "restarted thread reaches a different position probe");
         do_clock(80);
         check(!dut.search_tt_lookup_inflight[0], "thread does not reuse an outstanding canceled probe");
         tt_memory_enabled = 1'b1;

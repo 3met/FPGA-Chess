@@ -149,7 +149,7 @@
         .read_valid(tt_mem_read_valid), .read_ready(tt_mem_read_ready), .read_data(tt_mem_read_data), .read_last(tt_mem_read_last),
         .done_valid(tt_mem_done_valid), .done_ready(tt_mem_done_ready), .done_error(tt_mem_done_error));
 
-    search_controller #(
+    search #(
         .CLOCK_FREQ(1_000_000),
         // Directed margin and reduction boundaries use an explicit fixture policy.
         .LMR_A_Q8(192), .LMR_B_Q8(614), .LMR_MINIMUM_DEPTH(3), .LMR_MINIMUM_MOVE_NUMBER(3),

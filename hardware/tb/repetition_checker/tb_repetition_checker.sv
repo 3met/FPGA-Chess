@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 
 import chess_defs::*;
+import engine_types::*;
 import repetition_defs::*;
 
 module tb_repetition_checker;

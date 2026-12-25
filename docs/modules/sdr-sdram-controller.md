@@ -4,7 +4,7 @@ The SDR SDRAM controller adapts the vendor-neutral 16-bit burst protocol in [tt-
 
 ## Configuration
 
-The controller is parameterized by clock frequency, accessible entry count, maximum burst words per three-way entry, validity-sweep stride/offset, CAS latency of two or three cycles, capture edge, and read-pipeline latency appropriate to the board clock routing. The mode register and read timing use the same CAS setting. JEDEC timing intervals are converted to conservative integer clock counts from the configured frequency.
+The [controller](../../hardware/rtl/common/sdram/sdr_sdram_controller.sv) takes the accessible entry count and maximum words per entry from its caller. The board sets `BURST_BITS` to match the length channel, and selects clock frequency, validity-sweep stride and offset, CAS latency, capture edge, and read-pipeline latency. The mode register and read timing use the same CAS setting. JEDEC timing intervals are converted to conservative integer clock counts from the configured frequency.
 
 The physical interface uses a 16-bit data bus, four banks, 13 row-address bits, and the standard SDR SDRAM command and byte-mask signals. A board wrapper supplies the memory clocking and pin assignments.
 

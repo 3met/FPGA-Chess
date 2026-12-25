@@ -1,4 +1,5 @@
 import chess_defs::*;
+import engine_types::*;
 import move_generator_defs::*;
 
 module tb_move_generator_read_pipeline;

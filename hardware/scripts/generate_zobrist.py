@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TILE_REFERENCE_FILE = ROOT / "hardware" / "tb" / "board_update_pipeline" / "data" / "zobrist_tile_reference.hex"
 EP_REFERENCE_FILE = ROOT / "hardware" / "tb" / "board_update_pipeline" / "data" / "zobrist_ep_reference.hex"
-RTL_OUT_FILE = ROOT / "hardware" / "rtl" / "generated" / "zobrist_hash_pkg.sv"
+RTL_OUT_FILE = ROOT / "hardware" / "rtl" / "engine" / "generated" / "zobrist_hash_pkg.sv"
 NETWORK_FILE = ROOT / "hardware" / "data" / "zobrist" / "hash_network.json"
 SIDE_KEY_SEED = "0"
 
@@ -206,7 +206,6 @@ def render_sv_package(turn_value: int, castle_values: list[int]) -> str:
         "package zobrist_hash_pkg;",
         "",
         "    import chess_defs::*;",
-        "    import zobrist_defs::*;",
         "",
     ]
     lines.extend(

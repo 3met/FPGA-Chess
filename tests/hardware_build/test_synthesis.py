@@ -52,7 +52,7 @@ class EngineBuildConfigTests(unittest.TestCase):
         manifest = load_manifest()
         target = manifest["synthesis_targets"]["quartus-de1-soc"]
         original_id = deterministic_build_id(manifest, target)
-        source = Path("hardware/rtl/search/policy/search_board_policy_pipeline.sv").resolve()
+        source = Path("hardware/rtl/engine/search/pipelines/search_board_policy_pipeline.sv").resolve()
         read_bytes = Path.read_bytes
 
         def changed_source_bytes(path):
@@ -179,7 +179,7 @@ class QuartusReportTests(unittest.TestCase):
             self.assertIn("unspecified", output.getvalue())
 
     def test_timing_nodes_are_compacted_and_wrapped_at_hierarchy_boundaries(self):
-        node = "engine:engine|search_controller:controller|move_generator:move_generator|move_generator_pipeline:noisy_pipeline|destination_mask[5]"
+        node = "engine:engine|search:controller|move_generator:move_generator|move_generator_pipeline:noisy_pipeline|destination_mask[5]"
 
         self.assertEqual(
             short_quartus_node(node),

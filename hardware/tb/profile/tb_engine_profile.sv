@@ -1,8 +1,10 @@
 `timescale 1ns/1ps
 
 import chess_defs::*;
+import engine_types::*;
 import board_update_pipeline_defs::*;
 import engine_defs::*;
+import engine_protocol_defs::*;
 import search_defs::*;
 import move_generator_defs::*;
 import tt_defs::*;
@@ -20,8 +22,8 @@ module tb_engine_profile #(
     parameter int MEMORY_DUTY_PERCENT = 0,
     parameter int MEMORY_OUTPUT_PHASE_PS = 0,
     parameter int MEMORY_OUTPUT_DUTY_PERCENT = 0,
-    parameter int SEARCH_THREAD_COUNT = chess_defs::THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = chess_defs::MAX_PLY_COUNT,
+    parameter int SEARCH_THREAD_COUNT = engine_types::THREAD_COUNT,
+    parameter int SEARCH_STACK_DEPTH = engine_types::MAX_PLY_COUNT,
     parameter int TT_TAG_BITS = TT_DEFAULT_TAG_BITS,
     // Queue storage is selected by the device profile.
     parameter int TT_CACHE_INDEX_BITS = 10,
@@ -108,11 +110,11 @@ module tb_engine_profile #(
     localparam realtime MEMORY_PIN_START_NS = MEMORY_IO_START_NS + MEMORY_SOURCE_HIGH_NS + 3.5;
     localparam realtime MEMORY_CAPTURE_START_NS = MEMORY_IO_START_NS - 0.5;
     // Size histograms from the actual enum widths, including sparse encodings.
-    typedef EngineState ProfileEngineState;
+    typedef EngineCommandState ProfileEngineCommandState;
     typedef GeneratorState ProfileGeneratorState;
     typedef TTFrontendState ProfileTTState;
     typedef SDRAMState ProfileSDRAMState;
-    localparam int ENGINE_STATE_COUNT = 2**$bits(ProfileEngineState);
+    localparam int ENGINE_STATE_COUNT = 2**$bits(ProfileEngineCommandState);
     localparam int CONTROLLER_STATE_COUNT = 2**$bits(SearchControllerState);
     localparam int THREAD_PHASE_COUNT = 2**$bits(SearchThreadPhase);
     localparam int MOVE_ORDER_STATE_COUNT = 2**$bits(MoveOrderState);
@@ -167,13 +169,13 @@ module tb_engine_profile #(
         end
     end
 
-    logic [7:0] data_in;
-    logic data_in_valid;
-    logic ready_for_result;
+    logic [7:0] rx_data;
+    logic rx_valid;
+    logic tx_ready;
     logic error_flag;
-    logic ready;
-    logic [7:0] data_out;
-    logic data_out_valid;
+    logic rx_ready;
+    logic [7:0] tx_data;
+    logic tx_valid;
     logic tt_memory_ready;
     logic tt_memory_error;
     logic tt_mem_req_valid, tt_mem_req_ready, tt_mem_req_write;
@@ -255,8 +257,8 @@ module tb_engine_profile #(
     ) dut (
         .clk(engine_clk), .rst_n(engine_rst_n),
         .tt_memory_clk(memory_clk), .tt_memory_rst_n(system_rst_n),
-        .data_in, .data_in_valid, .ready_for_result,
-        .error_flag, .ready, .data_out, .data_out_valid,
+        .rx_data, .rx_valid, .tx_ready,
+        .error_flag, .rx_ready, .tx_data, .tx_valid,
         .tt_memory_ready, .tt_memory_error,
         .tt_mem_req_valid, .tt_mem_req_ready, .tt_mem_req_write,
         .tt_mem_req_address, .tt_mem_req_length,
@@ -275,7 +277,7 @@ module tb_engine_profile #(
     sdr_sdram_controller #(
         .CLOCK_FREQ(MEMORY_CLOCK_FREQ),
         .ENTRY_COUNT(TT_ENTRY_COUNT),
-        .WORDS_PER_ENTRY(TT_ENTRY_WORDS),
+        .WORDS_PER_ENTRY(TT_ENTRY_WORDS), .BURST_BITS(TT_BURST_BITS),
         .INVALIDATE_STRIDE(TT_WAY_WORDS), .INVALIDATE_OFFSET(0),
         .CAS_LATENCY(3), .READ_PIPELINE_CYCLES(1), .READ_CAPTURE_FALLING_EDGE(1'b0),
         .SKIP_INITIAL_CLEAR(1'b1)
@@ -526,20 +528,20 @@ module tb_engine_profile #(
     );
 
     task automatic send_byte(input logic [7:0] value);
-        while (!ready) @(posedge engine_clk);
         @(negedge engine_clk);
-        data_in = value;
-        data_in_valid = 1'b1;
+        rx_data = value;
+        rx_valid = 1'b1;
+        do @(posedge engine_clk); while (!rx_ready);
         @(negedge engine_clk);
-        data_in_valid = 1'b0;
-        data_in = 8'h00;
+        rx_valid = 1'b0;
+        rx_data = 8'h00;
     endtask
 
     task automatic consume_response(input int byte_count);
         automatic int received = 0;
         while (received < byte_count) begin
             @(posedge engine_clk);
-            if (data_out_valid) received++;
+            if (tx_valid && tx_ready) received++;
         end
     endtask
 
@@ -806,7 +808,7 @@ module tb_engine_profile #(
                     // PVS applies only to real main-search moves. Match the
                     // child-window decision's has_legal test for scout attempts.
                     if (dut.controller.board_update_op != BOARD_PUSH_NULL_OP
-                            && !dut.controller.scheduler.search_in_qsearch(dut.controller.search_board_issue_thread)) begin
+                            && !dut.controller.actions[dut.controller.search_board_issue_thread].qsearch) begin
                         if (dut.controller.search_pvs_research[dut.controller.search_board_issue_thread])
                             pvs_researches <= pvs_researches + 1;
                         else if (dut.controller.search_stack_top[dut.controller.search_board_issue_thread].has_legal)
@@ -1257,7 +1259,7 @@ module tb_engine_profile #(
         emit_result("deepest_search_ply", deepest_search_ply);
         // Enumerate declared members so sparse encodings never acquire a label.
         begin
-            automatic ProfileEngineState sample;
+            automatic ProfileEngineCommandState sample;
             automatic bit valid[ENGINE_STATE_COUNT] = '{default:0};
             sample = sample.first();
             for (int member = 0; member < sample.num(); member++) begin
@@ -1545,12 +1547,12 @@ module tb_engine_profile #(
 
     initial begin
         // A profile must measure the exact capacities selected by its build.
-        if (SEARCH_THREAD_COUNT != chess_defs::THREAD_COUNT
-                || SEARCH_STACK_DEPTH != chess_defs::MAX_PLY_COUNT)
+        if (SEARCH_THREAD_COUNT != engine_types::THREAD_COUNT
+                || SEARCH_STACK_DEPTH != engine_types::MAX_PLY_COUNT)
             $fatal(1, "Profiler parameters do not match the selected RTL type configuration");
-        data_in = '0;
-        data_in_valid = 1'b0;
-        ready_for_result = 1'b1;
+        rx_data = '0;
+        rx_valid = 1'b0;
+        tx_ready = 1'b1;
         profile_active = 1'b0;
         drain_active = 1'b0;
         result_seen = 1'b0;
@@ -1686,10 +1688,16 @@ module tb_engine_profile #(
         join
 
         while (!result_seen) @(posedge engine_clk);
-        while (!data_out_valid) @(posedge engine_clk);
-        while (data_out_valid) begin
-            @(posedge engine_clk);
-            output_cycles++;
+        // Measure the full response, including the read cycles between bytes.
+        while (!tx_valid) @(posedge engine_clk);
+        begin
+            int remaining;
+            remaining = ENGINE_SEARCH_RESPONSE_BYTES;
+            while (remaining != 0) begin
+                if (tx_valid && tx_ready) remaining--;
+                output_cycles++;
+                @(posedge engine_clk);
+            end
         end
 
         // Allow best-effort stores to reach SDRAM without including this work

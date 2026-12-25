@@ -1,18 +1,21 @@
-# Search Controller (`search_controller`)
+# Search Controller (`search`)
 
 The search controller owns the active position, search threads and stacks, repetition state, shared-pipeline scheduling, and result selection. The search algorithm is specified in [search-design.md](../architecture/search-design.md); this document defines the controller boundary and orchestration responsibilities.
 
 ## RTL Organization
 
-The build manifest lists the modules under `hardware/rtl/search/` in dependency order. `search_controller.sv` connects them to the existing engine, timer, move generator, repetition checker, and TT interfaces. `defs.sv` defines phases, stack entries, pipeline results, and per-thread accept signals.
+Start at [search.sv](../../hardware/rtl/engine/search/search.sv) for the wiring and [master/search_master_fsm.sv](../../hardware/rtl/engine/search/master/search_master_fsm.sv) for the master search FSM. The master stays in `CTRL_SEARCH_RUN` while threads traverse nodes and start new iterations. [search_defs.sv](../../hardware/rtl/engine/search/search_defs.sv) defines master states, thread phases, stack entries, actions, and accepts. [search_helpers.sv](../../hardware/rtl/engine/search/search_helpers.sv) supplies new-game setup, evaluation and search policy functions.
 
-| Directory | Modules and ownership |
+| Directory | Responsibility |
 | --- | --- |
-| `control/` | `search_master_controller` owns commands, position, stop and drain. `search_iteration_controller` shares aspiration and time decisions. `search_result_selector` chooses the primary result on a stop. |
-| `thread/` | Each `search_thread` owns one context and applies tagged updates. `search_thread_next_state` resolves its phase and dependencies. One `search_stack` holds all frozen parents. |
-| `scheduling/` | `search_scheduler` forms request masks, selects operands, and routes accepts. Each stalled lane uses a `search_arbiter` to retain its grant. |
-| `pipelines/` | `search_board_pipeline` aligns board tags, stack commits, and repetition requests. `search_nnue_controller` owns root setup, update launch, and evaluation tags. `search_nnue_update_encoder` encodes feature changes. |
-| `policy/` | `search_board_policy_pipeline` handles descent and return. `search_node_policy_pipeline` classifies TT, evaluation, and terminal results. `search_policy_defs` provides shared functions. |
+| `master/` | The master FSM owns commands, position, stop and drain. `search_iteration_controller` handles aspiration and time decisions. `search_result_selector` chooses the primary result on a stop. |
+| `master/time_management/` | `timer` counts elapsed milliseconds. `search_time_allocator` shares one iterative divider across budget requests. |
+| `thread/` | `search_thread` holds one live context. `search_thread_actions` decodes its requested operations. `search_thread_next_state` resolves phase changes from accepts and tagged completions. |
+| `scheduling/` | `search_scheduler` qualifies requests with resource availability, selects operands, forwards moves, and routes accepts. Each stalled lane uses a `search_arbiter` to retain its grant. |
+| `stack/` | One `search_stack` stores frozen parents for all threads. |
+| `pipelines/` | Board updates, descent and return policy, node policy, repetition requests, and NNUE updates and evaluation share tagged execution paths. |
+
+To trace a TT lookup, follow `actions[t].lookup` from [the thread decoder](../../hardware/rtl/engine/search/thread/search_thread_actions.sv) through [the scheduler](../../hardware/rtl/engine/search/scheduling/search_scheduler.sv). A pending transport response can block issue. When the TT accepts the request, `accepts[t].lookup` advances [the thread phase](../../hardware/rtl/engine/search/thread/search_thread_next_state.sv) to `SEARCH_PHASE_TT_WAIT` and [the thread registers](../../hardware/rtl/engine/search/thread/search_thread.sv) record the outstanding probe.
 
 `search_statistics.sv` implements optional performance counters. The cycle profiler observes tagged events separately.
 
@@ -58,7 +61,7 @@ A single synchronous simple dual-port RAM stores parent records at `thread_id * 
 
 Each thread independently completes iterative-deepening passes. The shared iteration controller selects a completed pass, prioritizes the primary, and returns a retry, restart, timing request, or finish decision. Helpers park at the depth limit. Only the primary publishes results.
 
-The controller uses [time_management](time-management.md) to allocate clock budgets and adjust stopping decisions after completed primary iterations. The hard deadline remains active during allocation.
+The master requests initial budgets from the [time allocator](time-management.md) before root initialization. During adaptive allocation after a completed primary iteration, the elapsed timer continues to run and the master still enforces the hard deadline.
 
 ## Shared-Pipeline Scheduling
 

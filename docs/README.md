@@ -20,6 +20,7 @@ These docs describe the FPGA chess engine architecture, module contracts, protoc
 | Shared RTL types | [architecture/data-model.md](architecture/data-model.md) |
 | Search and evaluation | [architecture/search-design.md](architecture/search-design.md) and [architecture/evaluation-design.md](architecture/evaluation-design.md) |
 | DE1-SoC and UCI setup | [usage/de1-soc-uci.md](usage/de1-soc-uci.md) |
+| Engine and host I/O | [Engine](modules/engine.md), [UART](modules/uart.md), and [DE1-SoC integration](modules/de1-soc.md) |
 | Host protocol | [protocols/host-fpga-protocol.md](protocols/host-fpga-protocol.md) and [protocols/binary-encoding.md](protocols/binary-encoding.md) |
 | Build and verification | [development/build-test-synthesis.md](development/build-test-synthesis.md) |
 | Stockfish benchmark | [development/stockfish-benchmark.md](development/stockfish-benchmark.md) |
