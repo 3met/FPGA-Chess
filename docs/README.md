@@ -1,31 +1,21 @@
 # Documentation
 
-These docs describe the FPGA chess engine architecture, module contracts, protocols, usage, and development workflows.
+- [Run the engine on a DE1-SoC](usage/de1-soc-uci.md) for board setup, programming, and UCI.
+- [Explore the RTL](rtl/README.md) for the board, host transport, engine, search controller, and shared pipelines.
+- [Build, test, and synthesize](development/build-test-synthesis.md) for source sets, configuration profiles, and verification.
 
-## Structure
+## Design and interfaces
 
-| Directory | Contents |
-| --------- | -------- |
-| [architecture/](architecture/) | System architecture, shared data model, search, evaluation, and time management. |
-| [modules/](modules/) | Subsystem interfaces, behavior, ownership, and invariants. |
-| [protocols/](protocols/) | Binary encoding and host–FPGA communication. |
-| [usage/](usage/) | Board wiring, programming, and host setup. |
-| [development/](development/) | Build, verification, profiling, and tuning workflows. |
+| Topic | Page |
+| --- | --- |
+| Search algorithm and scoring | [Search design](architecture/search-design.md) |
+| RTL types and board representation | [Data model](architecture/data-model.md) |
+| Static evaluation and exported models | [Evaluation design](architecture/evaluation-design.md) · [Model format](architecture/evaluation-file.md) |
+| Host-to-FPGA byte stream | [Commands and responses](protocols/host-fpga-protocol.md) · [Binary encoding](protocols/binary-encoding.md) |
 
-## Starting Points
+## Measure and tune
 
-| Topic | Document |
-| ----- | -------- |
-| System overview | [architecture/chip-design.md](architecture/chip-design.md) |
-| Shared RTL types | [architecture/data-model.md](architecture/data-model.md) |
-| Search and evaluation | [architecture/search-design.md](architecture/search-design.md) and [architecture/evaluation-design.md](architecture/evaluation-design.md) |
-| DE1-SoC and UCI setup | [usage/de1-soc-uci.md](usage/de1-soc-uci.md) |
-| Engine and host I/O | [Engine](modules/engine.md), [UART](modules/uart.md), and [DE1-SoC integration](modules/de1-soc.md) |
-| Host protocol | [protocols/host-fpga-protocol.md](protocols/host-fpga-protocol.md) and [protocols/binary-encoding.md](protocols/binary-encoding.md) |
-| Build and verification | [development/build-test-synthesis.md](development/build-test-synthesis.md) |
-| Stockfish benchmark | [development/stockfish-benchmark.md](development/stockfish-benchmark.md) |
-| Search time management | [architecture/time-management.md](architecture/time-management.md) |
-| Runtime profiling | [development/engine-profiling.md](development/engine-profiling.md) |
-| Evaluation model format | [architecture/evaluation-file.md](architecture/evaluation-file.md) |
-| Evaluation tuning | [development/evaluation-tuning.md](development/evaluation-tuning.md) |
-| Search-parameter tuning | [development/search-parameter-tuning.md](development/search-parameter-tuning.md) |
+- [Runtime profiling](development/engine-profiling.md)
+- [Stockfish benchmarks](development/stockfish-benchmark.md)
+- [Search policy tuning](development/search-parameter-tuning.md)
+- [Evaluation and NNUE tuning](development/evaluation-tuning.md)

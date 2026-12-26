@@ -1,6 +1,8 @@
-# Transposition Table
+# Transposition-table pipeline
 
-The TT shares search scores and move-ordering hints between threads. It is heuristic: stores, external writes, and cache fills may be dropped without affecting search correctness. All targets provide external memory; simulation uses a burst-memory model. The device engine profile selects store, outstanding-read, response-word, and writeback queue depths; entry-index queues and their routing metadata share the outstanding-read limit. Physical storage and CDC are described in [tt-memory.md](tt-memory.md).
+Search sends both lookup and store requests to `tt_pipeline`. It owns the engine-clock cache, routes probe results back to threads, and publishes accepted replacements. The cache bank stores individual ways, the replacement module selects which way to update, and the CDC bridge handles external-memory traffic. [tt_pipeline.sv](../../../../hardware/rtl/engine/pipelines/tt/tt_pipeline.sv) · [Memory path](tt-memory.md)
+
+The TT shares scores and move-ordering hints between threads. Stores and cache fills are best-effort, so search can continue when their queues fill.
 
 ## Entries and Lookup
 
@@ -8,7 +10,7 @@ An entry is a complete group of three ways. Each way stores a configurable posit
 
 A probe carries the full Zobrist key, thread identity, requested depth/window, and root-relative ply. Every accepted probe returns one response tagged for its thread. A hit requires a valid bound and matching position tag in any way; age does not invalidate older search results. The two-way set-associative cache stores individual TT ways. Cache misses read the complete external entry. Compact tags can admit false hits between positions sharing the same external entry and tag.
 
-Matching scores are restored from node-relative mate distance to the requesting root ply. The search controller checks depth and bound before accepting a cutoff. Root hits provide move ordering only. Scores are also withheld when the current halfmove clock plus remaining search depth reaches the fifty-move boundary, because the position key does not encode that clock. Nodes whose clock already reaches that boundary, including searched roots, do not publish TT entries; their clock-dependent scores could otherwise be reused after position replacement with a lower clock. Clock-resetting children remain eligible to publish. Repetition-sensitive cutoff validation remains described in [search-design.md](../architecture/search-design.md).
+Matching scores are restored from node-relative mate distance to the requesting root ply. The search controller checks depth and bound before accepting a cutoff. Root hits provide move ordering only. Scores are also withheld when the current halfmove clock plus remaining search depth reaches the fifty-move boundary, because the position key does not encode that clock. Nodes whose clock already reaches that boundary, including searched roots, do not publish TT entries; their clock-dependent scores could otherwise be reused after position replacement with a lower clock. Clock-resetting children remain eligible to publish. Repetition-sensitive cutoff validation remains described in [search-design.md](../../../architecture/search-design.md).
 
 ## Moves
 

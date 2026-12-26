@@ -18,7 +18,7 @@ Each command has an opcode and a fixed-size payload. Packets contain no request 
 
 Every command starts with one opcode byte. Payload bytes immediately follow the opcode and have the fixed size shown in the command table.
 
-At the [engine interface](../modules/engine.md), a command or payload byte transfers on `rx_valid && rx_ready`. The transport holds `rx_data` and `rx_valid` while stalled. During payload reception, `rx_ready` accepts the next payload byte. Between bytes the parser keeps its position.
+At the [engine interface](../rtl/engine/README.md), a command or payload byte transfers on `rx_valid && rx_ready`. The transport holds `rx_data` and `rx_valid` while stalled. During payload reception, `rx_ready` accepts the next payload byte. Between bytes the parser keeps its position.
 
 The host should send no normal command while the engine is searching. The expected mid-search communication is the in-band Kill command, UART BREAK for remote reset, or output-flow control.
 

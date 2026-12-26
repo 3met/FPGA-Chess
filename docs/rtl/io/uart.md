@@ -1,6 +1,6 @@
 # UART host adapter (`uart`)
 
-The [UART adapter](../../hardware/rtl/io/uart/uart.sv) connects the [engine byte streams](engine.md#byte-streams) to the serial pins through two asynchronous FIFOs. The [receiver](../../hardware/rtl/io/uart/uart_receiver.sv) samples incoming frames and detects BREAK. The [transmitter](../../hardware/rtl/io/uart/uart_transmitter.sv) serializes accepted bytes. The engine interprets [commands](../protocols/host-fpga-protocol.md), including Kill.
+The [UART adapter](../../../hardware/rtl/io/uart/uart.sv) connects the [engine byte streams](../engine/README.md#byte-streams) to the serial pins through two asynchronous FIFOs. The [receiver](../../../hardware/rtl/io/uart/uart_receiver.sv) samples incoming frames and detects BREAK. The [transmitter](../../../hardware/rtl/io/uart/uart_transmitter.sv) serializes accepted bytes. The engine interprets [commands](../../protocols/host-fpga-protocol.md), including Kill.
 
 ## Interfaces
 
@@ -18,6 +18,6 @@ The [UART adapter](../../hardware/rtl/io/uart/uart.sv) connects the [engine byte
 
 ## Recovery
 
-Serial reception cannot backpressure the physical sender. A bad stop bit or an incoming byte at a full FIFO latches an error. The [board](de1-soc.md) holds the engine inactive until BREAK restores a known byte boundary.
+Serial reception cannot backpressure the physical sender. A bad stop bit or an incoming byte at a full FIFO latches an error. The [board](../boards/de1-soc.md) holds the engine inactive until BREAK restores a known byte boundary.
 
 BREAK detection stays active even when the FIFO is full. BREAK clears the receive FIFO and fault latch. The board uses `remote_reset` to reset the engine, memory path, and transmit path while the receiver continues monitoring the line for release.

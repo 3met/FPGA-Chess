@@ -61,7 +61,7 @@ The benchmark measures optimizer throughput and full validation time after warmu
 
 ## Model and Dataset
 
-Training follows the engine's [evaluation blend](../architecture/evaluation-design.md) and [NNUE feature encoding and integer arithmetic](../modules/nnue-evaluator.md). Quantization-aware training uses deployed integer arithmetic in the forward pass while retaining high-precision parameters. Opening and endgame material/PST values are learned separately; pawn and king material stay fixed. The full NNUE correction is added to the blended material/PST score before saturation to the hardware finite, non-mate score range. Quantization reports measure clipping of that combined evaluation.
+Training follows the engine's [evaluation blend](../architecture/evaluation-design.md) and [NNUE feature encoding and integer arithmetic](../rtl/engine/pipelines/nnue.md). Quantization-aware training uses deployed integer arithmetic in the forward pass while retaining high-precision parameters. Opening and endgame material/PST values are learned separately; pawn and king material stay fixed. The full NNUE correction is added to the blended material/PST score before saturation to the hardware finite, non-mate score range. Quantization reports measure clipping of that combined evaluation.
 
 Cache construction rejects invalid, terminal, and mate-scored positions. The default filters also exclude roots in check and positions whose selected principal-variation move is a capture, leaving quiet positions for static evaluation. Filtering thresholds are configured in the JSON file.
 

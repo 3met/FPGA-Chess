@@ -4,7 +4,7 @@
 
 Each hardware search thread runs an independent iterative-deepening alpha/beta search. Threads use Lazy SMP and cooperate through the transposition table; they do not synchronize at iteration boundaries. The primary thread controls when search ends. The engine selects the thread with the greatest completed depth, breaking ties in favor of the lowest thread ID.
 
-Thread count, stack depth, search policy, and optional instrumentation are build parameters selected through layered per-FPGA engine and reusable search profiles. Search uses side-to-move point-of-view scores internally. The NNUE evaluator blends the two White-relative material/PST sums by total piece count, negates the blend for Black to move, adds the NNUE correction and returns the final static score.
+Thread count, stack depth, search policy, and optional instrumentation are build parameters selected through engine and search profiles. Search uses side-to-move point-of-view scores internally. The NNUE evaluator blends the two White-relative material/PST sums by total piece count, negates the blend for Black to move, adds the NNUE correction and returns the final static score.
 
 ## Search Algorithm
 
@@ -28,9 +28,9 @@ Search nodes are counted when a speculative real move passes king-safety validat
 
 ## Thread State and Scheduling
 
-Each thread keeps its current board, incremental state, live node, root ponder reply, phase, and in-flight flags. The thread holds the root node and return score stable until the iteration controller consumes them. The board pipeline shares one RAM for frozen parents across threads. Shared board and node policy logic computes tagged decisions, while each thread applies its own accepted requests and completions. A shared iteration controller handles window retries and depth changes.
+Each thread keeps its current board, incremental state, live node, root ponder reply, phase, and in-flight flags. The thread holds the root node and return score stable until the iteration controller consumes them. The search stack shares one RAM for frozen parents across threads. Shared board and node policy logic computes tagged decisions, while each thread applies its own accepted requests and completions. A shared iteration controller handles window retries and depth changes.
 
-The controller schedules thread work across board update, move generation, NNUE evaluation, repetition checking, and TT lookup/store. Requests and responses carry routing metadata, allowing completions from different threads and subsystems to overlap safely. The orchestration contract is defined in [search-controller.md](../modules/search-controller.md).
+The controller schedules thread work across board update, move generation, NNUE evaluation, repetition checking, and TT lookup/store. Requests and responses carry routing metadata, allowing completions from different threads and subsystems to overlap safely. The orchestration contract is defined in [search controller](../rtl/engine/search/README.md).
 
 ## Move Generation and Legality
 
@@ -40,9 +40,9 @@ Host-supplied positions and moves are assumed legal because the host validates U
 
 ## Transposition Table and Repetition
 
-The TT shares results between Lazy SMP threads and provides move-ordering hints. Root hits do not terminate a search from a cached score; the cached move is ordered first and the legal root children are compared normally. Lookup, score, and replacement rules are defined in [transposition-table.md](../modules/transposition-table.md); physical storage is defined in [tt-memory.md](../modules/tt-memory.md).
+The TT shares results between Lazy SMP threads and provides move-ordering hints. Root hits do not terminate a search from a cached score; the cached move is ordered first and the legal root children are compared normally. Lookup, score, and replacement rules are defined in [TT pipeline](../rtl/engine/pipelines/tt.md); physical storage is defined in [TT memory path](../rtl/engine/pipelines/tt-memory.md).
 
-Repetition history is not part of the Zobrist key, so a stored score may be unsafe after the reversible history changes. A position already seen in the current reversible history, or whose halfmove clock plus remaining depth reaches the fifty-move boundary, cannot use a TT score cutoff; its TT move remains an ordering hint. Other history-sensitive cutoffs retain the existing selective child validation. Speculative TT move validation does not consume the move if the cached bound cannot cut off. Repetition storage and lookup behavior are defined in [repetition-checker.md](../modules/repetition-checker.md).
+Repetition history is not part of the Zobrist key, so a stored score may be unsafe after the reversible history changes. A position already seen in the current reversible history, or whose halfmove clock plus remaining depth reaches the fifty-move boundary, cannot use a TT score cutoff; its TT move remains an ordering hint. Other history-sensitive cutoffs retain the existing selective child validation. Speculative TT move validation does not consume the move if the cached bound cannot cut off. Repetition storage and lookup behavior are defined in [repetition pipeline](../rtl/engine/pipelines/repetition.md).
 
 ## Mate and Draw Scores
 

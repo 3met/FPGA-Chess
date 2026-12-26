@@ -1,10 +1,10 @@
 # SDR SDRAM Controller (`sdr_sdram_controller`)
 
-The SDR SDRAM controller adapts the vendor-neutral 16-bit burst protocol in [tt-memory.md](tt-memory.md) to a JEDEC single-data-rate SDRAM device. It contains no chess or transposition-table policy; entry layout and table indexing belong to the TT frontend.
+The SDR SDRAM controller adapts the vendor-neutral 16-bit burst protocol in [tt-memory.md](../engine/pipelines/tt-memory.md) to a JEDEC single-data-rate SDRAM device. It contains no chess or transposition-table policy; entry layout and table indexing belong to the TT frontend.
 
 ## Configuration
 
-The [controller](../../hardware/rtl/common/sdram/sdr_sdram_controller.sv) takes the accessible entry count and maximum words per entry from its caller. The board sets `BURST_BITS` to match the length channel, and selects clock frequency, validity-sweep stride and offset, CAS latency, capture edge, and read-pipeline latency. The mode register and read timing use the same CAS setting. JEDEC timing intervals are converted to conservative integer clock counts from the configured frequency.
+The [controller](../../../hardware/rtl/common/sdram/sdr_sdram_controller.sv) takes the accessible entry count and maximum words per entry from its caller. The board sets `BURST_BITS` to match the length channel, and selects clock frequency, validity-sweep stride and offset, CAS latency, capture edge, and read-pipeline latency. The mode register and read timing use the same CAS setting. JEDEC timing intervals are converted to conservative integer clock counts from the configured frequency.
 
 The physical interface uses a 16-bit data bus, four banks, 13 row-address bits, and the standard SDR SDRAM command and byte-mask signals. A board wrapper supplies the memory clocking and pin assignments.
 

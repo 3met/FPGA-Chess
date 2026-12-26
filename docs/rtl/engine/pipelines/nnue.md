@@ -1,10 +1,10 @@
-# NNUE Evaluator (`nnue_evaluator`)
+# NNUE pipeline
 
-The evaluator keeps a circular set of two-perspective accumulator snapshots per search thread. Search orders each thread's updates and waits for completion before evaluating that thread. The evaluator returns a single side-to-move `EvalScore`. It converts the blended material/PST score to the perspective captured with the request, adds the NNUE correction at full precision, then clips the sum to the finite, non-mate range.
+The pipeline shares one evaluator across search threads. The evaluator keeps a circular set of two-perspective accumulator snapshots per search thread. Search orders each thread's updates and waits for completion before evaluating that thread. The evaluator returns a single side-to-move `EvalScore`. It converts the blended material/PST score to the perspective captured with the request, adds the NNUE correction at full precision, then clips the sum to the finite, non-mate range.
 
 ## Search interface
 
-[nnue_pipeline](../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) owns root setup, round-robin selection of pending update plans and evaluation response routing. It uses [nnue_update_encoder](../../hardware/rtl/engine/pipelines/nnue/nnue_update_encoder.sv) to turn each plan into feature requests for one shared [nnue_evaluator](../../hardware/rtl/engine/pipelines/nnue/nnue_evaluator.sv).
+[nnue_pipeline](../../../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) owns root setup, round-robin selection of pending update plans and evaluation response routing. It uses [nnue_update_encoder](../../../../hardware/rtl/engine/pipelines/nnue/nnue_update_encoder.sv) to turn each plan into feature requests for one shared [nnue_evaluator](../../../../hardware/rtl/engine/pipelines/nnue/nnue_evaluator.sv).
 
 When the evaluator accepts the final feature, `nnue_plan_issued` marks the plan for `nnue_plan_thread` as in flight. The thread waits for `nnue_update_done_valid` with its thread ID before using the updated accumulator. During root setup, `nnue_setup_commit` records a completed copy or replacement. Only a replacement advances the square scan on commit. Unchanged squares advance without an update.
 
@@ -44,15 +44,9 @@ With `R = 2 * nodes_per_side / vector_width`, the minimum initiation interval is
 
 In parallel, material/PST scores interpolate from the two-king endgame value to the full-board first-phase value, using signed truncation. Reciprocal division runs through the same pipeline and remains aligned with its NNUE result.
 
-## Multiplier Vector
-
-`nnue_multiplier_vector` accepts one vector of unsigned activations and signed weights per clock and registers one signed sum per eight lanes. The evaluator reduces these sums to one vector sum. The generic implementation infers a multiplier per lane, zero-extending each activation before signed multiplication.
-
-The Cyclone V implementation groups two independent unsigned 18×18 multipliers into one DSP. Each multiplier computes `(a0 + 256*a1) * (abs(w0) + 256*abs(w1))`. Bits 7:0 and 23:16 hold the two magnitude products; each weight's sign is restored separately. The largest cross term is `2*15*8 = 240`, below 256, so it cannot carry into the high product. This gives four NNUE products per DSP.
-
 ## Model Data
 
-The complete quantized evaluation is stored in a tracked `.nnue.json` file under `hardware/data/evaluation/`, selected by `evaluation_file` in the FPGA engine configuration. Standalone tests select a model in their type configuration. Build preparation validates the file and generates the following private ROM images in the build directory. Model contents participate in synthesis, simulation, and profiling fingerprints. See the [evaluation file format](../architecture/evaluation-file.md).
+The complete quantized evaluation is stored in a tracked `.nnue.json` file under `hardware/data/evaluation/`, selected by `evaluation_file` in the FPGA engine configuration. Standalone tests select a model in their type configuration. Build preparation validates the file and generates the following private ROM images in the build directory. Model contents participate in synthesis, simulation, and profiling fingerprints. See the [evaluation file format](../../../architecture/evaluation-file.md).
 
 | File | Contents |
 | ---- | -------- |
@@ -61,4 +55,4 @@ The complete quantized evaluation is stored in a tracked `.nnue.json` file under
 | `output_weights.hex` | Signed four-bit weights, one vector per row, grouped by bucket and perspective. |
 | `output_bias.hex` | Unsigned output bias per bucket. |
 
-Training and export use the same arithmetic; see [evaluation tuning](../development/evaluation-tuning.md).
+Training and export use the same arithmetic; see [evaluation tuning](../../../development/evaluation-tuning.md).

@@ -8,7 +8,7 @@ The complete board target is the Intel/Altera DE1-SoC, where the FPGA-side SDR S
 
 | Path | Purpose |
 | ---- | ------- |
-| [`docs/`](docs/README.md) | Architecture, module, protocol, usage, and development documentation. |
+| [`docs/`](docs/README.md) | RTL hierarchy, design, protocols, usage, and development guides. |
 | [`hardware/rtl/engine/`](hardware/rtl/engine/) | Chess engine, host commands, search, evaluation, and transposition table. |
 | [`hardware/rtl/io/`](hardware/rtl/io/) | Host transports and their byte-stream adapters. |
 | [`hardware/rtl/boards/`](hardware/rtl/boards/) | Board top levels with matching pin and timing constraints under `hardware/constraints/`. |
@@ -24,7 +24,7 @@ The complete board target is the Intel/Altera DE1-SoC, where the FPGA-side SDR S
 | `tools/search_tuning/` | Search policy tuning and match orchestration. |
 | `tools/stockfish_benchmark.py` | Benchmark matches against Stockfish. |
 
-Start with [the documentation index](docs/README.md) for the architecture and subsystem specifications. Development commands are documented in [Build, Test, and Synthesis](docs/development/build-test-synthesis.md).
+The [documentation index](docs/README.md) links to the [RTL hierarchy](docs/rtl/README.md), design notes, and [build and test commands](docs/development/build-test-synthesis.md).
 
 ## Quick Start
 
