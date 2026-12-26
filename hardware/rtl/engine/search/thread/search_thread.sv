@@ -94,11 +94,7 @@ module search_thread #(
     input logic req_valid,
     input logic req_ready,
     input EngineControllerRequest req,
-    output Move search_best_move,
     output Move search_ponder_move,
-    output EvalScore search_root_best_score,
-    output logic search_root_has_completed_move,
-    output logic search_root_best_exact,
     output NodeCountType search_thread_nodes,
     output logic search_board_inflight,
     output logic search_move_inflight,
@@ -131,11 +127,6 @@ module search_thread #(
     output EvalScore search_thread_root_beta,
     output AspirationDelta search_thread_aspiration_delta,
     output logic search_thread_aspiration_active,
-    output Move search_thread_iteration_best_move,
-    output Move search_thread_iteration_ponder_move,
-    output EvalScore search_thread_iteration_score,
-    output logic [7:0] search_thread_completed_depth,
-    output Move search_thread_completed_best_move,
     output SearchThreadPhase search_thread_phase,
     output EvalScore search_return_score,
     output logic search_return_valid,
@@ -177,7 +168,6 @@ module search_thread #(
     logic on_update;
     logic child_ready;
     logic child_draw;
-    logic store_node;
     logic qsearch;
 
     search_thread_next_state #(
@@ -190,7 +180,7 @@ module search_thread #(
         .repetition_resp_is_draw, .repetition_resp_count, .nnue_quiescent, .board_result,
         .saved_return, .tt_policy, .eval_policy, .terminal_no_move, .search_running, .iteration,
         .accepts, .phase_d, .root_start, .restart, .on_board, .on_eval, .on_direct, .on_pop,
-        .on_terminal, .on_repetition, .on_update, .child_ready, .child_draw, .store_node, .qsearch
+        .on_terminal, .on_repetition, .on_update, .child_ready, .child_draw, .qsearch
     );
 
     localparam ThreadID ID = ThreadID'(THREAD_ID);
@@ -229,25 +219,11 @@ module search_thread #(
         end
     end
 
-    // Retain completed root candidates until the iteration controller takes a snapshot.
-    task automatic finish_iteration(input EvalScore score, input Move best, input Move ponder);
-        search_thread_iteration_score <= score;
-        search_thread_iteration_best_move <= best;
-        search_thread_iteration_ponder_move <= ponder;
-`ifndef SYNTHESIS
-        search_thread_completed_best_move <= best;
-`endif
-    endtask
-
     // Reset ownership, leaving invalid wide payloads untouched.
     always @(posedge clk) begin
         if (!core_rst_n || initialize_search || (state == CTRL_IDLE && req_valid
                 && (req.operation == ENGINE_CTRL_NEW_GAME || req.operation == ENGINE_CTRL_KILL))) begin
-            search_best_move <= NULL_MOVE;
             search_ponder_move <= NULL_MOVE;
-            search_root_best_score <= -MAX_EVAL_SCORE;
-            search_root_has_completed_move <= 1'b0;
-            search_root_best_exact <= 1'b0;
             search_thread_phase <= SEARCH_PHASE_IDLE;
             search_thread_nodes <= NodeCountType'(0);
             search_thread_target_depth <= initialize_search && !(req.operation == ENGINE_CTRL_SEARCH_DEPTH
@@ -256,13 +232,6 @@ module search_thread #(
             search_thread_root_beta <= MAX_EVAL_SCORE;
             search_thread_aspiration_delta <= AspirationDelta'(ASPIRATION_STARTING_DELTA + THREAD_ID % 8);
             search_thread_aspiration_active <= 1'b0;
-            search_thread_iteration_best_move <= NULL_MOVE;
-            search_thread_iteration_ponder_move <= NULL_MOVE;
-            search_thread_iteration_score <= EvalScore'(0);
-`ifndef SYNTHESIS
-            search_thread_completed_depth <= 8'd0;
-            search_thread_completed_best_move <= NULL_MOVE;
-`endif
             search_board_inflight <= 1'b0;
             search_move_inflight <= 1'b0;
             search_tt_lookup_inflight <= 1'b0;
@@ -407,11 +376,7 @@ module search_thread #(
                 search_piece_count <= active_piece_count;
                 search_ply <= PlyIndex'(0);
                 search_repetition_seen_before <= 1'b0;
-                search_best_move <= NULL_MOVE;
                 search_ponder_move <= NULL_MOVE;
-                search_root_best_score <= -MAX_EVAL_SCORE;
-                search_root_has_completed_move <= 1'b0;
-                search_root_best_exact <= 1'b0;
                 search_pending_move <= NULL_MOVE;
                 search_pending_move_bucket <= QUIET_MEDIUM_BUCKET;
                 search_return_score <= EvalScore'(0);
@@ -449,10 +414,6 @@ module search_thread #(
                     search_thread_aspiration_active <= 1'b1;
                 end
             end
-`ifndef SYNTHESIS
-            if (iteration.publish && iteration.tid == ID)
-                search_thread_completed_depth <= 8'(search_thread_target_depth);
-`endif
             if (search_running) begin
                 if (search_node_init_request) search_node_init_pending <= 1'b1;
                 if (move_node_init_valid && move_node_init_ready) begin
@@ -481,8 +442,6 @@ module search_thread #(
                 if (on_terminal) begin
                     search_return_score <= terminal_result_score_pipe;
                     search_return_valid <= 1'b1;
-                    if (search_ply == 0 && !store_node)
-                        finish_iteration(terminal_result_score_pipe, search_best_move, search_ponder_move);
                 end
 
                 // A rejected speculative push leaves both board and backing stack intact.
@@ -613,7 +572,6 @@ module search_thread #(
                     if (eval_policy.cutoff) begin
                         search_return_score <= eval_policy.score;
                         search_return_valid <= 1'b1;
-                        if (search_ply == 0) finish_iteration(eval_policy.score, NULL_MOVE, NULL_MOVE);
                     end
                 end
                 if (accepts.consume_tt) begin
@@ -648,16 +606,11 @@ module search_thread #(
                         search_pending_move <= search_return_move;
                         search_pvs_research <= 1'b1;
                     end else begin
-                        if (search_ply == 0) search_root_has_completed_move <= 1'b1;
                         if (saved_return.better) begin
                             search_stack_top.best_score <= saved_return.score;
                             search_stack_top.best_move <= search_return_move;
-                            if (search_ply == 0) begin
-                                search_best_move <= search_return_move;
-                                search_ponder_move <= search_return_ponder_move;
-                                search_root_best_score <= saved_return.score;
-                                search_root_best_exact <= saved_return.exact;
-                            end
+                            // Keep the root reply paired with the live best move, including on cutoff.
+                            if (search_ply == 0) search_ponder_move <= search_return_ponder_move;
                         end
                         search_stack_top.has_legal <= 1'b1;
                         if (saved_return.raises) begin
@@ -686,10 +639,6 @@ module search_thread #(
                             end
 
                             search_return_score <= saved_return.score;
-                            if (!store_node && search_ply == 0)
-                                finish_iteration(saved_return.score,
-                                    is_null_move(search_best_move) ? search_return_move : search_best_move,
-                                    is_null_move(search_best_move) ? search_return_ponder_move : search_ponder_move);
                         end else begin
                             // Record a quiet only after its complete logical search, including
                             // any PVS/LMR recovery, has definitively failed to cut off.
@@ -756,11 +705,7 @@ module search_thread #(
                     search_board_inflight <= 1'b1;
                     if (search_board_issue_is_null) search_stack_top.null_attempted <= 1'b1;
                 end
-                if (accepts.store) begin
-                    search_return_valid <= 1'b1;
-                    if (search_ply == 0)
-                        finish_iteration(search_return_score, search_stack_top.best_move, search_ponder_move);
-                end
+                if (accepts.store) search_return_valid <= 1'b1;
             end
 
             // Cancellation retires ownership only after the reversible state is coherent.
@@ -776,8 +721,6 @@ module search_thread #(
                 search_tt_validation_pending <= 1'b0;
                 search_tt_validation_passed <= 1'b0;
                 search_tt_validation_forced <= 1'b0;
-                search_root_has_completed_move <= 1'b0;
-                search_root_best_exact <= 1'b0;
                 search_return_was_scout <= 1'b0;
                 search_return_was_reduced <= 1'b0;
                 search_return_was_null <= 1'b0;

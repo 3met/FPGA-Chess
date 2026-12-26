@@ -14,6 +14,20 @@
         end
     end
 
+    // A root cutoff must expose the cutting move and its own reply, even without a TT store.
+    always @(posedge clk) begin
+        if (dut.root_improved && dut.saved_return[dut.return_tid].cutoff) begin
+            automatic ThreadID tid = dut.return_tid;
+            automatic Move best = dut.search_return_move[tid];
+            automatic Move ponder = dut.search_return_ponder_move[tid];
+            automatic EvalScore score = dut.saved_return[tid].score;
+            @(negedge clk);
+            check(dut.search_stack_top[tid].best_move === best
+                && dut.search_ponder_move[tid] === ponder && dut.search_return_score[tid] == score,
+                "root cutoff keeps the cutting move, reply and score together");
+        end
+    end
+
     // A stalled grant must retain both its owner and its operands until
     // acceptance. A stop can cancel an unaccepted request on any lane.
     assert property (@(posedge clk) disable iff (!rst_n || !dut.search_live)

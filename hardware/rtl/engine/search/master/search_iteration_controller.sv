@@ -16,8 +16,8 @@ module search_iteration_controller #(
     input EvalScore search_thread_root_beta[0:THREAD_COUNT-1],
     input AspirationDelta search_thread_aspiration_delta[0:THREAD_COUNT-1],
     input logic search_thread_aspiration_active[0:THREAD_COUNT-1],
-    input Move search_thread_iteration_best_move[0:THREAD_COUNT-1],
-    input EvalScore search_thread_iteration_score[0:THREAD_COUNT-1],
+    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
+    input EvalScore search_return_score[0:THREAD_COUNT-1],
     input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
     input TimeType elapsed_ms,
     input TimeType search_next_depth_ms,
@@ -28,6 +28,7 @@ module search_iteration_controller #(
     input NodeCountType total_root_nodes,
     input NodeCountType current_best_move_root_nodes,
     input logic search_live,
+    input logic interrupt_search,
     input logic core_rst_n,
     input logic [THREAD_COUNT-1:0] done_mask,
     input logic clk,
@@ -134,13 +135,20 @@ module search_iteration_controller #(
         end
     end
 
-    // Shared arithmetic. Each owner holds its iteration snapshot through writeback.
+    // Keep stop decoding off the shared aspiration arithmetic. Only publication
+    // needs to inspect an unarbitrated primary result on the stop edge.
+    function automatic logic failed_window(input ThreadID tid);
+        return search_thread_aspiration_active[tid]
+            && (search_return_score[tid] <= search_thread_root_alpha[tid]
+                || search_return_score[tid] >= search_thread_root_beta[tid]);
+    endfunction
+
+    // Window arithmetic uses only the registered owner, even during an interrupt.
     always_comb begin
-        automatic EvalScore score = search_thread_iteration_score[selected];
-        automatic Move best = search_thread_iteration_best_move[selected];
+        automatic EvalScore score = search_return_score[selected];
+        automatic Move best = search_stack_top[selected].best_move;
         automatic SearchDepth depth = search_thread_target_depth[selected];
-        automatic logic retry = search_thread_aspiration_active[selected]
-            && (score <= search_thread_root_alpha[selected] || score >= search_thread_root_beta[selected]);
+        automatic logic retry = failed_window(selected);
         automatic logic at_limit = depth >= search_max_depth;
         automatic logic primary_clock = selected == 0 && active_req.operation == ENGINE_CTRL_SEARCH_ON_CLOCK;
         iteration = '0;
@@ -157,7 +165,11 @@ module search_iteration_controller #(
         iteration.stable_depths = best == previous_depth_best_move ? best_move_stable_depths + 8'd1 : 8'd1;
         iteration.soft_factor = adaptive_soft_factor(best, score, iteration.stable_depths,
             total_root_nodes, current_best_move_root_nodes);
-        if (busy && search_live) begin
+        // A stopped primary may have finished before normal publication arbitration.
+        if (interrupt_search) begin
+            iteration.tid = '0;
+            iteration.publish = search_thread_phase[0] == SEARCH_PHASE_DONE && !failed_window(ThreadID'(0));
+        end else if (busy && search_live) begin
             if (search_thread_phase[selected] == SEARCH_PHASE_TIME_CHECK) begin
                 iteration.timeout = elapsed_ms >= search_next_depth_ms;
                 iteration.restart = !iteration.timeout;

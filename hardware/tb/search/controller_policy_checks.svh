@@ -68,8 +68,8 @@
                 move_generation_defs::QUIET_LOW_BUCKET) == 8'(5),
             "LMR maximum base reduction clamps without wrapping");
         dut.master.search_completed_depth = 5'd2;
-        dut.master.previous_depth_best_move = make_move(Position'(8), Position'(16), PROMO_QUEEN);
-        dut.master.previous_depth_score = EvalScore'(100);
+        dut.master.search_completed_best_move = make_move(Position'(8), Position'(16), PROMO_QUEEN);
+        dut.master.search_completed_score = EvalScore'(100);
         #1;
         check(dut.iterations.adaptive_soft_factor(
                 make_move(Position'(9), Position'(17), PROMO_QUEEN), EvalScore'(100),

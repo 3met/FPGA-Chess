@@ -38,7 +38,7 @@ module tb_search_resources;
         .saved_return('0), .tt_policy('0), .eval_policy('0), .terminal_no_move('0),
         .iteration('0), .accepts('0), .root_start('0), .restart('0), .on_board('0), .on_eval('0),
         .on_direct('0), .on_pop('0), .on_terminal('0),
-        .phase_d(phase), .child_ready, .child_draw, .store_node(), .qsearch()
+        .phase_d(phase), .child_ready, .child_draw, .qsearch()
     );
 
     // Advance only after the input payload has settled.

@@ -121,11 +121,12 @@
       "hardware/rtl/engine/search/thread/search_thread_next_state.sv"
     ],
     "search-results-test": [
+      "hardware/rtl/common/memory/sync_read_simple_dual_port_ram.sv",
       "@search-nnue-updates",
       "hardware/rtl/engine/engine_defs.sv",
       "hardware/rtl/engine/pipelines/tt/tt_defs.sv",
       "hardware/rtl/engine/search/search_helpers.sv",
-      "hardware/rtl/engine/search/master/search_result_selector.sv"
+      "hardware/rtl/engine/search/master/search_result_tracker.sv"
     ],
     "search-controller": [
       "@board-update-pipeline",
@@ -139,7 +140,7 @@
       "hardware/rtl/engine/search/search_helpers.sv",
       "hardware/rtl/engine/engine_protocol_defs.sv",
       "hardware/rtl/engine/search/search_statistics.sv",
-      "hardware/rtl/engine/search/master/search_result_selector.sv",
+      "hardware/rtl/engine/search/master/search_result_tracker.sv",
       "hardware/rtl/engine/search/stack/search_stack.sv",
       "hardware/rtl/engine/search/master/search_iteration_controller.sv",
       "hardware/rtl/engine/search/master/search_master_fsm.sv",

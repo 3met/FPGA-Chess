@@ -134,9 +134,12 @@ module move_generation_pipeline #(
         && !(live_active[1] && live_thread[1] == noisy_cmd_thread)
         && (noisy_cmd == MOVE_GEN_VALIDATE_DIRECT || generation_start_ready[0]);
     assign noisy_cmd_ready = noisy_lane_cmd_ready && noisy_admit;
+    // Search issues at most one command per thread, so quiet admission can
+    // proceed independently of the noisy lane's pointer lookup.
     assign quiet_admit = !init_busy && !flush && !clear
         && !(live_active[0] && live_thread[0] == quiet_cmd_thread)
-        && !(noisy_cmd_valid && noisy_cmd_ready && noisy_cmd_thread == quiet_cmd_thread)
+        && (EXCLUSIVE_THREAD_ISSUE
+            || !(noisy_cmd_valid && noisy_cmd_ready && noisy_cmd_thread == quiet_cmd_thread))
         && generation_start_ready[1];
     assign quiet_cmd_ready = quiet_lane_cmd_ready && quiet_admit;
     assign history_update_ready = quiet_history_update_ready;
@@ -322,6 +325,8 @@ module move_generation_pipeline #(
     if (EXCLUSIVE_THREAD_ISSUE) begin : check_exclusive_thread_issue
         always @(posedge clk) begin
             if (rst_n && !clear && !flush) begin
+                assert (!(noisy_cmd_valid && quiet_cmd_valid && noisy_cmd_thread == quiet_cmd_thread))
+                    else $fatal(1, "exclusive thread issued noisy and quiet commands together");
                 for (int tid = 0; tid < THREAD_COUNT; tid++)
                     assert (!(pop_valid[tid] && starting_pop_node[tid]))
                         else $fatal(1, "exclusive thread issued generation and pop together");

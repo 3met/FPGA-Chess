@@ -17,10 +17,7 @@ module search_master_fsm #(
     input Move search_pending_move[0:THREAD_COUNT-1],
     input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
     input PlyIndex search_ply[0:THREAD_COUNT-1],
-    input SearchDepth search_thread_target_depth[0:THREAD_COUNT-1],
-    input Move search_thread_iteration_best_move[0:THREAD_COUNT-1],
-    input Move search_thread_iteration_ponder_move[0:THREAD_COUNT-1],
-    input EvalScore search_thread_iteration_score[0:THREAD_COUNT-1],
+    input SearchResultEntry completed_entry,
     input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
     input logic search_return_was_null[0:THREAD_COUNT-1],
     input logic search_pvs_research[0:THREAD_COUNT-1],
@@ -59,7 +56,9 @@ module search_master_fsm #(
     input logic root_setup_complete,
     input IterationResult iteration,
     input ThreadAccepts accepts[THREAD_COUNT],
-    input EngineControllerResponse stopped_result,
+    input logic result_busy,
+    input logic result_valid,
+    input SearchResultEntry result,
     input logic board_complete,
     input logic clk,
     input logic rst_n,
@@ -79,7 +78,6 @@ module search_master_fsm #(
     output SearchDepth search_completed_depth,
     output Move search_completed_best_move,
     output Move search_root_fallback_move,
-    output Move search_completed_ponder_move,
     output EvalScore search_completed_score,
     output logic kill_pending,
     output logic tt_clear,
@@ -94,9 +92,7 @@ module search_master_fsm #(
     output logic time_adaptive_start,
     output logic [3:0] pending_soft_factor,
     output logic pending_single_legal_move,
-    output Move previous_depth_best_move,
     output logic [7:0] best_move_stable_depths,
-    output EvalScore previous_depth_score,
     output NodeCountType total_root_nodes,
     output NodeCountType current_best_move_root_nodes,
     output logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch,
@@ -109,7 +105,7 @@ module search_master_fsm #(
     output logic perft_push,
     output logic perft_reverse,
     output logic initialize_search,
-    output logic [7:0] stop_reason,
+    output logic interrupt_search,
     output logic allow_partial,
     output logic reset_requested,
     output logic core_rst_n,
@@ -128,7 +124,7 @@ module search_master_fsm #(
     NodeCountType current_root_move_start_nodes;
     logic startup_active;
     SearchControllerState nnue_setup_return;
-    logic search_stopping;
+    logic search_stopping, accept_kill;
 
     // Only a quiescent accumulator and board pair may enter warm reset.
     logic reset_active = 1, reset_pending = 0;
@@ -208,14 +204,15 @@ module search_master_fsm #(
     assign search_live = state == CTRL_SEARCH_RUN && !nnue_draining && !search_stopping;
     assign initialize_search = state == CTRL_IDLE && req_valid && is_search_operation(req.operation)
         && requested_search_depth(req) < 8'(STACK_DEPTH);
-    assign stop_reason = req_valid && req.operation == ENGINE_CTRL_KILL ? ENGINE_END_KILLED
-        : search_node_stop_q ? ENGINE_END_NODE_LIMIT : ENGINE_END_TIME_LIMIT;
-    assign allow_partial = stop_reason != ENGINE_END_TIME_LIMIT;
+    assign accept_kill = req_valid && req_ready && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE;
+    assign interrupt_search = state == CTRL_SEARCH_RUN && (search_stopping || accept_kill);
+    // Hold the stop policy through the final scan, including a Kill during drain.
+    assign allow_partial = state != CTRL_SEARCH_DRAIN || resp_reg.end_reason != ENGINE_END_TIME_LIMIT;
     assign perft_push = state == CTRL_PERFT_PUSH_WAIT && board_wait_count == 0
         && !board_update_mover_in_check && int'(search_ply[0]) + 1 < int'(active_req.depth_limit);
     assign perft_reverse = state == CTRL_PERFT_REVERSE_WAIT && board_wait_count == 0;
 
-    // Coordinate commands, perft traversal and the primary result snapshot.
+    // Coordinate commands, perft traversal and the selected search response.
     always_ff @(posedge clk) begin
         if (!core_rst_n) begin
             kill_pending <= 1'b0;
@@ -242,7 +239,6 @@ module search_master_fsm #(
             search_completed_depth <= SearchDepth'(0);
             search_completed_best_move <= NULL_MOVE;
             search_root_fallback_move <= NULL_MOVE;
-            search_completed_ponder_move <= NULL_MOVE;
             search_completed_score <= EvalScore'(0);
             search_base_ms <= SearchTimeBase'(0);
             search_next_depth_ms <= TimeType'(0);
@@ -251,9 +247,7 @@ module search_master_fsm #(
             time_adaptive_start <= 1'b0;
             pending_soft_factor <= 4'(SOFT_FACTOR_DEFAULT);
             pending_single_legal_move <= 1'b0;
-            previous_depth_best_move <= NULL_MOVE;
             best_move_stable_depths <= 8'd0;
-            previous_depth_score <= EvalScore'(0);
             total_root_nodes <= NodeCountType'(0);
             current_best_move_root_nodes <= NodeCountType'(0);
             current_root_move_start_nodes <= NodeCountType'(0);
@@ -326,15 +320,12 @@ module search_master_fsm #(
                                     search_completed_depth <= SearchDepth'(0);
                                     search_completed_best_move <= NULL_MOVE;
                                     search_root_fallback_move <= NULL_MOVE;
-                                    search_completed_ponder_move <= NULL_MOVE;
                                     search_completed_score <= EvalScore'(0);
                                     search_nodes <= NodeCountType'(0);
                                     tt_age <= tt_age + TTAge'(1);
                                     pending_soft_factor <= 4'(SOFT_FACTOR_DEFAULT);
                                     pending_single_legal_move <= 1'b0;
-                                    previous_depth_best_move <= NULL_MOVE;
                                     best_move_stable_depths <= 8'd0;
-                                    previous_depth_score <= EvalScore'(0);
                                     total_root_nodes <= NodeCountType'(0);
                                     current_best_move_root_nodes <= NodeCountType'(0);
                                     current_root_move_start_nodes <= NodeCountType'(0);
@@ -532,19 +523,16 @@ module search_master_fsm #(
                         startup_active <= 1'b0;
                 end
 
-                // Publish only the primary thread. A stop overrides a same-edge iteration.
+                // Keep the primary PV and timing inputs available without waiting for a scan.
                 CTRL_SEARCH_RUN, CTRL_SEARCH_DRAIN: begin
                     time_adaptive_start <= iteration.start_timer;
                     if (iteration.timer_done) search_next_depth_ms <= allocated_next_depth_ms;
                     if (iteration.tid == 0) begin
                         if (iteration.publish) begin
-                            search_completed_depth <= search_thread_target_depth[0];
-                            search_completed_best_move <= search_thread_iteration_best_move[0];
-                            search_completed_ponder_move <= search_thread_iteration_ponder_move[0];
-                            search_completed_score <= search_thread_iteration_score[0];
-                            previous_depth_best_move <= search_thread_iteration_best_move[0];
+                            search_completed_depth <= completed_entry.depth;
+                            search_completed_best_move <= completed_entry.best_move;
+                            search_completed_score <= completed_entry.score;
                             best_move_stable_depths <= iteration.stable_depths;
-                            previous_depth_score <= search_thread_iteration_score[0];
                             pending_soft_factor <= iteration.soft_factor;
                             pending_single_legal_move <= search_stack_top[0].legal_move_count == 8'd1;
                         end
@@ -555,11 +543,7 @@ module search_master_fsm #(
                         end
                         if (iteration.finish || iteration.timeout) begin
                             resp_reg <= '0;
-                            resp_reg.best_move <= search_thread_iteration_best_move[0];
-                            resp_reg.ponder_move <= search_thread_iteration_ponder_move[0];
-                            resp_reg.score <= search_thread_iteration_score[0];
                             resp_reg.nodes_count <= search_nodes;
-                            resp_reg.completed_depth <= 8'(search_thread_target_depth[0]);
                             resp_reg.end_reason <= iteration.finish ? ENGINE_END_DEPTH_LIMIT : ENGINE_END_TIME_LIMIT;
                             state <= CTRL_SEARCH_DRAIN;
                         end
@@ -582,11 +566,25 @@ module search_master_fsm #(
                             && !saved_return[0].research && !search_return_was_null[0])
                         current_best_move_root_nodes <= total_root_nodes - current_root_move_start_nodes;
                     if (state == CTRL_SEARCH_RUN && search_stopping) begin
-                        resp_reg <= stopped_result;
+                        resp_reg <= '0;
+                        resp_reg.nodes_count <= search_nodes;
+                        resp_reg.end_reason <= search_node_stop_q ? ENGINE_END_NODE_LIMIT : ENGINE_END_TIME_LIMIT;
                         state <= CTRL_SEARCH_DRAIN;
                     end
-                    if (state == CTRL_SEARCH_DRAIN && nnue_quiescent)
+                    // A search can end without a candidate. Wait for freshness, not validity.
+                    if (state == CTRL_SEARCH_DRAIN && nnue_quiescent && !result_busy) begin
+                        if (is_search_operation(active_req.operation)) begin
+                            if (result_valid) begin
+                                resp_reg.best_move <= result.best_move;
+                                resp_reg.ponder_move <= result.ponder_move;
+                                resp_reg.score <= result.score;
+                                resp_reg.completed_depth <= 8'(result.depth);
+                            end else if (resp_reg.end_reason == ENGINE_END_TIME_LIMIT) begin
+                                resp_reg.best_move <= search_root_fallback_move;
+                            end
+                        end
                         state <= CTRL_FLUSH_RESPOND;
+                    end
                     if (state == CTRL_SEARCH_RUN && (reset_requested || kill_pending))
                         state <= CTRL_SEARCH_DRAIN;
                 end
@@ -606,10 +604,12 @@ module search_master_fsm #(
                 end
             endcase
             if (state == CTRL_FLUSH_RESPOND) kill_pending <= 1'b0;
-            if (req_valid && req_ready && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE) begin
+            if (accept_kill) begin
                 kill_pending <= 1'b1;
                 repetition_epoch <= repetition_epoch + 1'b1;
-                resp_reg <= stopped_result;
+                resp_reg <= '0;
+                resp_reg.end_reason <= ENGINE_END_KILLED;
+                if (is_search_operation(active_req.operation)) resp_reg.nodes_count <= search_nodes;
                 // Finish the scan, but never launch traversal when Kill is
                 // accepted on the same edge as the final square.
                 if (root_setup_complete

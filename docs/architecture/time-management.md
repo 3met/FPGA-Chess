@@ -8,12 +8,12 @@ Host time values and deadlines use `TimeType` in milliseconds. The allocator and
 
 Clock allocation reserves move overhead and derives a base budget from usable time, increment, and moves to go. A zero `movestogo` selects sudden-death allocation. The hard budget is capped by usable time and shared by all search threads.
 
-A hard timeout interrupts active search and returns the primary thread's last completed iteration. If no iteration has finished, hardware first proves a legal root move or establishes a terminal root, then returns without waiting for child evaluation. Fixed `movetime` bypasses adaptive allocation and uses the requested duration minus overhead, clamped at zero.
+A hard timeout interrupts active search and returns the deepest completed iteration across threads. If no iteration has finished, hardware first proves a legal root move or establishes a terminal root, then returns without waiting for child evaluation. Fixed `movetime` bypasses adaptive allocation and uses the requested duration minus overhead, clamped at zero.
 
 ## Adaptive Stopping
 
 After a completed primary iteration, the soft budget adjusts according to the best move's share of root nodes, move stability, and score drops. A single legal root move receives a shorter soft budget. The soft budget never exceeds the hard deadline.
 
-After each completed iteration, the primary thread starts another depth only if elapsed time is below the configured fraction of the capped soft budget. Helper threads do not control this decision or the published result.
+After each completed iteration, the primary thread starts another depth only if elapsed time is below the configured fraction of the capped soft budget. Helpers can supply the final result but do not control this decision.
 
 The [timer and budget allocator](../modules/time-management.md) operate independently. The [search controller](../modules/search-controller.md) enforces stopping and selects the result.

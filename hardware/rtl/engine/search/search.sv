@@ -88,16 +88,7 @@ module search #(
     // Perft borrows search context zero and tracks whether each ply starts a node.
 
     // Per-thread search context and shared-pipeline bookkeeping.
-    (* maxfan = 12, max_fanout = 12 *) Move search_best_move[0:THREAD_COUNT-1];
     Move search_ponder_move[0:THREAD_COUNT-1];
-    EvalScore search_root_best_score[0:THREAD_COUNT-1];
-    // A completed root child provides a legal fallback if the first iteration
-    // is interrupted before it can produce an atomic completed result.
-    logic search_root_has_completed_move[0:THREAD_COUNT-1];
-    // Root candidates are folded only after PVS/LMR recovery, so one bit is
-    // enough to retain whether the current best lies strictly inside the
-    // iteration's aspiration window rather than being only a score bound.
-    logic search_root_best_exact[0:THREAD_COUNT-1];
     NodeCountType search_nodes;
     NodeCountType search_thread_nodes[0:THREAD_COUNT-1];
     logic search_board_inflight[0:THREAD_COUNT-1];
@@ -152,19 +143,11 @@ module search #(
     SearchDepth search_completed_depth;
     Move search_completed_best_move;
     Move search_root_fallback_move;
-    Move search_completed_ponder_move;
     EvalScore search_completed_score;
     EvalScore search_thread_root_alpha[0:THREAD_COUNT-1];
     EvalScore search_thread_root_beta[0:THREAD_COUNT-1];
     AspirationDelta search_thread_aspiration_delta[0:THREAD_COUNT-1];
     logic search_thread_aspiration_active[0:THREAD_COUNT-1];
-    Move search_thread_iteration_best_move[0:THREAD_COUNT-1];
-    Move search_thread_iteration_ponder_move[0:THREAD_COUNT-1];
-    EvalScore search_thread_iteration_score[0:THREAD_COUNT-1];
-
-    logic [7:0] search_thread_completed_depth[0:THREAD_COUNT-1];
-    Move search_thread_completed_best_move[0:THREAD_COUNT-1];
-
     SearchThreadMask search_terminal_no_move_mask;
     SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1];
     ThreadCount search_active_thread_count;
@@ -343,9 +326,7 @@ module search #(
     TimeType allocated_hard_ms;
     logic [3:0] pending_soft_factor;
     logic pending_single_legal_move;
-    Move previous_depth_best_move;
     logic [7:0] best_move_stable_depths;
-    EvalScore previous_depth_score;
     NodeCountType total_root_nodes;
     NodeCountType current_best_move_root_nodes;
     logic search_board_issue_valid;
@@ -399,9 +380,12 @@ module search #(
     IterationResult iteration;
     ThreadActions actions[THREAD_COUNT];
     ThreadAccepts accepts[THREAD_COUNT];
-    EngineControllerResponse stopped_result;
-    logic [7:0] stop_reason;
-    logic allow_partial;
+    logic interrupt_search, allow_partial;
+    logic result_busy, result_valid;
+    SearchResultEntry result;
+    logic root_improved, partial_valid;
+    SearchThreadMask invalidate_partial;
+    SearchResultEntry partial_entry, completed_entry;
     logic reset_requested, core_rst_n;
     SearchStackEntry stack_parent;
     logic board_complete;
@@ -422,15 +406,43 @@ module search #(
         .req_valid, .req, .debug_stat_address, .debug_stat_value
     );
 
-    search_result_selector result_selector (
-        .active_req, .search_best_move, .search_ponder_move, .search_root_best_score,
-        .search_root_has_completed_move, .search_root_best_exact, .search_nodes,
-        .search_thread_target_depth, .search_completed_depth, .search_completed_best_move,
-        .search_root_fallback_move, .search_completed_ponder_move, .search_completed_score,
-        .search_thread_root_alpha, .search_thread_root_beta, .search_thread_aspiration_active,
-        .search_thread_iteration_best_move, .search_thread_iteration_ponder_move,
-        .search_thread_iteration_score, .search_thread_phase, .stopped_result, .stop_reason,
-        .allow_partial
+    // Snoop the accepted root fold before thread writeback. Drain work cannot change the result.
+    assign root_improved = search_live && !interrupt_search && accepts[return_tid].fold
+        && search_ply[return_tid] == 0 && !search_return_was_null[return_tid]
+        && !saved_return[return_tid].research && saved_return[return_tid].better;
+    assign partial_valid = root_improved && saved_return[return_tid].exact;
+    assign partial_entry = '{
+        best_move: search_return_move[return_tid],
+        ponder_move: search_return_ponder_move[return_tid],
+        score: saved_return[return_tid].score,
+        depth: search_thread_target_depth[return_tid]
+    };
+
+    // A finished thread holds its live root until publication. The return score
+    // also covers terminal nodes and cutoffs that bypass a TT store.
+    assign completed_entry = '{
+        best_move: search_stack_top[iteration.tid].best_move,
+        ponder_move: search_ponder_move[iteration.tid],
+        score: search_return_score[iteration.tid],
+        depth: search_thread_target_depth[iteration.tid]
+    };
+
+    // An improved bound supersedes the old candidate even though it cannot be published.
+    // Another thread can restart on the same edge.
+    always_comb begin
+        invalidate_partial = '0;
+        if (root_improved && !saved_return[return_tid].exact)
+            invalidate_partial[return_tid] = 1'b1;
+        if (iteration.restart || (interrupt_search && search_thread_phase[0] == SEARCH_PHASE_DONE))
+            invalidate_partial[iteration.tid] = 1'b1;
+    end
+
+    search_result_tracker results (
+        .clk, .rst_n(core_rst_n), .search_start(initialize_search),
+        .partial_valid, .partial_tid(return_tid), .partial_entry,
+        .completed_valid(iteration.publish), .completed_tid(iteration.tid), .completed_entry,
+        .invalidate_partial,
+        .allow_partial, .result_busy, .result_valid, .result
     );
 
     search_stack stack (
@@ -441,10 +453,11 @@ module search #(
     search_iteration_controller iterations (
         .active_req, .search_thread_target_depth, .search_max_depth, .search_completed_depth,
         .search_thread_root_alpha, .search_thread_root_beta, .search_thread_aspiration_delta,
-        .search_thread_aspiration_active, .search_thread_iteration_best_move,
-        .search_thread_iteration_score, .search_thread_phase, .elapsed_ms, .search_next_depth_ms,
-        .time_management_done, .previous_depth_best_move, .best_move_stable_depths,
-        .previous_depth_score, .total_root_nodes, .current_best_move_root_nodes, .search_live,
+        .search_thread_aspiration_active, .search_stack_top, .search_return_score,
+        .search_thread_phase, .elapsed_ms, .search_next_depth_ms,
+        .time_management_done, .previous_depth_best_move(search_completed_best_move), .best_move_stable_depths,
+        .previous_depth_score(search_completed_score), .total_root_nodes, .current_best_move_root_nodes,
+        .search_live, .interrupt_search,
         .iteration, .core_rst_n, .done_mask, .clk
     );
 
@@ -452,10 +465,9 @@ module search #(
         .state, .active_req, .active_board, .active_board_in_check,
         .active_zobrist_key, .active_pst_eval, .active_piece_count, .new_setup_index,
         .search_nodes, .search_pending_move,
-        .search_stack_top, .search_ply, .search_thread_target_depth, .search_max_depth,
+        .search_stack_top, .search_ply, .completed_entry, .search_max_depth,
         .search_completed_depth, .search_completed_best_move, .search_root_fallback_move,
-        .search_completed_ponder_move, .search_completed_score, .search_thread_iteration_best_move,
-        .search_thread_iteration_ponder_move, .search_thread_iteration_score, .search_thread_phase,
+        .search_completed_score, .search_thread_phase,
         .search_return_was_null, .search_pvs_research, .board_update_out,
         .board_update_zobrist_out, .board_update_pst_out, .board_update_piece_count_out,
         .board_update_mover_in_check, .board_update_side_in_check, .move_cmd_valid,
@@ -466,13 +478,14 @@ module search #(
         .tt_age, .timer_rst, .timer_run, .elapsed_ms, .search_base_ms, .search_next_depth_ms,
         .search_hard_ms, .time_management_cancel, .time_setup_start, .time_adaptive_start,
         .time_management_done, .allocated_base_ms, .allocated_next_depth_ms, .allocated_hard_ms,
-        .pending_soft_factor, .pending_single_legal_move, .previous_depth_best_move,
-        .best_move_stable_depths, .previous_depth_score, .total_root_nodes,
+        .pending_soft_factor, .pending_single_legal_move,
+        .best_move_stable_depths, .total_root_nodes,
         .current_best_move_root_nodes, .repetition_epoch,
         .repetition_init_start, .repetition_init_done, .repetition_history_reset,
         .repetition_history_write, .repetition_history_key, .nnue_quiescent, .nnue_draining, .board_result, .saved_return, .search_live,
         .search_running, .root_setup_complete, .perft_push, .perft_reverse,
-        .initialize_search, .iteration, .accepts, .stopped_result, .stop_reason, .allow_partial,
+        .initialize_search, .iteration, .accepts, .interrupt_search, .allow_partial,
+        .result_busy, .result_valid, .result,
         .reset_requested, .core_rst_n, .board_complete, .clk, .rst_n, .req_valid, .req_ready, .req,
         .resp_valid, .resp_ready, .resp
     );
@@ -507,6 +520,7 @@ module search #(
         .search_ply, .search_terminal_no_move_mask, .search_eval_is_stand_pat, .search_eval_is_rfp,
         .search_eval_is_futility, .terminal_result_valid_pipe, .terminal_result_thread_pipe,
         .terminal_result_score_pipe, .nnue_result,
+        .tt_lookup_resp_valid, .tt_lookup_resp,
         .search_tt_consume_valid, .search_tt_lookup_issue_thread, .search_tt_consume_thread,
         .search_tt_consume_response, .tt_policy, .eval_policy, .eval_tid, .terminal_tid,
         .search_running, .tt_rfp_eligible, .tt_null_eligible, .tt_history_required, .core_rst_n,
@@ -588,11 +602,8 @@ module search #(
             .THREAD_ID(t)
         ) context_regs (
             .state, .active_req, .active_board, .active_board_in_check, .active_zobrist_key,
-            .active_pst_eval, .active_piece_count, .search_best_move(search_best_move[t]),
+            .active_pst_eval, .active_piece_count,
             .search_ponder_move(search_ponder_move[t]),
-            .search_root_best_score(search_root_best_score[t]),
-            .search_root_has_completed_move(search_root_has_completed_move[t]),
-            .search_root_best_exact(search_root_best_exact[t]),
             .search_thread_nodes(search_thread_nodes[t]),
             .search_board_inflight(search_board_inflight[t]),
             .search_move_inflight(search_move_inflight[t]),
@@ -620,11 +631,6 @@ module search #(
             .search_thread_root_beta(search_thread_root_beta[t]),
             .search_thread_aspiration_delta(search_thread_aspiration_delta[t]),
             .search_thread_aspiration_active(search_thread_aspiration_active[t]),
-            .search_thread_iteration_best_move(search_thread_iteration_best_move[t]),
-            .search_thread_iteration_ponder_move(search_thread_iteration_ponder_move[t]),
-            .search_thread_iteration_score(search_thread_iteration_score[t]),
-            .search_thread_completed_depth(search_thread_completed_depth[t]),
-            .search_thread_completed_best_move(search_thread_completed_best_move[t]),
             .search_thread_phase(search_thread_phase[t]), .search_return_score(search_return_score[t]),
             .search_return_valid(search_return_valid[t]),
             .search_return_was_scout(search_return_was_scout[t]),

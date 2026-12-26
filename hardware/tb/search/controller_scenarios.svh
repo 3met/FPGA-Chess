@@ -498,17 +498,17 @@
             check(nnue_root_rebuild_count[idx] == 1,
                 $sformatf("%s thread %0d built its root exactly once", label, idx));
             if (dut.search_thread_phase[idx] == SEARCH_PHASE_DONE) begin
-                check(dut.search_thread_completed_depth[idx] == 8'd1,
+                check(dut.search_thread_target_depth[idx] == 8'd1,
                     $sformatf("%s thread %0d completed depth", label, idx));
                 check(dut.nnue_state_valid[idx],
                     $sformatf("%s thread %0d retained a valid root accumulator", label, idx));
-                check(!(dut.search_thread_completed_best_move[idx].from_pos == Position'(0)
-                        && dut.search_thread_completed_best_move[idx].to_pos == Position'(0)),
+                check(!(dut.search_stack_top[idx].best_move.from_pos == Position'(0)
+                        && dut.search_stack_top[idx].best_move.to_pos == Position'(0)),
                     $sformatf("%s thread %0d completed best move non-null found %0d->%0d",
                         label,
                         idx,
-                        dut.search_thread_completed_best_move[idx].from_pos,
-                        dut.search_thread_completed_best_move[idx].to_pos));
+                        dut.search_stack_top[idx].best_move.from_pos,
+                        dut.search_stack_top[idx].best_move.to_pos));
             end
         end
     endtask : run_scheduler_lifecycle_test
@@ -620,20 +620,17 @@
         // the deeper iteration itself completed.
         while (!(dut.search_completed_depth != 0
                 && dut.search_thread_phase[0] != SEARCH_PHASE_DONE
-                && dut.search_root_has_completed_move[0]
-                && dut.search_root_best_exact[0])
+                && dut.results.valid[0])
                 && completion_wait_cycles < 200_000) begin
             do_clock(1);
             completion_wait_cycles += 1;
         end
         check(dut.search_completed_depth != 0, {label, " completed an iteration before kill"});
-        check(dut.search_root_has_completed_move[0],
-            {label, " resolved a root child in the interrupted deeper iteration"});
-        check(dut.search_root_best_exact[0],
-            {label, " partial deeper root candidate is exact"});
-        partial_best_move = dut.search_best_move[0];
+        check(dut.results.valid[0] && dut.search_ply[0] == 0,
+            {label, " exact primary candidate written at the root"});
+        partial_best_move = dut.search_stack_top[0].best_move;
         partial_ponder_move = dut.search_ponder_move[0];
-        partial_score = dut.search_root_best_score[0];
+        partial_score = dut.search_stack_top[0].best_score;
         cached_depth = dut.search_completed_depth;
 
         kill_request.operation = ENGINE_CTRL_KILL;
@@ -728,12 +725,10 @@
         request.depth_limit = 8'd4;
         pulse_request(request, {label, " start"});
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-            check(is_null_move(dut.search_best_move[tid]),
-                $sformatf("%s thread %0d best move cleared", label, tid));
+            check(!dut.results.valid[2*tid] && !dut.results.valid[2*tid+1],
+                $sformatf("%s thread %0d result slots invalidated", label, tid));
             check(is_null_move(dut.search_ponder_move[tid]),
                 $sformatf("%s thread %0d ponder move cleared", label, tid));
-            check(dut.search_root_best_score[tid] == -MAX_EVAL_SCORE,
-                $sformatf("%s thread %0d root score cleared", label, tid));
         end
 
         kill_request.operation = ENGINE_CTRL_KILL;
@@ -929,6 +924,7 @@
         wait_response(label);
         check(!resp.error, {label, " no error"});
         check(is_null_move(resp.best_move), {label, " terminal root has no move"});
+        check(is_null_move(resp.ponder_move), {label, " terminal root has no reply"});
         check(resp.score == expected_score, {label, " terminal score"});
         check(resp.end_reason == ENGINE_END_TIME_LIMIT, {label, " end reason"});
     endtask : run_expired_terminal_search
@@ -995,6 +991,8 @@
                 // integration test small; all proof and search pipelines run.
                 dut.threads[0].context_regs.search_tt_validation_forced = 1'b1;
                 dut.threads[0].context_regs.search_tt_history_required = 1'b1;
+                // The injected deep hit replaces the captured response and its depth check.
+                dut.node_policy_pipeline.score_eligible[0] = 1'b1;
                 dut.threads[0].context_regs.search_tt_response.hit = 1'b1;
                 dut.threads[0].context_regs.search_tt_response.depth = TTDepth'(STACK_DEPTH - 1);
                 dut.threads[0].context_regs.search_tt_response.bound_type = TT_BOUND_UPPER;

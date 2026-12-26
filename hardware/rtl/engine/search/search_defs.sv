@@ -208,6 +208,19 @@ package search_defs;
         logic cutoff, validate, raises, unit_window;
     } NodePolicyResult;
 
+    // Only exact scores enter result memory. Only completed passes advance reported depth.
+    typedef struct packed {
+        Move best_move, ponder_move;
+        EvalScore score;
+        SearchDepth depth;
+    } SearchResultEntry;
+
+    typedef struct packed {
+        ThreadID tid;
+        logic completed;
+        SearchResultEntry entry;
+    } SearchResultWrite;
+
     // Iteration control decisions
     typedef struct packed {
         ThreadID tid;

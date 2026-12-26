@@ -16,7 +16,7 @@ The noisy/direct and quiet interfaces use independent ready/valid channels. Requ
 | `MOVE_GEN_GENERATE_NOISY` | Generate captures, en passant, and all promotions. |
 | `MOVE_GEN_GENERATE_QUIET` | Generate ordinary non-captures and standard castling. |
 
-Commands are variable latency. Completion is returned only after the final candidate has been classified and stored. The two class lanes may process different threads concurrently, and bucket pops may overlap generation. Generation commands for the same thread are serialized before acceptance so its memory has at most one writer; accepted generation never stalls for storage or reads.
+Commands are variable latency. Completion is returned only after the final candidate has been classified and stored. The two class lanes may process different threads concurrently, and bucket pops may overlap generation. Search guarantees exclusive issue per thread, so quiet admission can proceed independently of noisy admission. With exclusive issue disabled, the generator gives a simultaneous same-thread grant to the noisy lane first. Each thread has at most one active writer, and accepted generation never stalls for storage or reads.
 
 An attempted direct move is suppressed from later generation only after successful validation. Equality includes origin, destination, and promotion encoding so promotion choices remain distinct.
 

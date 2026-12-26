@@ -2,7 +2,7 @@
 
 ## Search Model
 
-Each hardware search thread runs an independent iterative-deepening alpha/beta search. Threads use Lazy SMP and cooperate through the transposition table; they do not synchronize at iteration boundaries. The primary thread publishes the engine result, while helper threads contribute TT information without delaying it.
+Each hardware search thread runs an independent iterative-deepening alpha/beta search. Threads use Lazy SMP and cooperate through the transposition table; they do not synchronize at iteration boundaries. The primary thread controls when search ends. The engine selects the thread with the greatest completed depth, breaking ties in favor of the lowest thread ID.
 
 Thread count, stack depth, search policy, and optional instrumentation are build parameters selected through layered per-FPGA engine and reusable search profiles. Search uses side-to-move point-of-view scores internally. The NNUE evaluator blends the two White-relative material/PST sums by total piece count, negates the blend for Black to move, adds the NNUE correction and returns the final static score.
 
@@ -12,7 +12,7 @@ Search combines iterative deepening, aspiration windows, principal variation sea
 
 Each depth after the first starts with an aspiration window around the previous completed score. Fail-low and fail-high results widen the window and retry.
 
-If a budget expires during an incomplete pass, the active root child is discarded because its score is not complete. A hard time limit rolls back to the primary thread's last completed depth; if none exists, hardware returns the first root move proved legal, with no searched score or ponder reply. An exhausted initial budget permits only enough work to prove a legal root move or establish a terminal root. Node limits and explicit kills may publish an exact resolved root candidate from the partial pass; bounds, aborted losing-mate results, and candidates that weaken a completed mate roll back to the preceding completed move, score, and principal-variation prefix. A fully resolved legal root move from a partial first iteration may be used for those non-time stops when no completed result exists. Completed results may include the second principal-variation move for UCI pondering.
+If a budget expires during an incomplete pass, the active root child is discarded because its score is not complete. A hard time limit returns the deepest completed iteration across threads; if none exists, hardware returns the first root move proved legal, with no searched score or ponder reply. An exhausted initial budget permits only enough work to prove a legal root move or establish a terminal root. Node limits and explicit kills may publish an exact resolved root candidate from the selected thread’s partial pass; bounds, aborted losing-mate results, and candidates that weaken a completed mate roll back to the preceding completed move, score, and principal-variation prefix. A legal root move with an exact score from a partial first iteration may be used for those non-time stops when no completed result exists. Completed results may include the second principal-variation move for UCI pondering.
 
 PVS searches the first legal move with the full window and later moves with a scout window, repeating a scout at full window when needed. LMR may first search eligible later moves at reduced depth; an alpha-raising reduced result is verified at full depth before it can affect the parent. The base reduction curve uses depth and legal move number. Before clamping the reduction to the available child depth, favorable noisy buckets and the highest-score quiet bucket receive one ply less reduction; all other buckets retain the base reduction. Low-history quiet moves remain last in move ordering, but a negative history score does not add a further reduction. Bucket adjustments do not change eligibility or full-depth verification. Ordinary futility uses the resulting predicted child depth.
 
@@ -28,7 +28,7 @@ Search nodes are counted when a speculative real move passes king-safety validat
 
 ## Thread State and Scheduling
 
-Each thread keeps its current board, incremental state, live node, iteration snapshot, phase, and in-flight flags. The board pipeline shares one RAM for frozen parents across threads. Shared board and node policy logic computes tagged decisions, while each thread applies its own accepted requests and completions. A shared iteration controller handles window retries and depth changes.
+Each thread keeps its current board, incremental state, live node, root ponder reply, phase, and in-flight flags. The thread holds the root node and return score stable until the iteration controller consumes them. The board pipeline shares one RAM for frozen parents across threads. Shared board and node policy logic computes tagged decisions, while each thread applies its own accepted requests and completions. A shared iteration controller handles window retries and depth changes.
 
 The controller schedules thread work across board update, move generation, NNUE evaluation, repetition checking, and TT lookup/store. Requests and responses carry routing metadata, allowing completions from different threads and subsystems to overlap safely. The orchestration contract is defined in [search-controller.md](../modules/search-controller.md).
 

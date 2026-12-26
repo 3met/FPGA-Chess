@@ -1,162 +1,253 @@
 `timescale 1ns/1ps
 
 import chess_defs::*;
+import chess_helpers::*;
 import engine_types::*;
 import engine_defs::*;
 import search_defs::*;
 
 module tb_search_results;
-    // Supply only the primary-thread snapshot fields read by the production helper.
     import search_helpers::*;
-    SearchDepth search_completed_depth, search_thread_target_depth[1];
-    Move search_completed_best_move, search_completed_ponder_move;
-    EvalScore search_completed_score;
-    NodeCountType search_nodes;
-    SearchThreadPhase search_thread_phase[1];
-    logic search_thread_aspiration_active[1];
-    EvalScore search_thread_iteration_score[1], search_thread_root_alpha[1], search_thread_root_beta[1];
-    Move search_thread_iteration_best_move[1], search_thread_iteration_ponder_move[1];
-    logic search_root_has_completed_move[1], search_root_best_exact[1];
-    Move search_best_move[1], search_ponder_move[1];
-    Move search_root_fallback_move;
-    EvalScore search_root_best_score[1];
-    EngineControllerResponse completed, iteration, partial, empty;
+    import engine_config::THREAD_COUNT;
+
+    logic clk = 0;
+    logic rst_n, search_start, allow_partial;
+    logic partial_valid, completed_valid;
+    logic [THREAD_COUNT-1:0] invalidate_partial;
+    ThreadID partial_tid, completed_tid;
+    SearchResultEntry partial_entry, completed_entry;
+    logic result_valid, result_busy;
+    SearchResultEntry result;
+    SearchResultEntry first, next_pass, candidate;
     `include "hardware/tb/checks.svh"
 
-    EngineControllerRequest active_req;
-    EngineControllerResponse stopped_result;
-    logic [7:0] stop_reason;
-    logic allow_partial;
-    search_result_selector #(.THREAD_COUNT(1)) dut (.*);
+    always #5 clk = !clk;
+    search_result_tracker dut (.*);
 
     // Use ordinary opening moves as distinct completed, iteration, and partial fixtures.
     function automatic Move make_move(input Position from_pos, input Position to_pos, input PromoType promo);
         return Move'({from_pos, to_pos, promo});
     endfunction
 
-    task automatic expect_response(
-        input logic active, input logic partial_allowed, input logic [7:0] reason,
-        input EngineControllerResponse expected, input string label
-    );
-        expected.end_reason = reason;
-        active_req = '0;
-        active_req.operation = active ? ENGINE_CTRL_SEARCH_DEPTH : ENGINE_CTRL_PERFT;
-        stop_reason = reason;
-        allow_partial = partial_allowed;
+    // Drive one edge and release all event strobes before the next one.
+    task automatic tick();
+        @(negedge clk);
+        search_start = 0;
+        partial_valid = 0;
+        completed_valid = 0;
+        invalidate_partial = 0;
         #1;
-        check(stopped_result === expected, label);
+    endtask
+
+    // Wait for a pass that includes all outstanding updates.
+    task automatic settle();
+        #1;
+        while (result_busy) tick();
     endtask
 
     initial begin
+        rst_n = 0;
+        allow_partial = 1;
+        search_start = 0;
+        partial_valid = 0;
+        completed_valid = 0;
+        invalidate_partial = 0;
+        partial_tid = 0;
+        completed_tid = 0;
+        tick();
+        rst_n = 1;
         check(partial_root_result_eligible(
-                5'd4, EvalScore'(40), 1'b1, 1'b1,
+                5'd4, EvalScore'(40), 1'b1,
                 make_move(Position'(12), Position'(28), PROMO_QUEEN), EvalScore'(60)),
             "partial deeper iteration accepts an exact resolved root candidate");
         check(!partial_root_result_eligible(
-                5'd4, EvalScore'(40), 1'b1, 1'b0,
-                make_move(Position'(12), Position'(28), PROMO_QUEEN), EvalScore'(60)),
-            "partial deeper iteration rejects an aspiration bound");
-        check(!partial_root_result_eligible(
-                5'd4, EvalScore'(40), 1'b1, 1'b1,
+                5'd4, EvalScore'(40), 1'b1,
                 make_move(Position'(12), Position'(28), PROMO_QUEEN), -MATE_THRESHOLD),
             "partial deeper iteration rejects an aborted losing mate");
         check(!partial_root_result_eligible(
-                5'd4, MATE_THRESHOLD + EvalScore'(10), 1'b1, 1'b1,
+                5'd4, MATE_THRESHOLD + EvalScore'(10), 1'b1,
                 make_move(Position'(12), Position'(28), PROMO_QUEEN),
                 MATE_THRESHOLD + EvalScore'(5)),
             "partial deeper iteration does not weaken a completed winning mate");
         check(partial_root_result_eligible(
-                5'd4, MATE_THRESHOLD + EvalScore'(10), 1'b1, 1'b1,
+                5'd4, MATE_THRESHOLD + EvalScore'(10), 1'b1,
                 make_move(Position'(12), Position'(28), PROMO_QUEEN),
                 MATE_THRESHOLD + EvalScore'(20)),
             "partial deeper iteration may improve a completed winning mate");
         check(!partial_root_result_eligible(
-                5'd4, -MATE_THRESHOLD, 1'b1, 1'b1,
+                5'd4, -MATE_THRESHOLD, 1'b1,
                 make_move(Position'(12), Position'(28), PROMO_QUEEN), EvalScore'(60)),
             "partial deeper iteration retains a completed loss without a proven win");
         check(partial_root_result_eligible(
-                5'd0, EvalScore'(0), 1'b1, 1'b0,
+                5'd0, EvalScore'(0), 1'b1,
                 make_move(Position'(12), Position'(28), PROMO_QUEEN), -MATE_THRESHOLD),
-            "partial first iteration returns its first fully searched legal move");
+            "partial first iteration accepts an exact legal move");
         check(!partial_root_result_eligible(
-                5'd0, EvalScore'(0), 1'b0, 1'b1,
+                5'd0, EvalScore'(0), 1'b0,
                 make_move(Position'(12), Position'(28), PROMO_QUEEN), EvalScore'(60)),
             "partial first iteration requires a fully searched root child");
         check(!partial_root_result_eligible(
-                5'd0, EvalScore'(0), 1'b1, 1'b1, NULL_MOVE, EvalScore'(60)),
+                5'd0, EvalScore'(0), 1'b1, NULL_MOVE, EvalScore'(60)),
             "partial first iteration rejects a null best move");
-        completed = EngineControllerResponse'('0);
-        completed.best_move = make_move(Position'(12), Position'(28), PROMO_QUEEN);
-        completed.ponder_move = make_move(Position'(50), Position'(34), PROMO_QUEEN);
-        completed.score = EvalScore'(40);
-        completed.completed_depth = 8'd2;
-        completed.nodes_count = NodeCountType'(99);
-        iteration = completed;
-        iteration.best_move = make_move(Position'(11), Position'(27), PROMO_QUEEN);
-        iteration.ponder_move = make_move(Position'(57), Position'(42), PROMO_QUEEN);
-        iteration.score = EvalScore'(60);
-        iteration.completed_depth = completed.completed_depth + 1'b1;
-        partial = completed;
-        partial.best_move = make_move(Position'(12), Position'(20), PROMO_QUEEN);
-        partial.ponder_move = make_move(Position'(51), Position'(35), PROMO_QUEEN);
-        partial.score = EvalScore'(50);
-        empty = EngineControllerResponse'('0);
-        empty.best_move = NULL_MOVE;
-        empty.ponder_move = NULL_MOVE;
-        empty.nodes_count = completed.nodes_count;
 
-        search_completed_depth = SearchDepth'(completed.completed_depth);
-        search_completed_best_move = completed.best_move;
-        search_completed_ponder_move = completed.ponder_move;
-        search_completed_score = completed.score;
-        search_nodes = completed.nodes_count;
-        search_thread_phase[0] = SEARCH_PHASE_READY;
-        search_thread_aspiration_active[0] = 1'b0;
-        search_thread_root_alpha[0] = EvalScore'(50);
-        search_thread_root_beta[0] = EvalScore'(70);
-        search_thread_target_depth[0] = SearchDepth'(iteration.completed_depth);
-        search_thread_iteration_best_move[0] = iteration.best_move;
-        search_thread_iteration_ponder_move[0] = iteration.ponder_move;
-        search_thread_iteration_score[0] = iteration.score;
-        search_root_has_completed_move[0] = 1'b1;
-        search_root_best_exact[0] = 1'b1;
-        search_root_fallback_move = NULL_MOVE;
-        search_best_move[0] = partial.best_move;
-        search_ponder_move[0] = partial.ponder_move;
-        search_root_best_score[0] = partial.score;
+        first = '{best_move: make_move(12, 28, PROMO_QUEEN), ponder_move: make_move(50, 34, PROMO_QUEEN),
+                  score: 40, depth: 2};
+        next_pass = '{best_move: make_move(11, 27, PROMO_QUEEN), ponder_move: make_move(57, 42, PROMO_QUEEN),
+                      score: 60, depth: 3};
+        candidate = '{best_move: make_move(12, 20, PROMO_QUEEN), ponder_move: make_move(51, 35, PROMO_QUEEN),
+                      score: 50, depth: 3};
 
-        // The same resolved candidate is publishable for Kill/nodes but not time.
-        expect_response(1, 0, ENGINE_END_TIME_LIMIT, completed, "time stop rolls back partial result");
-        expect_response(1, 1, ENGINE_END_NODE_LIMIT, partial, "node stop publishes exact partial PV without advancing depth");
-        expect_response(1, 1, ENGINE_END_KILLED, partial, "Kill publishes the same resolved partial PV");
-        search_thread_phase[0] = SEARCH_PHASE_DONE;
-        search_thread_aspiration_active[0] = 1'b1;
-        expect_response(1, 0, ENGINE_END_TIME_LIMIT, iteration, "completed pass on stop boundary takes precedence");
-        search_thread_iteration_score[0] = search_thread_root_alpha[0];
-        expect_response(1, 1, ENGINE_END_KILLED, completed, "failed-low pass retains completed result");
-        search_thread_iteration_score[0] = search_thread_root_beta[0];
-        expect_response(1, 1, ENGINE_END_NODE_LIMIT, completed, "failed-high pass retains completed result");
+        // A resolved first child can supply a move without claiming a completed depth.
+        partial_entry = candidate;
+        partial_valid = 1;
+        tick();
+        settle();
+        check(result_valid && result.best_move == candidate.best_move && result.depth == 0,
+            "first partial has no completed depth");
+        allow_partial = 0;
+        settle();
+        check(!result_valid, "time stop leaves first-iteration fallback to master");
+        allow_partial = 1;
+        completed_entry = first;
+        completed_valid = 1;
+        tick();
+        settle();
+        check(result_valid && result == first, "completed pass retires partial");
 
-        // First-iteration time stops have no result; non-time stops may use a resolved child.
-        search_thread_phase[0] = SEARCH_PHASE_READY;
-        search_completed_depth = SearchDepth'(0);
-        partial.completed_depth = 8'd0;
-        expect_response(1, 0, ENGINE_END_TIME_LIMIT, empty, "first-iteration time stop returns empty result");
-        expect_response(1, 1, ENGINE_END_NODE_LIMIT, partial, "first-iteration node stop publishes resolved child");
-        search_root_has_completed_move[0] = 1'b0;
-        expect_response(1, 1, ENGINE_END_KILLED, empty, "unfinished root child cannot become a result");
-        search_completed_depth = SearchDepth'(completed.completed_depth);
-        search_thread_phase[0] = SEARCH_PHASE_DONE;
-        search_thread_iteration_score[0] = iteration.score;
-        empty.nodes_count = NodeCountType'(0);
-        expect_response(0, 1, ENGINE_END_KILLED, empty, "non-search Kill discards stale search state");
+        // A deeper helper wins even when a shallower primary has a better score.
+        for (int t = 1; t < THREAD_COUNT; t++) begin
+            partial_tid = ThreadID'(t);
+            partial_valid = 1;
+            tick();
+            check(dut.valid[2*t] && dut.memory.mem[2*t] == candidate, "helper partial stored");
+            completed_tid = ThreadID'(t);
+            completed_entry = next_pass;
+            completed_entry.score = -10;
+            completed_valid = 1;
+            partial_tid = 0;
+            partial_valid = 1;
+            tick();
+            check(dut.valid[2*t+1] && !dut.valid[2*t] && dut.memory.mem[2*t+1] == completed_entry,
+                "helper completion wins simultaneous partial write");
+            check(!dut.valid[0], "colliding primary partial was dropped");
+        end
+        settle();
+        if (THREAD_COUNT > 1) begin
+            check(result_valid && result == completed_entry, "deeper helper wins regardless of score");
+            partial_tid = ThreadID'(1);
+            partial_entry = candidate;
+            partial_entry.depth = next_pass.depth + 1'b1;
+            partial_valid = 1;
+            tick();
+            settle();
+            check(result_valid && result.best_move == candidate.best_move
+                && result.ponder_move == candidate.ponder_move && result.score == candidate.score
+                && result.depth == next_pass.depth, "winning helper uses its own partial and completed depth");
+            allow_partial = 0;
+            settle();
+            check(result_valid && result == completed_entry, "time stop uses deepest completed result");
 
+            // The last pair in the scan must be compared before publishing.
+            completed_tid = 0;
+            completed_entry = next_pass;
+            completed_entry.score = -20;
+            completed_valid = 1;
+            tick();
+            settle();
+            check(result_valid && result == completed_entry, "primary wins equal-depth tie regardless of score");
+
+            // A missing primary entry cannot mask a valid helper at the end of a scan.
+            search_start = 1;
+            tick();
+            completed_tid = ThreadID'(THREAD_COUNT - 1);
+            completed_entry = next_pass;
+            completed_valid = 1;
+            tick();
+            settle();
+            check(result_valid && result == next_pass, "helper alone can publish a completed result");
+        end
+
+        // Restart with only primary data to exercise invalidation and collisions.
+        search_start = 1;
+        allow_partial = 1;
+        tick();
+        completed_tid = 0;
+        completed_entry = first;
+        completed_valid = 1;
+        partial_entry = candidate;
+        tick();
+        settle();
+        check(result_valid && result == first, "new search drops deeper results from prior scans");
+
+        // A late invalidation schedules a new pass while the old one publishes.
+        partial_tid = 0;
+        partial_valid = 1;
+        tick();
+        while (!(dut.read_pending && dut.read_addr == 0)) tick();
+        invalidate_partial[0] = 1'b1;
+        tick();
+        check(result_busy && result_valid && result.best_move == candidate.best_move,
+            "last-cycle update allows provisional publication and starts another pass");
+        settle();
+        check(result == first, "failed aspiration pass retains completed result");
+
+        partial_valid = 1;
+        tick();
+        settle();
+        check(result_valid && result.best_move == candidate.best_move
+            && result.ponder_move == candidate.ponder_move && result.score == candidate.score
+            && result.depth == first.depth, "node stop or Kill uses exact partial with completed depth");
+        // Continuous partial writes collide with the primary partial read every pass.
+        // Each pass should still publish the completed result and schedule another scan.
+        repeat (2) begin
+            do begin
+                partial_valid = 1;
+                tick();
+            end while (!(dut.read_pending && dut.read_addr == 0));
+            check(!dut.read_valid, "same-address write masks the returning RAM word");
+            partial_valid = 1;
+            tick();
+            check(result_busy && result_valid && result == first,
+                "colliding partial is skipped while the completed slot publishes");
+        end
+        settle();
+        check(result_valid && result.best_move == candidate.best_move,
+            "clean pass recovers the most recent partial");
+        allow_partial = 0;
+        settle();
+        check(result_valid && result == first, "time stop rolls back partial result");
+
+        // Replace a completed result during the same scan, then clear while reads are pending.
+        completed_tid = 0;
+        completed_valid = 1;
+        completed_entry = first;
+        tick();
+        completed_valid = 1;
+        completed_entry = next_pass;
+        tick();
+        settle();
+        check(result_valid && result == next_pass, "latest completion survives overlapping updates");
+        completed_valid = 1;
+        tick();
+        search_start = 1;
+        tick();
+        settle();
+        check(!result_valid && dut.valid == '0, "new search forgets dirty memory and pending reads");
+
+        completed_entry.best_move = NULL_MOVE;
+        completed_entry.ponder_move = NULL_MOVE;
+        completed_entry.depth = 0;
+        completed_valid = 1;
+        tick();
+        settle();
+        check(result_valid && is_null_move(result.best_move) && result.score == completed_entry.score,
+            "terminal root with null move is a valid result");
         finish_test();
     end
 
-    // Bound even an untimed fixture in case a future helper unexpectedly blocks.
+    // Bound stalled scans even when the generated thread pool is large.
     initial begin
-        #1000;
+        #100000;
         $fatal(1, "search result test timed out");
     end
 endmodule : tb_search_results

@@ -204,14 +204,11 @@ package search_helpers;
         return TT_BOUND_EXACT;
     endfunction : tt_bound_for_score
 
-    // A stopped first iteration may return any resolved legal move. Later
-    // iterations may publish only exact root candidates; losing-mate bounds and
-    // weakened completed mates roll back to the preceding iteration.
+    // Protect completed mate scores when considering an exact partial result.
     function automatic logic partial_root_result_eligible(
         input SearchDepth completed_depth,
         input EvalScore completed_score,
         input logic has_completed_move,
-        input logic best_exact,
         input Move best_move,
         input EvalScore best_score
     );
@@ -219,7 +216,7 @@ package search_helpers;
             return 1'b0;
         if (completed_depth == SearchDepth'(0))
             return 1'b1;
-        if (!best_exact || best_score <= -MATE_THRESHOLD)
+        if (best_score <= -MATE_THRESHOLD)
             return 1'b0;
         if (completed_score >= MATE_THRESHOLD)
             return best_score >= completed_score;

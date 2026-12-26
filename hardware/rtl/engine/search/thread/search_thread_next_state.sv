@@ -47,9 +47,10 @@ module search_thread_next_state #(
     output SearchThreadPhase phase_d,
     output logic child_ready,
     output logic child_draw,
-    output logic store_node,
     output logic qsearch
 );
+
+    logic store_node;
 
     // Join the two independent completions, including both on the same edge.
     assign child_ready = !search_tt_validation_pending &&

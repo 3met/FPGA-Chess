@@ -23,6 +23,8 @@ module node_policy_pipeline #(
     input logic search_eval_is_rfp[0:THREAD_COUNT-1],
     input logic search_eval_is_futility[0:THREAD_COUNT-1],
     input EvalScore nnue_result,
+    input logic tt_lookup_resp_valid,
+    input TTLookupResponse tt_lookup_resp,
     input logic search_tt_consume_valid,
     input ThreadID search_tt_lookup_issue_thread,
     input ThreadID search_tt_consume_thread,
@@ -130,14 +132,23 @@ module node_policy_pipeline #(
         tt_history_required = tt_history_validation_required(tid);
     end
 
-    // The request owner retains the TT response through speculative history validation.
+    // Capture depth and position checks alongside the response, before consume
+    // arbitration. The owner retains its node through speculative validation.
+    logic [THREAD_COUNT-1:0] score_eligible;
+    always_ff @(posedge clk) begin
+        if (tt_lookup_resp_valid)
+            score_eligible[tt_lookup_resp.thread_id] <=
+                tt_lookup_resp.depth >= search_remaining_depth(tt_lookup_resp.thread_id)
+                && tt_score_cutoff_eligible(tt_lookup_resp.thread_id);
+    end
+
+    // Validation status can change while the response is held.
     always_comb begin
         automatic ThreadID tid = search_tt_consume_thread;
         automatic TTLookupResponse hit = search_tt_consume_response;
         automatic EvalScore alpha = search_stack_top[tid].alpha;
         automatic EvalScore beta = search_stack_top[tid].beta;
-        automatic logic eligible = hit.hit && hit.depth >= search_remaining_depth(tid)
-            && tt_score_cutoff_eligible(tid);
+        automatic logic eligible = hit.hit && score_eligible[tid];
         automatic logic validate = search_tt_history_required[tid] && !search_tt_validation_passed[tid];
         tt_policy = '0;
         tt_policy.score = hit.score;
@@ -177,6 +188,10 @@ module node_policy_pipeline #(
     // No cutoff may bypass a required child-history proof.
     always_ff @(posedge clk) begin
         if (search_tt_consume_valid) begin
+            if (search_tt_consume_response.hit)
+                assert (score_eligible[search_tt_consume_thread]
+                    == (search_tt_consume_response.depth >= search_remaining_depth(search_tt_consume_thread)
+                        && tt_score_cutoff_eligible(search_tt_consume_thread)));
             assert (search_tt_history_required[search_tt_consume_thread]
                 == tt_history_validation_required(search_tt_consume_thread));
             if (tt_policy.cutoff && search_tt_history_required[search_tt_consume_thread])

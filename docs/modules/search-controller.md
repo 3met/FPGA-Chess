@@ -8,7 +8,7 @@ Start at [search.sv](../../hardware/rtl/engine/search/search.sv) for the wiring 
 
 | Directory | Responsibility |
 | --- | --- |
-| `master/` | The master FSM owns commands, position, stop and drain. `search_iteration_controller` handles aspiration and time decisions. `search_result_selector` chooses the primary result on a stop. |
+| `master/` | The master FSM owns commands, position, stop and drain. `search_iteration_controller` handles aspiration and time decisions. [`search_result_tracker`](../../hardware/rtl/engine/search/master/search_result_tracker.sv) selects the deepest result across threads. |
 | `master/time_management/` | `timer` counts elapsed milliseconds. `search_time_allocator` shares one iterative divider across budget requests. |
 | `thread/` | `search_thread` holds one live context. `search_thread_actions` decodes its requested operations. `search_thread_next_state` resolves phase changes from accepts and tagged completions. |
 | `scheduling/` | `search_scheduler` qualifies requests with resource availability, selects operands, forwards moves, and routes accepts. Each stalled lane uses a `search_arbiter` to retain its grant. |
@@ -65,13 +65,23 @@ Requests and responses use ready/valid handshakes. Each accepted operation produ
 
 The active board is canonical controller state between commands. Board operations use [board_update](board-update-pipeline.md) to update it and its incremental state. New Game restores the starting position and clears repetition context.
 
-Each thread keeps its live board, top node, phase, pending work, and iteration snapshot in registers. The master counts nodes across threads and publishes the primary result.
+Each thread keeps its live board, top node, phase, pending work, and root ponder reply in registers. The master counts nodes across threads and publishes the selected result.
 
 Reset drains accepted board and NNUE work before clearing ownership and valid bits. Existing per-thread boards and plies survive with the selected accumulator snapshots so serial setup can replace their features without reloading biases. Stack and response payloads initialize when their work is admitted; invalid pipeline tags and unused RAM contents need no clearing.
 
 A single synchronous simple dual-port RAM stores parent records at `thread_id * STACK_DEPTH + ply`. A legal descent or null push freezes the parent, including the original alpha used for TT bounds. Rejected moves, validation probes, and prunes leave the stack untouched. Reverse issue reads the parent while the board pipeline undoes the move. A read can overlap a write for another thread. Perft borrows thread zero.
 
-Each thread independently completes iterative-deepening passes. The shared iteration controller selects a completed pass, prioritizes the primary, and returns a retry, restart, timing request, or finish decision. Helpers park at the depth limit. Only the primary publishes results.
+Each thread independently completes iterative-deepening passes. The shared iteration controller selects a completed pass, prioritizes the primary, and returns a retry, restart, timing request, or finish decision. Helpers park at the depth limit. The primary controls when search finishes.
+
+## Result tracking
+
+A finished thread holds its live root until iteration writeback. Publication takes the best move from the root node, the reply from `search_ponder_move`, and the score from `search_return_score`. A root cutoff updates the move and reply together before publication. A terminal root with no legal moves retains the null move and reply and returns the terminal score, even when the TT store is skipped.
+
+Each thread has two RAM slots addressed by thread ID and a low bit that selects partial or completed. An exact root improvement writes the partial slot. An improved bound invalidates the earlier candidate without writing the bound. A successful iteration writes the completed slot and invalidates its partial result. A retry discards the partial result. Completed writes win collisions, so a simultaneous partial improvement is dropped without stalling search. A new search clears the validity bitmap and leaves the RAM contents untouched.
+
+Each write or effective invalidation triggers a scan. The reader publishes at the end of every pass and skips reads that collide with a write to the same address. Changes to memory or selection policy during a pass request one more scan. Published results are provisional while the reader is busy. The reader pairs each thread’s completed and partial slots, then selects the greatest completed depth. Descending thread order lets a lower thread ID replace the winner on a tie. A partial move uses its own thread’s completed depth, or zero if no iteration finished. The master retains immediate access to the completed primary move, score and depth for move ordering and time management.
+
+At a stop, the iteration controller checks any newly finished primary pass against its aspiration window before draining. The master records the stop reason and node count, then waits for both a clean scan and board/NNUE quiescence. An empty scan can complete without a valid result. The master supplies the legal fallback on a time stop if needed.
 
 The master requests initial budgets from the [time allocator](time-management.md) before root initialization. During adaptive allocation after a completed primary iteration, the elapsed timer continues to run and the master still enforces the hard deadline.
 
@@ -112,15 +122,15 @@ Move generation produces pseudo-legal candidates. The controller applies each ca
 
 Generation and move reads can overlap. Generation and direct-validation commands share lane arbitration; each thread accepts bucket pops through its own ready/valid channel independently of command selection. The controller initializes a node's move storage before descent and waits for parent generation to complete before a child can allocate move storage, descend, or reverse the parent. Generation payloads are preselected independently of request-valid decoding, and each pop uses its thread’s locally owned ply, keeping shared command selection out of the reader address path. Cancellation covers both generation and reads. Bucket ordering and storage ownership are defined in [move-generator.md](move-generator.md).
 
-TT moves pass through the same legality checks as generated moves. Retained TT responses complete child validation before entry-time pruning or evaluation can run, preserving the probed node's board, depth, and history context until the response is resolved. The controller enforces the root and repetition-sensitive cutoff restrictions described in [transposition-table.md](transposition-table.md).
+TT moves pass through the same legality checks as generated moves. When a response arrives, the node policy pipeline records whether its depth, ply, repetition history, and fifty-move horizon permit score reuse. Arbitration then selects this bit alongside the response. Bound checks and the current validation status still gate cutoffs. Retained TT responses complete child validation before entry-time pruning or evaluation can run, preserving the probed node's board, depth, and history context until the response is resolved. The controller enforces the root and repetition-sensitive cutoff restrictions described in [transposition-table.md](transposition-table.md).
 
 Perft uses the same generation, legality, and reversal paths but counts fixed-depth leaves instead of evaluating positions. During root setup, Kill lets the current scan finish and suppresses traversal, including when it arrives on the final square. Once traversal starts, cancellation restores thread zero's board and ply to the root matching its unchanged accumulator.
 
 ## Stops and Results
 
-Depth, node, and time limits are checked at safe search boundaries. Hard time limits return the last completed primary iteration, or a hardware-validated legal root move if no iteration finished. An exhausted initial budget waits only for root legality or a terminal result, without requiring child evaluation. Node limits and explicit kills may use a fully resolved root candidate from the interrupted iteration when it satisfies the result-selection rules in [search-design.md](../architecture/search-design.md); otherwise they return the completed result. A partial result does not advance the reported completed depth.
+Depth, node, and time limits are checked at safe search boundaries. Hard time limits return the deepest completed iteration across threads, or a hardware-validated legal root move if no iteration finished. An exhausted initial budget waits only for root legality or a terminal result, without requiring child evaluation. Node limits and explicit kills may use a fully resolved root candidate from the interrupted iteration when it satisfies the result-selection rules in [search-design.md](../architecture/search-design.md); otherwise they return the completed result. A partial result does not advance the reported completed depth.
 
-Completed primary iterations retain the best root move and its searched child reply as a two-move principal-variation prefix for UCI pondering. Repetition and 50-move draw shortcuts apply below the root; a completed root search with legal moves still selects one. A kill before root legality is established may have no result to publish. For pondering canceled before a ponderhit, the host accepts this empty completion for the client to discard; played searches retain strict move validation.
+Completed iterations retain the best root move and its searched child reply as a two-move principal-variation prefix for UCI pondering. Repetition and 50-move draw shortcuts apply below the root; a completed root search with legal moves still selects one. A kill before root legality is established may have no result to publish. For pondering canceled before a ponderhit, the host accepts this empty completion for the client to discard; played searches retain strict move validation.
 
 Kill stops new work and completes only after outstanding responses can no longer change the active operation. On the Kill acceptance cycle, board-operation suppression also suppresses its pipeline tag and thread-state admission, so drain never interprets an idle board result as a move. Accepted board results retain their aligned pruning classifications through drain, including after a time or node limit. A killed search selects and snapshots its result before completing.
 
