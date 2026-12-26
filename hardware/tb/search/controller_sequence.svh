@@ -115,10 +115,10 @@
             automatic int reduction;
             if (move_number < 2) move_number = 2;
             while (parent_depth < STACK_DEPTH - 1) begin
-                reduction = int'(dut.board_lane.policy.lmr_bucket_reduction(
-                    dut.board_lane.policy.lmr_reduction(dut.board_lane.policy.floor_log2_8(8'(parent_depth)),
-                        dut.board_lane.policy.floor_log2_8(8'(move_number))),
-                    8'(parent_depth), move_generator_defs::QUIET_LOW_BUCKET));
+                reduction = int'(dut.board_pipeline.policy.lmr_bucket_reduction(
+                    dut.board_pipeline.policy.lmr_reduction(dut.board_pipeline.policy.floor_log2_8(8'(parent_depth)),
+                        dut.board_pipeline.policy.floor_log2_8(8'(move_number))),
+                    8'(parent_depth), move_generation_defs::QUIET_LOW_BUCKET));
                 if (reduction > 0 && parent_depth - 1 - reduction > 0) break;
                 parent_depth++;
             end
@@ -180,7 +180,7 @@
         new_game();
         setup_qsearch_quiet_evasion_position();
         for (int entry = 0; entry < engine_config::HISTORY_ENTRY_COUNT; entry++)
-            dut.move_generator.quiet_history.history_table.history_ram.mem[entry] = 0;
+            dut.move_generation_pipeline.quiet_history.history_table.history_ram.mem[entry] = 0;
         run_qsearch_quiet_evasion_test("qsearch low-score quiet check evasion");
 
 
@@ -256,23 +256,23 @@
             automatic int bucket = int'(nnue_output_bucket(PieceCount'(3)));
             for (int row = bucket * NNUE_OUTPUT_MAC_CYCLES;
                     row < (bucket + 1) * NNUE_OUTPUT_MAC_CYCLES; row++)
-                dut.nnue_control.nnue_evaluator.output_weight_rows[row] = 0;
-            dut.nnue_control.nnue_evaluator.output_bias[bucket] = 0;
+                dut.nnue_pipeline.nnue_evaluator.output_weight_rows[row] = 0;
+            dut.nnue_pipeline.nnue_evaluator.output_bias[bucket] = 0;
             new_game();
             setup_kings_only();
             set_tile(WHITE_PAWN, Position'(8), "NNUE baseline white pawn a2");
             run_search_depth_record(8'd0, "NNUE baseline search",
                 baseline_move, baseline_score, baseline_nodes);
             for (int row = 0; row < NNUE_FEATURE_COUNT; row++)
-                dut.nnue_control.nnue_evaluator.load_feature(row, '0);
+                dut.nnue_pipeline.nnue_evaluator.load_feature(row, '0);
             // Every legal root move keeps the same pawn correction, including a pawn push.
             for (int square = 0; square < 64; square++)
-                dut.nnue_control.nnue_evaluator.load_feature(square, {NNUE_ACCUMULATOR_COUNT{2'b01}});
+                dut.nnue_pipeline.nnue_evaluator.load_feature(square, {NNUE_ACCUMULATOR_COUNT{2'b01}});
             for (int row = bucket * NNUE_OUTPUT_MAC_CYCLES;
                     row < (bucket + 1) * NNUE_OUTPUT_MAC_CYCLES; row++)
-                dut.nnue_control.nnue_evaluator.output_weight_rows[row] = {NNUE_OUTPUT_MAC_LANES{4'h1}};
+                dut.nnue_pipeline.nnue_evaluator.output_weight_rows[row] = {NNUE_OUTPUT_MAC_LANES{4'h1}};
             for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++)
-                dut.nnue_control.nnue_evaluator.load_bias(lane, 4'd2);
+                dut.nnue_pipeline.nnue_evaluator.load_bias(lane, 4'd2);
             // Replacing model RAM also replaces all accumulator images with
             // biases; reset their matching existing board contexts to empty.
             clear_contexts = 1'b1;
@@ -318,7 +318,7 @@
     // Model replacement in the fixture clears every matching saved position.
     for (genvar tid = 0; tid < THREAD_COUNT; tid++) begin : gen_model_reload
         always @(posedge clear_contexts) begin
-            dut.gen_thread[tid].context_regs.search_board <= '0;
-            dut.gen_thread[tid].context_regs.search_ply <= '0;
+            dut.threads[tid].context_regs.search_board <= '0;
+            dut.threads[tid].context_regs.search_ply <= '0;
         end
     end

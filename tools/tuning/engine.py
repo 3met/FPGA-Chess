@@ -238,7 +238,7 @@ def _quantized_weights(parameters: dict) -> dict:
 
 def _require_matching_rtl() -> None:
     """Reject model export if the training widths diverge from deployed RTL."""
-    rtl = (REPO_ROOT / "hardware/rtl/engine/nnue/nnue_defs.sv").read_text(encoding="utf-8")
+    rtl = (REPO_ROOT / "hardware/rtl/engine/pipelines/nnue/nnue_defs.sv").read_text(encoding="utf-8")
     expected = {
         "NNUE_OUTPUT_MAC_LANES": NNUE_OUTPUT_MAC_LANES,
         "NNUE_ACCUMULATOR_BITS": NNUE_ACCUMULATOR_BITS,

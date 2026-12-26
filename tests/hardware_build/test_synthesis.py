@@ -40,7 +40,7 @@ class EngineBuildConfigTests(unittest.TestCase):
         manifest = load_manifest()
         target = manifest["synthesis_targets"]["quartus-de1-soc"]
         original_id = deterministic_build_id(manifest, target)
-        source = Path("hardware/rtl/engine/search/pipelines/search_board_policy_pipeline.sv").resolve()
+        source = Path("hardware/rtl/engine/pipelines/board/board_policy.sv").resolve()
         read_bytes = Path.read_bytes
 
         def changed_source_bytes(path):
@@ -151,15 +151,15 @@ class QuartusReportTests(unittest.TestCase):
             self.assertIn("unspecified", output.getvalue())
 
     def test_timing_nodes_are_compacted_and_wrapped_at_hierarchy_boundaries(self):
-        node = "engine:engine|search:controller|move_generator:move_generator|move_generator_pipeline:noisy_pipeline|destination_mask[5]"
+        node = "engine:engine|search:controller|move_generation_pipeline:move_generation_pipeline|move_generation_lane:noisy_lane|destination_mask[5]"
 
         self.assertEqual(
             short_quartus_node(node),
-            "engine/controller/move_generator/noisy_pipeline/destination_mask[5]",
+            "engine/controller/move_generation_pipeline/noisy_lane/destination_mask[5]",
         )
         lines = wrap_timing_node(f"{node}|very_long_intermediate_hierarchy_level", "      from: ", "            ")
 
-        self.assertEqual(lines[0], "      from: engine/controller/move_generator/noisy_pipeline/destination_mask[5]")
+        self.assertEqual(lines[0], "      from: engine/controller/move_generation_pipeline/noisy_lane/destination_mask[5]")
         self.assertEqual(lines[1], "            very_long_intermediate_hierarchy_level")
         self.assertTrue(all(len(line) <= 88 for line in lines))
 

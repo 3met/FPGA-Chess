@@ -2,11 +2,11 @@
 import chess_defs::*;
 import engine_types::*;
 import chess_helpers::*;
-import board_update_pipeline_defs::*;
+import board_defs::*;
 import engine_defs::*;
 import search_defs::*;
 import search_config::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 

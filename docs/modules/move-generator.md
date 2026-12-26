@@ -1,6 +1,6 @@
-# Move Generator (`move_generator`)
+# Move Generator (`move_generation_pipeline`)
 
-`move_generator` produces ordered pseudo-legal moves through independent noisy/direct and quiet lanes. Ordinary king safety, pins, discovered checks, and en passant discovered checks are validated after `board_update_pipeline` applies a candidate. Castling origin, transit, and destination safety are checked during generation because they cannot be inferred from the final board alone.
+`move_generation_pipeline` produces ordered pseudo-legal moves through independent noisy/direct and quiet lanes. Ordinary king safety, pins, discovered checks, and en passant discovered checks are validated after `board_update` applies a candidate. Castling origin, transit, and destination safety are checked during generation because they cannot be inferred from the final board alone.
 
 ## RTL Organization
 

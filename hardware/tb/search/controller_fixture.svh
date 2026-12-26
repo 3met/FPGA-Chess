@@ -54,7 +54,7 @@
     int early_noisy_reads = 0, early_quiet_reads = 0;
     int early_child_preparations = 0, repaired_parents = 0;
     int early_child_search_requests = 0;
-    move_generator_defs::MoveBucketIndex last_read_bucket[THREAD_COUNT][STACK_DEPTH];
+    move_generation_defs::MoveBucketIndex last_read_bucket[THREAD_COUNT][STACK_DEPTH];
     bit tt_response_consume_seen;
     bit tt_response_buffered_consume_seen;
     bit multi_move_inflight_seen;
@@ -94,7 +94,7 @@
     int nnue_root_rebuild_count[0:THREAD_COUNT-1];
     int nnue_castle_request_count[0:THREAD_COUNT-1];
     bit lmr_bucket_check_pending[0:THREAD_COUNT-1];
-    move_generator_defs::MoveBucketIndex lmr_expected_bucket[0:THREAD_COUNT-1];
+    move_generation_defs::MoveBucketIndex lmr_expected_bucket[0:THREAD_COUNT-1];
     bit lmr_depth_check_pending[0:THREAD_COUNT-1];
     bit lmr_recovery_check_pending[0:THREAD_COUNT-1];
     bit lmr_full_tt_pending[0:THREAD_COUNT-1];

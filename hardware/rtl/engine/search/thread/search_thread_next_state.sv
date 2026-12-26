@@ -2,7 +2,7 @@
 import chess_defs::*;
 import engine_types::*;
 import search_defs::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 
 module search_thread_next_state #(
     parameter int THREAD_ID = 0

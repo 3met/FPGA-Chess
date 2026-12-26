@@ -2,7 +2,7 @@
 import chess_defs::*;
 import engine_types::*;
 import search_defs::*;
-import board_update_pipeline_defs::*;
+import board_defs::*;
 
 // Exercise a non-power-of-two pool with two competing helpers and a primary.
 module tb_search_resources;
@@ -33,7 +33,7 @@ module tb_search_resources;
         .on_repetition, .on_update, .repetition_resp_is_draw(draw_now), .repetition_resp_count('0),
         .search_board('0), .search_board_in_check('0), .search_stack_top('0), .search_ply('0),
         .search_return_was_null('0), .search_eval_is_futility('0),
-        .move_cmd(move_generator_defs::MOVE_GEN_GENERATE_NOISY), .move_cmd_resp_direct_valid('0),
+        .move_cmd(move_generation_defs::MOVE_GEN_GENERATE_NOISY), .move_cmd_resp_direct_valid('0),
         .move_pop_resp_found('0), .kill_pending('0), .nnue_quiescent('0), .board_result('0),
         .saved_return('0), .tt_policy('0), .eval_policy('0), .terminal_no_move('0),
         .iteration('0), .accepts('0), .root_start('0), .restart('0), .on_board('0), .on_eval('0),

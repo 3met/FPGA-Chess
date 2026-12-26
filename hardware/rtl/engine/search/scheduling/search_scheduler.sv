@@ -2,10 +2,10 @@
 import chess_defs::*;
 import engine_types::*;
 import chess_helpers::*;
-import board_update_pipeline_defs::*;
+import board_defs::*;
 import engine_defs::*;
 import search_defs::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
@@ -54,7 +54,7 @@ module search_scheduler #(
     input logic [11:0] history_update_pending_failed1[0:THREAD_COUNT-1],
     input logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1],
     input logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1],
-    input logic nnue_build_busy,
+    input logic nnue_eval_pending,
     input logic nnue_state_valid[0:THREAD_COUNT-1],
     input logic tt_store_bank_valid,
     input logic tt_store_bank,
@@ -273,7 +273,7 @@ module search_scheduler #(
         search_quiet_issue_valid = (search_live)
             && |search_quiet_mask;
         search_eval_issue_valid = (search_live)
-            && !nnue_build_busy
+            && !nnue_eval_pending
             && |search_eval_mask;
         search_tt_lookup_issue_valid = (search_live)
             && |search_tt_lookup_mask;

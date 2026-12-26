@@ -1,6 +1,6 @@
 # Transposition-Table Memory
 
-`tt_external_load_store` owns the engine-clock cache, request metadata, response assembly, and replacement policy. `tt_memory_cdc_bridge` owns exactly five asynchronous FIFOs and the memory-clock scheduler. The external controller implements the burst protocol without chess-specific replacement logic.
+`tt_pipeline` owns the engine-clock cache, request metadata, response assembly, and replacement policy. `tt_memory_cdc_bridge` owns exactly five asynchronous FIFOs and the memory-clock scheduler. The external controller implements the burst protocol without chess-specific replacement logic.
 
 ## Indexing and Layout
 

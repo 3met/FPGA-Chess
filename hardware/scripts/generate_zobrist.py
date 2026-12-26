@@ -9,8 +9,8 @@ from collections.abc import Iterable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TILE_REFERENCE_FILE = ROOT / "hardware" / "tb" / "board_update_pipeline" / "data" / "zobrist_tile_reference.hex"
-EP_REFERENCE_FILE = ROOT / "hardware" / "tb" / "board_update_pipeline" / "data" / "zobrist_ep_reference.hex"
+TILE_REFERENCE_FILE = ROOT / "hardware" / "tb" / "pipelines" / "board" / "data" / "zobrist_tile_reference.hex"
+EP_REFERENCE_FILE = ROOT / "hardware" / "tb" / "pipelines" / "board" / "data" / "zobrist_ep_reference.hex"
 RTL_OUT_FILE = ROOT / "hardware" / "rtl" / "engine" / "generated" / "zobrist_hash_pkg.sv"
 NETWORK_FILE = ROOT / "hardware" / "data" / "zobrist" / "hash_network.json"
 SIDE_KEY_SEED = "0"

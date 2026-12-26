@@ -4,11 +4,11 @@ import chess_defs::*;
 import engine_types::*;
 import evaluation_config::NNUE_ACCUMULATOR_COUNT;
 import chess_helpers::*;
-import board_update_pipeline_defs::*;
+import board_defs::*;
 import engine_defs::*;
 import engine_protocol_defs::*;
 import search_defs::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
 

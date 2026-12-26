@@ -1,6 +1,6 @@
 // Shared backing store for frozen parents. Active nodes live in the threads.
 import engine_types::*;
-import board_update_pipeline_defs::*;
+import board_defs::*;
 import search_defs::*;
 
 module search_stack #(

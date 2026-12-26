@@ -62,7 +62,7 @@ The `nnue-multiplier-vector` bench checks registered eight-product sums against 
 
 ```text
 vlib work/build/nnue-cyclone-v
-vlog -sv -work work/build/nnue-cyclone-v +define+FPGA_CHESS_CYCLONE_V hardware/rtl/engine/nnue/nnue_multiplier_vector.sv hardware/tb/nnue/tb_nnue_multiplier_vector.sv
+vlog -sv -work work/build/nnue-cyclone-v +define+FPGA_CHESS_CYCLONE_V hardware/rtl/engine/pipelines/nnue/nnue_multiplier_vector.sv hardware/tb/pipelines/nnue/tb_nnue_multiplier_vector.sv
 vsim -c -lib work/build/nnue-cyclone-v -L cyclonev_ver tb_nnue_multiplier_vector -do "run -all; quit -f"
 ```
 

@@ -12,7 +12,7 @@ The number of search threads and search stack depth are build parameters. Perft,
 
 The [board top level](../../hardware/rtl/boards/de1_soc/de1_soc.sv) selects a host transport, memory controller, clocks, and reset policy. The [engine](../modules/engine.md) accepts an ordered command byte stream and returns an ordered response byte stream. Both use ready/valid on the engine clock. Command parsing stays in the engine, so a transport adapter in `hardware/rtl/io/` only needs to preserve byte order, buffer stalls, and expose transport faults and reset requests to the board.
 
-Shared RAMs, FIFOs, clocking helpers, and the SDRAM controller live in `hardware/rtl/common/`. The TT clock-domain bridge lives with its request and response types in `hardware/rtl/engine/tt/`.
+Shared RAMs, FIFOs, clocking helpers, and the SDRAM controller live in `hardware/rtl/common/`. The TT clock-domain bridge lives with its request and response types in `hardware/rtl/engine/pipelines/tt/`.
 
 ## Major Blocks
 

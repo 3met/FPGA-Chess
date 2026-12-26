@@ -2,7 +2,7 @@
 
 import chess_defs::*;
 import engine_types::*;
-import board_update_pipeline_defs::*;
+import board_defs::*;
 import engine_defs::*;
 import engine_protocol_defs::*;
 

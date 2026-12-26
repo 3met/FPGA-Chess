@@ -3,10 +3,10 @@ package search_helpers;
     import chess_defs::*;
     import engine_types::*;
     import chess_helpers::*;
-    import board_update_pipeline_defs::*;
+    import board_defs::*;
     import engine_defs::*;
     import search_defs::*;
-    import move_generator_defs::*;
+    import move_generation_defs::*;
     import tt_defs::*;
 
     // Identify writes used to initialize a position.

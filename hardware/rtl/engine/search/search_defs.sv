@@ -51,9 +51,6 @@ package search_defs;
         SEARCH_PHASE_TIME_CHECK
     } SearchThreadPhase;
 
-    // NNUE setup and reversible updates
-    typedef enum logic [1:0] {SETUP_REMOVE, SETUP_ADD, SETUP_WAIT, SETUP_COPY} NnueSetupStep;
-
     // Metadata travels together while pending and in-flight ownership stays separate.
     typedef struct packed {
         PlyIndex child_ply;
@@ -126,7 +123,7 @@ package search_defs;
         PlyIndex repetition_start;
         SearchDepth remaining_depth;
         logic [7:0] legal_move_count;
-        move_generator_defs::MoveOrderState move_order_state;
+        move_generation_defs::MoveOrderState move_order_state;
         logic direct_attempted;
         logic has_legal;
         logic tt_checked;

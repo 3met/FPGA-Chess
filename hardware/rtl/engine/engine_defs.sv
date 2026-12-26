@@ -3,7 +3,7 @@ package engine_defs;
 
     import chess_defs::*;
     import engine_types::*;
-    import board_update_pipeline_defs::*;
+    import board_defs::*;
 
     // Search termination reasons are returned directly to the host.
     localparam logic [7:0] ENGINE_END_NORMAL      = 8'd0;

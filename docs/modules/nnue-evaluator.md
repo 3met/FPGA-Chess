@@ -2,6 +2,14 @@
 
 The evaluator keeps a circular set of two-perspective accumulator snapshots per search thread. Search orders each thread's updates and waits for completion before evaluating that thread. The evaluator returns a single side-to-move `EvalScore`. It converts the blended material/PST score to the perspective captured with the request, adds the NNUE correction at full precision, then clips the sum to the finite, non-mate range.
 
+## Search interface
+
+[nnue_pipeline](../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) owns root setup, round-robin selection of pending update plans and evaluation response routing. It uses [nnue_update_encoder](../../hardware/rtl/engine/pipelines/nnue/nnue_update_encoder.sv) to turn each plan into feature requests for one shared [nnue_evaluator](../../hardware/rtl/engine/pipelines/nnue/nnue_evaluator.sv).
+
+When the evaluator accepts the final feature, `nnue_plan_issued` marks the plan for `nnue_plan_thread` as in flight. The thread waits for `nnue_update_done_valid` with its thread ID before using the updated accumulator. During root setup, `nnue_setup_commit` records a completed copy or replacement. Only a replacement advances the square scan on commit. Unchanged squares advance without an update.
+
+The search scheduler selects evaluation requests. The pipeline holds a pending request until the evaluator accepts it, then queues the thread ID to route the in-order score back to search.
+
 ## Model and Parameters
 
 The selected evaluation model defines the accumulator node count per perspective, output bucket count, and piece-count mapping. `nnue_defs` exposes these generated constants alongside the vector multiplier width. The node count must be a multiple of the vector width. Training/export geometry must match the model, and build preparation rejects unsupported geometry.
@@ -22,7 +30,7 @@ The transformer uses two BRAM banks with two registered read ports each. The ban
 
 The row address omits the bank-select bit and skips the unreachable pawn end ranks. Each bank holds 24 pawn rows and 32 rows per other piece type for each relative color. Unused ports and unreachable pawn features select a dedicated zero row that model data cannot overwrite.
 
-An elastic input register separates search feature encoding from bank decoding and holds the next request during writeback. The controller emits move deltas with `combine` set. The evaluator collects their feature addresses and signs into bank slots until the final `complete` request. It then processes both perspectives as one ordered update. Setup combines at most one removed and one added feature per square. A completion marker performs no write and returns its thread ID after preceding transactions finish.
+An elastic input register separates search feature encoding from bank decoding and holds the next request during writeback. The NNUE pipeline emits move deltas with `combine` set. The evaluator collects their feature addresses and signs into bank slots until the final `complete` request. It then processes both perspectives as one ordered update. Setup combines at most one removed and one added feature per square. A completion marker performs no write and returns its thread ID after preceding transactions finish.
 
 `update_ready` means the evaluator can accept a request this cycle. `update_pipeline_empty` means no accepted update remains queued, partially collected or in progress. Between features of a capture the evaluator can be ready while the update pipeline is still occupied. Search checks this signal alongside outstanding evaluation and board work before resetting the pipeline through `rst_n`.
 

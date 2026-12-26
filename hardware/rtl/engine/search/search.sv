@@ -2,10 +2,10 @@
 
 import chess_defs::*;
 import engine_types::*;
-import board_update_pipeline_defs::*;
+import board_defs::*;
 import engine_defs::*;
 import search_defs::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
 
@@ -288,13 +288,11 @@ module search #(
     logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1];
     logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1];
 
-    logic nnue_build_busy;
-    logic nnue_roots_initialized, nnue_setup_copy_pending;
+    logic nnue_eval_pending;
+    logic nnue_roots_initialized, nnue_setup_commit;
     ThreadID nnue_root_init_thread;
     Position nnue_root_init_pos;
-    logic nnue_update_ready;
-    logic nnue_delta_update_valid;
-    NnueUpdateRequest nnue_delta_update_req;
+    logic nnue_plan_issued;
     logic nnue_update_done_valid;
     ThreadID nnue_update_done_thread;
     logic nnue_result_valid;
@@ -303,8 +301,7 @@ module search #(
     logic nnue_plan_pending[0:THREAD_COUNT-1];
     logic nnue_plan_inflight[0:THREAD_COUNT-1];
     SearchNnuePlan nnue_plan[0:THREAD_COUNT-1];
-    logic nnue_delta_busy;
-    ThreadID nnue_delta_thread;
+    ThreadID nnue_plan_thread;
 
     // Declare reset and cancellation before the first clocked process.
     logic kill_pending;
@@ -380,7 +377,6 @@ module search #(
 
     // One saturating counter per thread; slot selection reuses the existing ply.
     NnueSlot nnue_cached_reverses[THREAD_COUNT];
-    NnueSetupStep nnue_setup_step;
     Tile nnue_setup_new_tile;
     logic nnue_quiescent, nnue_draining;
 
@@ -487,23 +483,22 @@ module search #(
         .resp_valid, .resp_ready, .resp
     );
 
-    search_nnue_controller #(
+    nnue_pipeline #(
         .THREAD_COUNT(THREAD_COUNT)
-    ) nnue_control (
+    ) nnue_pipeline (
         .state, .active_board, .search_board_tag_valid_pipe, .search_board, .search_pst_eval,
-        .search_piece_count, .search_ply, .nnue_build_busy, .nnue_roots_initialized, .nnue_setup_copy_pending, .nnue_root_init_thread,
-        .nnue_root_init_pos, .nnue_update_ready,
-        .nnue_delta_update_valid, .nnue_delta_update_req,
-        .nnue_update_done_valid, .nnue_update_done_thread, .nnue_result_valid, .nnue_result, .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan, .nnue_delta_busy,
-        .nnue_delta_thread, .kill_pending, .search_eval_issue_valid, .search_eval_issue_thread,
-        .nnue_setup_step, .nnue_setup_new_tile, .nnue_quiescent, .nnue_draining, .board_result, .eval_tid, .search_running,
+        .search_piece_count, .search_ply, .nnue_eval_pending, .nnue_roots_initialized, .nnue_setup_commit, .nnue_root_init_thread,
+        .nnue_root_init_pos, .nnue_plan_issued, .nnue_plan_thread,
+        .nnue_update_done_valid, .nnue_update_done_thread, .nnue_result_valid, .nnue_result, .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan,
+        .kill_pending, .search_eval_issue_valid, .search_eval_issue_thread,
+        .nnue_setup_new_tile, .nnue_quiescent, .nnue_draining, .board_result, .eval_tid, .search_running,
         .root_setup_advance, .root_setup_complete, .initialize_search, .reset_requested,
         .core_rst_n, .board_complete, .clk, .req_valid, .req
     );
 
-    search_node_policy_pipeline #(
+    node_policy_pipeline #(
         .THREAD_COUNT(THREAD_COUNT)
-    ) node_policy (
+    ) node_policy_pipeline (
         .search_repetition_seen_before, .search_tt_validation_passed, .search_tt_validation_forced,
         .search_tt_history_required, .search_board, .search_board_in_check, .search_stack_top,
         .search_ply, .search_terminal_no_move_mask, .search_eval_is_stand_pat, .search_eval_is_rfp,
@@ -515,10 +510,10 @@ module search #(
         .clk
     );
 
-    search_board_pipeline #(
+    board_pipeline #(
         .THREAD_COUNT(THREAD_COUNT),
         .STACK_DEPTH(STACK_DEPTH)
-    ) board_lane (
+    ) board_pipeline (
         .state, .active_req, .search_tt_validation_pending, .search_board_tag_valid_pipe,
         .search_pending_move, .search_pending_move_bucket, .search_board, .search_board_in_check,
         .search_stack_top, .search_ply, .search_return_score, .search_pvs_research,
@@ -565,7 +560,7 @@ module search #(
         .move_history_update_failed_count, .history_update_pending, .history_update_pending_color,
         .history_update_pending_from, .history_update_pending_to, .history_update_pending_depth,
         .history_update_pending_failed0, .history_update_pending_failed1,
-        .history_update_pending_failed2, .history_update_pending_failed_count, .nnue_build_busy,
+        .history_update_pending_failed2, .history_update_pending_failed_count, .nnue_eval_pending,
         .nnue_state_valid, .tt_store_bank_valid, .tt_store_bank, .tt_lookup_req_valid, .tt_lookup_req_ready, .tt_lookup_req, .tt_lookup_resp_valid,
         .tt_lookup_resp, .tt_store_req_valid, .tt_store_req_ready, .tt_store_req, .tt_age,
         .search_board_issue_valid, .search_eval_issue_valid, .search_tt_consume_valid, .search_board_issue_is_null, .search_board_issue_thread, .search_eval_issue_thread, .search_tt_lookup_issue_thread, .search_tt_consume_thread, .search_tt_consume_response, .return_tid, .terminal_tid, .terminal_no_move, .search_live, .search_running, .accepts,
@@ -574,7 +569,7 @@ module search #(
 
     genvar t;
     generate
-    for (t = 0; t < THREAD_COUNT; t++) begin : gen_thread
+    for (t = 0; t < THREAD_COUNT; t++) begin : threads
         // Decode requested work from registered state before shared arbitration.
         search_thread_actions #(
             .THREAD_ID(t), .STACK_DEPTH(STACK_DEPTH)
@@ -664,16 +659,16 @@ module search #(
             .history_update_pending_failed1(history_update_pending_failed1[t]),
             .history_update_pending_failed2(history_update_pending_failed2[t]),
             .history_update_pending_failed_count(history_update_pending_failed_count[t]),
-            .nnue_roots_initialized, .nnue_setup_copy_pending, .nnue_root_init_thread,
-            .nnue_root_init_pos, .nnue_update_ready, .nnue_delta_update_valid, .nnue_delta_update_req,
+            .nnue_roots_initialized, .nnue_setup_commit, .nnue_root_init_thread,
+            .nnue_root_init_pos, .nnue_plan_issued, .nnue_plan_thread,
             .nnue_update_done_valid, .nnue_update_done_thread,
             .nnue_result_valid, .nnue_state_valid(nnue_state_valid[t]),
             .nnue_plan_pending(nnue_plan_pending[t]), .nnue_plan_inflight(nnue_plan_inflight[t]),
-            .nnue_plan(nnue_plan[t]), .nnue_delta_busy, .nnue_delta_thread, .kill_pending,
+            .nnue_plan(nnue_plan[t]), .kill_pending,
             .tt_lookup_resp_valid, .tt_lookup_resp, .search_board_issue_is_null, .repetition_epoch,
             .repetition_resp_valid, .repetition_resp_is_draw, .repetition_resp_thread,
             .repetition_resp_epoch, .repetition_resp_count,
-            .nnue_cached_reverses(nnue_cached_reverses[t]), .nnue_setup_step, .nnue_setup_new_tile,
+            .nnue_cached_reverses(nnue_cached_reverses[t]), .nnue_setup_new_tile,
             .nnue_quiescent, .board_result, .return_decision, .saved_return(saved_return[t]),
             .tt_policy, .eval_policy, .eval_tid, .terminal_no_move, .search_live, .search_running,
             .root_setup_advance, .perft_push, .perft_reverse, .initialize_search, .tt_rfp_eligible,
@@ -685,10 +680,10 @@ module search #(
     end
     endgenerate
 
-    repetition_checker #(
+    repetition_pipeline #(
         .THREAD_COUNT(THREAD_COUNT), .STACK_DEPTH(STACK_DEPTH),
         .ACTIVE_HISTORY_DEPTH(ACTIVE_REPETITION_DEPTH), .EPOCH_BITS(REPETITION_EPOCH_BITS)
-    ) repetition_checker_inst (
+    ) repetition_pipeline (
         .clk(clk), .rst_n(core_rst_n), .flush(state == CTRL_FLUSH_RESPOND),
         .active_history_reset(repetition_history_reset), .active_history_write(repetition_history_write),
         .active_history_key(repetition_history_key), .init_start(repetition_init_start),
@@ -703,7 +698,7 @@ module search #(
         .resp_is_draw(repetition_resp_is_draw)
     );
 
-    move_generator #(
+    move_generation_pipeline #(
         .THREAD_COUNT(THREAD_COUNT),
         .STACK_DEPTH(STACK_DEPTH),
         .HISTORY_DEFAULT_SCORE(HISTORY_DEFAULT_SCORE),
@@ -712,7 +707,7 @@ module search #(
         .QUIET_THRESHOLD_3(QUIET_THRESHOLD_3),
         .EXCLUSIVE_THREAD_ISSUE(1'b1),
         .ENABLE_STATS(ENABLE_SEARCH_STATS)
-    ) move_generator (
+    ) move_generation_pipeline (
         .clk(clk),
         .rst_n(core_rst_n),
         .clear(state == CTRL_NEW_CLEAR_START),
@@ -765,9 +760,9 @@ module search #(
 
     // TT transport resets with its external memory domain; NNUE draining
     // delays only controller ownership and position-dependent pipelines.
-    tt_external_load_store #(
+    tt_pipeline #(
         .ENTRY_COUNT(TT_ENTRY_COUNT)
-    ) tt_frontend (
+    ) tt_pipeline (
         .clk(clk), .rst_n(rst_n), .memory_clk(tt_memory_clk), .memory_rst_n(tt_memory_rst_n), .memory_ready(tt_memory_ready), .memory_error(tt_memory_error),
         .clear(tt_clear), .clear_busy(tt_clear_busy),
         .store_bank_valid(tt_store_bank_valid), .store_bank(tt_store_bank),

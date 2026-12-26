@@ -3,7 +3,7 @@ import chess_defs::*;
 import engine_types::*;
 import chess_helpers::*;
 import search_defs::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 import search_helpers::*;
 
 module search_thread_actions #(

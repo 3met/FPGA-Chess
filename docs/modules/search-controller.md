@@ -13,7 +13,19 @@ Start at [search.sv](../../hardware/rtl/engine/search/search.sv) for the wiring 
 | `thread/` | `search_thread` holds one live context. `search_thread_actions` decodes its requested operations. `search_thread_next_state` resolves phase changes from accepts and tagged completions. |
 | `scheduling/` | `search_scheduler` qualifies requests with resource availability, selects operands, forwards moves, and routes accepts. Each stalled lane uses a `search_arbiter` to retain its grant. |
 | `stack/` | One `search_stack` stores frozen parents for all threads. |
-| `pipelines/` | Board updates, descent and return policy, node policy, repetition requests, and NNUE updates and evaluation share tagged execution paths. |
+
+## Shared pipelines
+
+[Search](../../hardware/rtl/engine/search/) selects work and tracks thread state. Each directory under [pipelines](../../hardware/rtl/engine/pipelines/) contains the implementation of one shared resource, including any search-specific sequencing. The entry file, module and search instance all use `<directory>_pipeline`. Supporting modules use `<directory>_<function>`. Standalone benches follow the same layout under [hardware/tb/pipelines](../../hardware/tb/pipelines/).
+
+| Pipeline | Entry module | Responsibility |
+| --- | --- | --- |
+| Board | [board_pipeline](../../hardware/rtl/engine/pipelines/board/board_pipeline.sv) | Runs board updates alongside descent and return policy. |
+| Move generation | [move_generation_pipeline](../../hardware/rtl/engine/pipelines/move_generation/move_generation_pipeline.sv) | Generates and orders candidates. |
+| NNUE | [nnue_pipeline](../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) | Sequences accumulator updates and routes evaluation results. |
+| Node policy | [node_policy_pipeline](../../hardware/rtl/engine/pipelines/node_policy/node_policy_pipeline.sv) | Classifies node-entry results and pruning decisions. |
+| Repetition | [repetition_pipeline](../../hardware/rtl/engine/pipelines/repetition/repetition_pipeline.sv) | Checks position history. |
+| Transposition table | [tt_pipeline](../../hardware/rtl/engine/pipelines/tt/tt_pipeline.sv) | Handles lookups, stores and external memory traffic. |
 
 To trace a TT lookup, follow `actions[t].lookup` from [the thread decoder](../../hardware/rtl/engine/search/thread/search_thread_actions.sv) through [the scheduler](../../hardware/rtl/engine/search/scheduling/search_scheduler.sv). A pending transport response can block issue. When the TT accepts the request, `accepts[t].lookup` advances [the thread phase](../../hardware/rtl/engine/search/thread/search_thread_next_state.sv) to `SEARCH_PHASE_TT_WAIT` and [the thread registers](../../hardware/rtl/engine/search/thread/search_thread.sv) record the outstanding probe.
 
@@ -51,7 +63,7 @@ Requests and responses use ready/valid handshakes. Each accepted operation produ
 
 ## State Ownership
 
-The active board is canonical controller state between commands. Board operations use [board_update_pipeline](board-update-pipeline.md) to update it and its incremental state. New Game restores the starting position and clears repetition context.
+The active board is canonical controller state between commands. Board operations use [board_update](board-update-pipeline.md) to update it and its incremental state. New Game restores the starting position and clears repetition context.
 
 Each thread keeps its live board, top node, phase, pending work, and iteration snapshot in registers. The master counts nodes across threads and publishes the primary result.
 

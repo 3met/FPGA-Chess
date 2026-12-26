@@ -4,7 +4,7 @@ import engine_types::*;
 import engine_defs::*;
 import engine_protocol_defs::*;
 import search_defs::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 import tt_defs::*;
 
 module search_statistics #(

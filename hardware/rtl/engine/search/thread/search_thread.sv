@@ -5,7 +5,7 @@ import chess_helpers::*;
 import engine_defs::*;
 import search_defs::*;
 import search_config::*;
-import move_generator_defs::*;
+import move_generation_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
 import search_helpers::*;
@@ -50,17 +50,14 @@ module search_thread #(
     input logic move_history_update_ready,
     input ThreadID move_history_update_thread,
     input logic nnue_roots_initialized,
-    input logic nnue_setup_copy_pending,
+    input logic nnue_setup_commit,
     input ThreadID nnue_root_init_thread,
     input Position nnue_root_init_pos,
-    input logic nnue_update_ready,
-    input logic nnue_delta_update_valid,
-    input NnueUpdateRequest nnue_delta_update_req,
+    input logic nnue_plan_issued,
     input logic nnue_update_done_valid,
     input ThreadID nnue_update_done_thread,
     input logic nnue_result_valid,
-    input logic nnue_delta_busy,
-    input ThreadID nnue_delta_thread,
+    input ThreadID nnue_plan_thread,
     input logic kill_pending,
     input logic tt_lookup_resp_valid,
     input TTLookupResponse tt_lookup_resp,
@@ -71,7 +68,6 @@ module search_thread #(
     input ThreadID repetition_resp_thread,
     input logic [REPETITION_EPOCH_BITS-1:0] repetition_resp_epoch,
     input logic [1:0] repetition_resp_count,
-    input NnueSetupStep nnue_setup_step,
     input Tile nnue_setup_new_tile,
     input logic nnue_quiescent,
     input BoardPolicyResult board_result,
@@ -335,9 +331,9 @@ module search_thread #(
 
             // Serial root setup only replaces tiles after their features commit.
             if (state == CTRL_SEARCH_ROOT_INIT && nnue_root_init_thread == ID) begin
-                if (nnue_setup_step == SETUP_WAIT && nnue_update_done_valid) begin
+                if (nnue_setup_commit) begin
                     search_ply <= '0;
-                    if (!nnue_setup_copy_pending) search_board.tiles[nnue_root_init_pos] <= nnue_setup_new_tile;
+                    if (root_setup_advance) search_board.tiles[nnue_root_init_pos] <= nnue_setup_new_tile;
                 end
                 if (root_setup_advance && nnue_root_init_pos == Position'(63)) begin
                     search_board <= active_board;
@@ -465,8 +461,7 @@ module search_thread #(
                 end
 
                 // Retire accumulator ownership separately from repetition evidence.
-                if (nnue_delta_busy && nnue_delta_thread == ID && nnue_delta_update_valid &&
-                        nnue_update_ready && nnue_delta_update_req.complete)
+                if (nnue_plan_issued && nnue_plan_thread == ID)
                     nnue_plan_inflight <= 1'b1;
                 if (on_update) begin
 `ifndef SYNTHESIS

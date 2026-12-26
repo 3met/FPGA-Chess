@@ -127,11 +127,11 @@
                     tid, dut.search_thread_phase[tid], dut.search_ply[tid],
                     dut.search_stack_top[tid].move_order_state,
                     dut.search_generation_inflight[tid],
-                    dut.move_generator.reader.cache_valid[tid],
-                    dut.move_generator.reader.cache_ply[tid],
-                    dut.move_generator.reader.cache_state[tid].phase,
-                    dut.move_generator.reader.stage_valid[tid],
-                    dut.move_generator.reader.pointer_load_pending[tid]);
+                    dut.move_generation_pipeline.reader.cache_valid[tid],
+                    dut.move_generation_pipeline.reader.cache_ply[tid],
+                    dut.move_generation_pipeline.reader.cache_state[tid].phase,
+                    dut.move_generation_pipeline.reader.stage_valid[tid],
+                    dut.move_generation_pipeline.reader.pointer_load_pending[tid]);
         end
         check(resp_valid, {label, " response valid"});
         do_clock(1);
@@ -149,7 +149,7 @@
             nnue_metadata_clear &= dut.nnue_state_valid[tid];
         end
         check(nnue_metadata_clear, "new game drains NNUE plans and prepares valid start-position states");
-        check(dut.nnue_control.nnue_update_pipeline_empty && dut.nnue_control.nnue_eval_ready,
+        check(dut.nnue_pipeline.nnue_update_pipeline_empty && dut.nnue_pipeline.nnue_eval_ready,
             "new game leaves the NNUE datapath idle and ready");
     endtask : new_game
 
