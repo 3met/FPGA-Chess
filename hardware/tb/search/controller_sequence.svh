@@ -271,7 +271,7 @@
                 dut.nnue_control.nnue_evaluator.load_feature(row, '0);
             // Every legal root move keeps the same pawn correction, including a pawn push.
             for (int square = 0; square < 64; square++)
-                dut.nnue_control.nnue_evaluator.load_feature(square, {NNUE_ROW_BYTES{8'h55}});
+                dut.nnue_control.nnue_evaluator.load_feature(square, {NNUE_ACCUMULATOR_COUNT{2'b01}});
             for (int row = bucket * NNUE_OUTPUT_MAC_CYCLES;
                     row < (bucket + 1) * NNUE_OUTPUT_MAC_CYCLES; row++)
                 dut.nnue_control.nnue_evaluator.output_weight_rows[row] = {NNUE_OUTPUT_MAC_LANES{4'h1}};

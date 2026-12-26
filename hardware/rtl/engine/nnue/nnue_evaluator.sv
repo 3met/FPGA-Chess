@@ -39,12 +39,9 @@ module nnue_evaluator #(
     localparam int MEMORY_ROWS = STATE_THREAD_COUNT * STATE_ROWS * NNUE_CACHE_ENTRIES;
     localparam int ADDRESS_BITS = $clog2(MEMORY_ROWS);
     localparam int WEIGHT_BITS = NNUE_OUTPUT_MAC_LANES * NNUE_OUTPUT_WEIGHT_BITS;
-    localparam int PACKED_GROUPS = (NNUE_OUTPUT_MAC_LANES + 3) / 4;
-    localparam int PRODUCT_GROUPS = (PACKED_GROUPS + 1) / 2;
+    localparam int PRODUCT_GROUPS = (NNUE_OUTPUT_MAC_LANES + 7) / 8;
     localparam int TREE_LEAVES = 1 << $clog2(PRODUCT_GROUPS);
     typedef logic [ADDRESS_BITS-1:0] StateAddress;
-    typedef logic signed [7:0] OutputProduct;
-    typedef logic signed [9:0] ProductQuadSum;
     typedef logic signed [10:0] ProductGroupSum;
     typedef logic signed [$clog2(NNUE_OUTPUT_MAC_LANES)+7:0] PartialSum;
     typedef logic signed [3:0] FeatureSum;
@@ -177,9 +174,7 @@ module nnue_evaluator #(
         logic [NNUE_OUTPUT_BIAS_BITS-1:0] bias;
     } RowTag;
     RowTag read_tag, activation_tag, product_tag, sum_tag;
-    logic [NNUE_OUTPUT_MAC_LANES*4-1:0] activations_q;
-    wire [PACKED_GROUPS*32-1:0] products;
-    ProductQuadSum product_quads[PACKED_GROUPS];
+    logic [NNUE_OUTPUT_MAC_LANES*NNUE_ACTIVATION_BITS-1:0] activations_q;
     ProductGroupSum products_q[PRODUCT_GROUPS];
     PartialSum sum_tree[2*TREE_LEAVES];
     PartialSum partial_sum_q;
@@ -250,29 +245,13 @@ module nnue_evaluator #(
         end
     end
 
-    genvar group_index, lane_index;
-    generate
-        for (group_index = 0; group_index < PACKED_GROUPS; group_index++) begin : gen_products
-            wire [15:0] a, w;
-            for (lane_index = 0; lane_index < 4; lane_index++) begin : gen_lane
-                if (group_index*4 + lane_index < NNUE_OUTPUT_MAC_LANES) begin : gen_used
-                    assign a[lane_index*4 +: 4] = activations_q[(group_index*4+lane_index)*4 +: 4];
-                    assign w[lane_index*4 +: 4] = output_weight_q[(group_index*4+lane_index)*4 +: 4];
-                end else begin : gen_unused
-                    assign a[lane_index*4 +: 4] = '0;
-                    assign w[lane_index*4 +: 4] = '0;
-                end
-            end
-            nnue_packed_products multiplier (.activations(a), .weights(w),
-                .products(products[group_index*32 +: 32]));
-            // Reduce each DSP's four products before pairing adjacent DSPs.
-            assign product_quads[group_index] =
-                (ProductQuadSum'($signed(products[group_index*32 +: 8]))
-                    + ProductQuadSum'($signed(products[group_index*32+8 +: 8])))
-                + (ProductQuadSum'($signed(products[group_index*32+16 +: 8]))
-                    + ProductQuadSum'($signed(products[group_index*32+24 +: 8])));
-        end
-    endgenerate
+    // Each vector produces registered sums aligned with product_tag.
+    nnue_multiplier_vector #(.LANES(NNUE_OUTPUT_MAC_LANES)) multiplier (
+        .clk,
+        .activations(activations_q),
+        .weights(output_weight_q),
+        .partial_sums(products_q)
+    );
 
     // A balanced tree terminates at one registered partial sum per vector.
     always_comb begin
@@ -304,7 +283,7 @@ module nnue_evaluator #(
                 occupied[perspective] <= '0;
                 add_ports[perspective] <= '0;
                 for (int port_index = 0; port_index < 6; port_index++)
-                    bank_rows[perspective][port_index] <= '0;
+                    bank_rows[perspective][port_index] <= 9'(NNUE_ZERO_FEATURE_ROW);
             end
             eval_read_busy <= 1'b0;
             eval_row <= '0;
@@ -356,7 +335,7 @@ module nnue_evaluator #(
                             bank_rows[perspective][port_index] <= row;
                             add_ports[perspective][port_index] <= queued_update.add;
                         end else if (!collecting) begin
-                            bank_rows[perspective][port_index] <= '0;
+                            bank_rows[perspective][port_index] <= 9'(NNUE_ZERO_FEATURE_ROW);
                             add_ports[perspective][port_index] <= 1'b0;
                         end
                     end
@@ -434,16 +413,8 @@ module nnue_evaluator #(
             product_tag <= activation_tag;
             sum_tag <= product_tag;
             for (int lane = 0; lane < NNUE_OUTPUT_MAC_LANES; lane++) begin
-                activations_q[lane*4 +: 4] <= screlu(NnueAccumulator'(
+                activations_q[lane*NNUE_ACTIVATION_BITS +: NNUE_ACTIVATION_BITS] <= screlu(NnueAccumulator'(
                     state_read_q[lane*NNUE_ACCUMULATOR_BITS +: NNUE_ACCUMULATOR_BITS]));
-            end
-            // Register eight-product sums, sharing the reduction more evenly
-            // between stages and halving the remaining tree's leaf count.
-            for (int group_id = 0; group_id < PRODUCT_GROUPS; group_id++) begin
-                products_q[group_id] <=
-                    ProductGroupSum'(product_quads[group_id*2])
-                    + (group_id*2+1 < PACKED_GROUPS
-                        ? ProductGroupSum'(product_quads[group_id*2+1]) : ProductGroupSum'(0));
             end
             output_weight_q <= output_weight_read_q;
             partial_sum_q <= sum_tree[1];

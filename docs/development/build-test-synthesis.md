@@ -56,12 +56,12 @@ With the host and tuning dependencies installed, run all Python tests without in
 python -m unittest discover
 ```
 
-The `nnue-packed-products` bench exhausts the packed arithmetic through the portable wrapper. To check the Cyclone V implementation against ModelSim's installed `cyclonev_ver` library, run from the repository root:
+The `nnue-multiplier-vector` bench checks registered eight-product sums against scalar arithmetic for every combination of two adjacent lanes. To check the Cyclone V implementation against ModelSim's installed `cyclonev_ver` library, run from the repository root:
 
 ```text
 vlib work/build/nnue-cyclone-v
-vlog -sv -work work/build/nnue-cyclone-v +define+FPGA_CHESS_CYCLONE_V hardware/rtl/engine/nnue/nnue_packed_products.sv hardware/tb/nnue/tb_nnue_packed_products.sv
-vsim -c -lib work/build/nnue-cyclone-v -L cyclonev_ver tb_nnue_packed_products -do "run -all; quit -f"
+vlog -sv -work work/build/nnue-cyclone-v +define+FPGA_CHESS_CYCLONE_V hardware/rtl/engine/nnue/nnue_multiplier_vector.sv hardware/tb/nnue/tb_nnue_multiplier_vector.sv
+vsim -c -lib work/build/nnue-cyclone-v -L cyclonev_ver tb_nnue_multiplier_vector -do "run -all; quit -f"
 ```
 
 Compile source sets without running a testbench:

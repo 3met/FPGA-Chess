@@ -37,14 +37,14 @@
       "hardware/rtl/io/uart/uart_transmitter.sv",
       "hardware/rtl/io/uart/uart.sv"
     ],
-    "nnue-packed-products": [
-      "hardware/rtl/engine/nnue/nnue_packed_products.sv"
+    "nnue-multiplier-vector": [
+      "hardware/rtl/engine/nnue/nnue_multiplier_vector.sv"
     ],
     "nnue": [
       "@chess",
       "@engine-types",
       "hardware/rtl/engine/nnue/nnue_defs.sv",
-      "@nnue-packed-products",
+      "@nnue-multiplier-vector",
       "hardware/rtl/engine/nnue/nnue_evaluator.sv"
     ],
     "move-generator": [
@@ -265,10 +265,10 @@
       "testbench": "hardware/tb/move_generator/tb_move_generator.sv",
       "top": "tb_move_generator"
     },
-    "nnue-packed-products": {
-      "source_set": "nnue-packed-products",
-      "testbench": "hardware/tb/nnue/tb_nnue_packed_products.sv",
-      "top": "tb_nnue_packed_products"
+    "nnue-multiplier-vector": {
+      "source_set": "nnue-multiplier-vector",
+      "testbench": "hardware/tb/nnue/tb_nnue_multiplier_vector.sv",
+      "top": "tb_nnue_multiplier_vector"
     },
     "nnue": {
       "source_set": "nnue",

@@ -32,9 +32,11 @@ With `R = 2 * nodes_per_side / vector_width`, the minimum initiation interval is
 
 In parallel, material/PST scores interpolate from the two-king endgame value to the full-board first-phase value, using signed truncation. Reciprocal division runs through the same pipeline and remains aligned with its NNUE result.
 
-## Multiplier Packing
+## Multiplier Vector
 
-The Cyclone V wrapper groups two independent unsigned 18×18 multipliers into one DSP. Each multiplier computes `(a0 + 256*a1) * (abs(w0) + 256*abs(w1))`. Bits 7:0 and 23:16 hold the two magnitude products; each weight's sign is restored separately. The largest cross term is `2*15*8 = 240`, below 256, so it cannot carry into the high product. This gives four NNUE products per DSP. Other FPGA targets use equivalent inferred arithmetic.
+`nnue_multiplier_vector` accepts one vector of unsigned activations and signed weights per clock and registers one signed sum per eight lanes. The evaluator reduces these sums to one vector sum. The generic implementation infers a multiplier per lane, zero-extending each activation before signed multiplication.
+
+The Cyclone V implementation groups two independent unsigned 18×18 multipliers into one DSP. Each multiplier computes `(a0 + 256*a1) * (abs(w0) + 256*abs(w1))`. Bits 7:0 and 23:16 hold the two magnitude products; each weight's sign is restored separately. The largest cross term is `2*15*8 = 240`, below 256, so it cannot carry into the high product. This gives four NNUE products per DSP.
 
 ## Model Data
 

@@ -8,33 +8,23 @@ package nnue_defs;
     localparam int NNUE_CACHE_ENTRIES = rtl_config::NNUE_CACHE_ENTRIES;
     typedef logic [$clog2(NNUE_CACHE_ENTRIES)-1:0] NnueSlot;
 
-    localparam int NNUE_SIDE_COUNT = 2;
-    localparam int NNUE_PIECE_CATEGORY_COUNT = 6;
-    localparam int NNUE_FEATURE_COUNT = NNUE_SIDE_COUNT * NNUE_PIECE_CATEGORY_COUNT * 64;
+    localparam int NNUE_FEATURE_COUNT = 2 * 6 * 64;
     localparam int NNUE_ACCUMULATOR_COUNT = rtl_config::NNUE_ACCUMULATOR_COUNT;
     localparam int NNUE_FEATURE_WEIGHT_BITS = 2;
-    localparam int NNUE_FEATURE_ROW_BITS =
-        NNUE_ACCUMULATOR_COUNT * NNUE_FEATURE_WEIGHT_BITS;
-    localparam int NNUE_ROW_BYTES = NNUE_FEATURE_ROW_BITS / 8;
-    localparam int NNUE_STATE_VALUE_COUNT = NNUE_SIDE_COUNT * NNUE_ACCUMULATOR_COUNT;
+    localparam int NNUE_FEATURE_ROW_BITS = NNUE_ACCUMULATOR_COUNT * NNUE_FEATURE_WEIGHT_BITS;
+    localparam int NNUE_STATE_VALUE_COUNT = 2 * NNUE_ACCUMULATOR_COUNT;
     localparam int NNUE_ACTIVATION_BITS = 4;
-    localparam int NNUE_OUTPUT_INPUT_COUNT =
-        NNUE_SIDE_COUNT * NNUE_ACCUMULATOR_COUNT;
     localparam int NNUE_OUTPUT_WEIGHT_BITS = 4;
     localparam int NNUE_OUTPUT_BIAS_BITS = 6;
     // SCReLU is 0..15; retain every dot-product result before combining with PST.
-    localparam int NNUE_CORRECTION_NEGATIVE_BOUND =
-        NNUE_OUTPUT_INPUT_COUNT * 15 * (1 << (NNUE_OUTPUT_WEIGHT_BITS - 1));
-    localparam int NNUE_CORRECTION_POSITIVE_BOUND =
-        NNUE_OUTPUT_INPUT_COUNT * 15 * ((1 << (NNUE_OUTPUT_WEIGHT_BITS - 1)) - 1)
-        + (1 << NNUE_OUTPUT_BIAS_BITS) - 1;
+    localparam int NNUE_CORRECTION_NEGATIVE_BOUND = NNUE_STATE_VALUE_COUNT * 15 * (1 << (NNUE_OUTPUT_WEIGHT_BITS - 1));
+    localparam int NNUE_CORRECTION_POSITIVE_BOUND = NNUE_STATE_VALUE_COUNT * 15 * ((1 << (NNUE_OUTPUT_WEIGHT_BITS - 1)) - 1) + (1 << NNUE_OUTPUT_BIAS_BITS) - 1;
     localparam int NNUE_CORRECTION_BOUND =
         NNUE_CORRECTION_NEGATIVE_BOUND > NNUE_CORRECTION_POSITIVE_BOUND
         ? NNUE_CORRECTION_NEGATIVE_BOUND : NNUE_CORRECTION_POSITIVE_BOUND;
     typedef logic signed [$clog2(NNUE_CORRECTION_BOUND + 1):0] NnueCorrection;
     localparam int NNUE_OUTPUT_MAC_LANES = 256;
-    localparam int NNUE_OUTPUT_MAC_CYCLES =
-        (NNUE_OUTPUT_INPUT_COUNT + NNUE_OUTPUT_MAC_LANES - 1) / NNUE_OUTPUT_MAC_LANES;
+    localparam int NNUE_OUTPUT_MAC_CYCLES = (NNUE_STATE_VALUE_COUNT + NNUE_OUTPUT_MAC_LANES - 1) / NNUE_OUTPUT_MAC_LANES;
     localparam int NNUE_OUTPUT_BUCKET_COUNT = rtl_config::NNUE_OUTPUT_BUCKET_COUNT;
     typedef logic [(NNUE_OUTPUT_BUCKET_COUNT <= 1 ? 1 : $clog2(NNUE_OUTPUT_BUCKET_COUNT))-1:0] NnueOutputBucket;
 
@@ -63,9 +53,8 @@ package nnue_defs;
     );
         automatic Position oriented_square = (perspective == WHITE)
             ? piece_square : Position'(piece_square ^ 6'b111000);
-        automatic logic [3:0] category = piece.piece_color == perspective
-            ? 4'(piece.piece_type - PAWN)
-            : 4'(NNUE_PIECE_CATEGORY_COUNT + piece.piece_type - PAWN);
+        automatic logic [3:0] category = 4'(piece.piece_type - PAWN)
+            + (piece.piece_color == perspective ? 4'd0 : 4'd6);
         return NnueFeatureIndex'(int'(category) * 64 + int'(oriented_square));
     endfunction
 

@@ -35,8 +35,8 @@ module tb_search_nnue_update_encoder;
         SearchNnueUndo undo_record;
         Move entering_move;
         PlyIndex parent_ply;
-        int expected[NNUE_SIDE_COUNT][NNUE_FEATURE_COUNT];
-        int observed[NNUE_SIDE_COUNT][NNUE_FEATURE_COUNT];
+        int expected[2][NNUE_FEATURE_COUNT];
+        int observed[2][NNUE_FEATURE_COUNT];
         int request_count;
         int bank_reads[2][3];
         logic protocol_ok, features_ok;
@@ -116,7 +116,7 @@ module tb_search_nnue_update_encoder;
             expected[side][feature] = 0;
             observed[side][feature] = 0;
         end
-        for (int side = 0; side < NNUE_SIDE_COUNT; side++) begin
+        for (int side = 0; side < 2; side++) begin
             for (int square = 0; square < 64; square++) begin
                 if (before_board.tiles[square].piece_type != NULL_PIECE)
                     expected[side][nnue_feature_index(Position'(square),
@@ -215,7 +215,7 @@ module tb_search_nnue_update_encoder;
         check_bank_layout();
         thread_id = ThreadID'(THREAD_COUNT - 1);
         step = '0;
-        for (int color = 0; color < NNUE_SIDE_COUNT; color++)
+        for (int color = 0; color < 2; color++)
             for (int scenario = 0; scenario < 7; scenario++)
                 for (int promotion = 0; promotion < 4; promotion++)
                     if (promotion == 0 || scenario == 3 || scenario == 4)

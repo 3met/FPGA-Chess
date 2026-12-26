@@ -142,8 +142,8 @@ module tb_nnue_evaluator;
         eval_valid = 1;
         bucket = int'(nnue_output_bucket(PieceCount'(piece_count)));
         expected = bucket*7;
-        for (int lane = 0; lane < NNUE_OUTPUT_INPUT_COUNT; lane++) begin
-            automatic int state_lane = (lane + (turn == BLACK ? NNUE_ACCUMULATOR_COUNT : 0)) % NNUE_OUTPUT_INPUT_COUNT;
+        for (int lane = 0; lane < NNUE_STATE_VALUE_COUNT; lane++) begin
+            automatic int state_lane = (lane + (turn == BLACK ? NNUE_ACCUMULATOR_COUNT : 0)) % NNUE_STATE_VALUE_COUNT;
             expected += activation(reference_state[thread][state_lane])*weight_value(bucket,lane);
         end
         phase = piece_count <= 2 ? 0 : piece_count >= 32 ? 30 : piece_count-2;
@@ -178,7 +178,7 @@ module tb_nnue_evaluator;
         wait (update_idle);
         @(negedge clk);
         actual = dut.read_state(0, selected[0]);
-        for (int side = 0; side < NNUE_SIDE_COUNT; side++) begin
+        for (int side = 0; side < 2; side++) begin
             automatic NnueFeatureIndex feature = side == 0 ? req.white_feature : req.black_feature;
             for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++) begin
                 automatic int index = side*NNUE_ACCUMULATOR_COUNT + lane;
@@ -212,7 +212,7 @@ module tb_nnue_evaluator;
         for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++) dut.load_bias(lane, NNUE_ACCUMULATOR_BIAS_BITS'(bias_value(lane)));
         for (int bucket = 0; bucket < NNUE_OUTPUT_BUCKET_COUNT; bucket++) begin
             dut.output_bias[bucket] = 8'(bucket*7);
-            for (int lane = 0; lane < NNUE_OUTPUT_INPUT_COUNT; lane++)
+            for (int lane = 0; lane < NNUE_STATE_VALUE_COUNT; lane++)
                 dut.output_weight_rows[bucket*NNUE_OUTPUT_MAC_CYCLES+lane/NNUE_OUTPUT_MAC_LANES][(lane%NNUE_OUTPUT_MAC_LANES)*4 +: 4]
                     = 4'(weight_value(bucket,lane));
         end
@@ -334,7 +334,7 @@ module tb_nnue_evaluator;
                 dut.load_bias(lane, NNUE_ACCUMULATOR_BIAS_BITS'(
                     (1 << (NNUE_ACCUMULATOR_BITS-1))-1));
             dut.output_bias[bucket] = '0;
-            for (int lane = 0; lane < NNUE_OUTPUT_INPUT_COUNT; lane++)
+            for (int lane = 0; lane < NNUE_STATE_VALUE_COUNT; lane++)
                 dut.output_weight_rows[bucket*NNUE_OUTPUT_MAC_CYCLES+lane/NNUE_OUTPUT_MAC_LANES]
                     [(lane%NNUE_OUTPUT_MAC_LANES)*NNUE_OUTPUT_WEIGHT_BITS +: NNUE_OUTPUT_WEIGHT_BITS]
                         = NNUE_OUTPUT_WEIGHT_BITS'(weight);
@@ -343,7 +343,7 @@ module tb_nnue_evaluator;
             eval_turn = WHITE;
             eval_piece_count = 2;
             eval_pst = '0;
-            expected_result.push_back(NNUE_OUTPUT_INPUT_COUNT*15*weight);
+            expected_result.push_back(NNUE_STATE_VALUE_COUNT*15*weight);
             expected_pst.push_back(0);
             eval_valid = 1;
             @(negedge clk);
