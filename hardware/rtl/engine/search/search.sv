@@ -9,59 +9,64 @@ import move_generation_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
 
-// Standalone benches can instantiate smaller pools and exercise alternate move ordering.
 module search #(
-    parameter int CLOCK_FREQ = 100_000_000,
-    parameter int TT_ENTRY_COUNT = TT_EXTERNAL_ENTRY_COUNT,
-    parameter int ACTIVE_REPETITION_DEPTH = 100,
-    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
-    parameter int STACK_DEPTH = engine_config::STACK_DEPTH,
-    parameter int HISTORY_DEFAULT_SCORE = search_config::HISTORY_DEFAULT_SCORE,
-    parameter int QUIET_THRESHOLD_1 = search_config::QUIET_THRESHOLD_1,
-    parameter int QUIET_THRESHOLD_2 = search_config::QUIET_THRESHOLD_2,
-    parameter int QUIET_THRESHOLD_3 = search_config::QUIET_THRESHOLD_3,
-    parameter bit ENABLE_SEARCH_STATS = engine_config::ENABLE_SEARCH_STATS
+    parameter int CLOCK_FREQ = 100_000_000
 ) (
     input logic clk,
-    input logic tt_memory_clk,
-    input logic tt_memory_rst_n,
     input logic rst_n,
+
+    // Controller request
     input logic req_valid,
     output logic req_ready,
     input EngineControllerRequest req,
+
+    // Controller response
     output logic resp_valid,
     input logic resp_ready,
     output EngineControllerResponse resp,
+
+    // Debug statistics
     input logic [7:0] debug_stat_address,
     output logic [39:0] debug_stat_value,
+
+    // TT memory clock, reset and status
+    input logic tt_memory_clk,
+    input logic tt_memory_rst_n,
     input logic tt_memory_ready,
     input logic tt_memory_error,
+
+    // TT memory request
     output logic tt_mem_req_valid,
     input logic tt_mem_req_ready,
     output logic tt_mem_req_write,
     output TTWordAddress tt_mem_req_address,
     output TTBurstLength tt_mem_req_length,
+
+    // TT write data
     output logic tt_mem_write_valid,
     input logic tt_mem_write_ready,
     output logic [15:0] tt_mem_write_data,
     output logic tt_mem_write_last,
+
+    // TT read data
     input logic tt_mem_read_valid,
     output logic tt_mem_read_ready,
     input logic [15:0] tt_mem_read_data,
     input logic tt_mem_read_last,
+
+    // TT completion
     input logic tt_mem_done_valid,
     output logic tt_mem_done_ready,
     input logic tt_mem_done_error
 );
 
+    import engine_config::THREAD_COUNT;
+    import engine_config::STACK_DEPTH;
+
 `ifndef SYNTHESIS
     initial begin
         if (BOARD_UPDATE_PIPELINE_STAGE_CNT != 3)
             $fatal(1, "board policy and parent read require three board stages");
-        if (THREAD_COUNT < 1 || THREAD_COUNT > engine_config::THREAD_COUNT)
-            $fatal(1, "THREAD_COUNT must fit the global ThreadID width");
-        if (STACK_DEPTH < 1 || STACK_DEPTH > engine_config::STACK_DEPTH)
-            $fatal(1, "STACK_DEPTH must fit the global PlyIndex width");
         if (search_config::FUTILITY_MAXIMUM_DEPTH >= STACK_DEPTH)
             $fatal(1, "futility depth must fit the instantiated search stack");
     end
@@ -407,8 +412,7 @@ module search #(
     logic [THREAD_COUNT-1:0] done_mask;
 
     search_statistics #(
-        .THREAD_COUNT(THREAD_COUNT),
-        .ENABLE_SEARCH_STATS(ENABLE_SEARCH_STATS)
+        .ENABLE_SEARCH_STATS(engine_config::ENABLE_SEARCH_STATS)
     ) statistics (
         .state, .active_pst_eval, .search_tt_lookup_inflight, .search_thread_phase,
         .move_overflow_sticky, .move_stat_noisy_count, .move_stat_quiet_count,
@@ -418,9 +422,7 @@ module search #(
         .req_valid, .req, .debug_stat_address, .debug_stat_value
     );
 
-    search_result_selector #(
-        .THREAD_COUNT(THREAD_COUNT)
-    ) result_selector (
+    search_result_selector result_selector (
         .active_req, .search_best_move, .search_ponder_move, .search_root_best_score,
         .search_root_has_completed_move, .search_root_best_exact, .search_nodes,
         .search_thread_target_depth, .search_completed_depth, .search_completed_best_move,
@@ -431,17 +433,12 @@ module search #(
         .allow_partial
     );
 
-    search_stack #(
-        .THREAD_COUNT(THREAD_COUNT),
-        .STACK_DEPTH(STACK_DEPTH)
-    ) stack (
+    search_stack stack (
         .board_update_op, .board_update_thread_id, .board_update_ply, .stack_parent, .stack_write,
         .stack_tid, .stack_ply, .stack_data, .clk
     );
 
-    search_iteration_controller #(
-        .THREAD_COUNT(THREAD_COUNT)
-    ) iterations (
+    search_iteration_controller iterations (
         .active_req, .search_thread_target_depth, .search_max_depth, .search_completed_depth,
         .search_thread_root_alpha, .search_thread_root_beta, .search_thread_aspiration_delta,
         .search_thread_aspiration_active, .search_thread_iteration_best_move,
@@ -451,10 +448,7 @@ module search #(
         .iteration, .core_rst_n, .done_mask, .clk
     );
 
-    search_master_fsm #(
-        .THREAD_COUNT(THREAD_COUNT),
-        .STACK_DEPTH(STACK_DEPTH)
-    ) master (
+    search_master_fsm master (
         .state, .active_req, .active_board, .active_board_in_check,
         .active_zobrist_key, .active_pst_eval, .active_piece_count, .new_setup_index,
         .search_nodes, .search_pending_move,
@@ -483,22 +477,31 @@ module search #(
         .resp_valid, .resp_ready, .resp
     );
 
-    nnue_pipeline #(
-        .THREAD_COUNT(THREAD_COUNT)
-    ) nnue_pipeline (
-        .state, .active_board, .search_board_tag_valid_pipe, .search_board, .search_pst_eval,
-        .search_piece_count, .search_ply, .nnue_eval_pending, .nnue_roots_initialized, .nnue_setup_commit, .nnue_root_init_thread,
-        .nnue_root_init_pos, .nnue_plan_issued, .nnue_plan_thread,
-        .nnue_update_done_valid, .nnue_update_done_thread, .nnue_result_valid, .nnue_result, .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan,
-        .kill_pending, .search_eval_issue_valid, .search_eval_issue_thread,
-        .nnue_setup_new_tile, .nnue_quiescent, .nnue_draining, .board_result, .eval_tid, .search_running,
-        .root_setup_advance, .root_setup_complete, .initialize_search, .reset_requested,
-        .core_rst_n, .board_complete, .clk, .req_valid, .req
+    nnue_pipeline nnue_pipeline (
+        .clk, .core_rst_n,
+
+        .state, .search_running, .initialize_search,
+        .req_valid, .req,
+
+        .kill_pending, .reset_requested, .search_board_tag_valid_pipe,
+        .nnue_draining, .nnue_quiescent,
+
+        .search_board, .search_ply, .search_piece_count, .search_pst_eval,
+
+        .active_board,
+        .nnue_root_init_thread, .nnue_root_init_pos, .nnue_setup_new_tile,
+        .nnue_setup_commit, .root_setup_advance, .root_setup_complete, .nnue_roots_initialized,
+
+        .board_complete, .board_result,
+        .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan,
+        .nnue_plan_issued, .nnue_plan_thread,
+        .nnue_update_done_valid, .nnue_update_done_thread,
+
+        .search_eval_issue_valid, .search_eval_issue_thread, .nnue_eval_pending,
+        .nnue_result_valid, .eval_tid, .nnue_result
     );
 
-    node_policy_pipeline #(
-        .THREAD_COUNT(THREAD_COUNT)
-    ) node_policy_pipeline (
+    node_policy_pipeline node_policy_pipeline (
         .search_repetition_seen_before, .search_tt_validation_passed, .search_tt_validation_forced,
         .search_tt_history_required, .search_board, .search_board_in_check, .search_stack_top,
         .search_ply, .search_terminal_no_move_mask, .search_eval_is_stand_pat, .search_eval_is_rfp,
@@ -510,10 +513,7 @@ module search #(
         .clk
     );
 
-    board_pipeline #(
-        .THREAD_COUNT(THREAD_COUNT),
-        .STACK_DEPTH(STACK_DEPTH)
-    ) board_pipeline (
+    board_pipeline board_pipeline (
         .state, .active_req, .search_tt_validation_pending, .search_board_tag_valid_pipe,
         .search_pending_move, .search_pending_move_bucket, .search_board, .search_board_in_check,
         .search_stack_top, .search_ply, .search_return_score, .search_pvs_research,
@@ -530,9 +530,7 @@ module search #(
         .stack_ply, .stack_data, .clk
     );
 
-    search_scheduler #(
-        .THREAD_COUNT(THREAD_COUNT)
-    ) scheduler (
+    search_scheduler scheduler (
         .state, .active_req, .active_board, .active_zobrist_key, .active_pst_eval,
         .active_piece_count, .new_setup_index, .actions,
         .search_tt_response, .search_pending_move, .search_board, .search_board_in_check,
@@ -572,7 +570,7 @@ module search #(
     for (t = 0; t < THREAD_COUNT; t++) begin : threads
         // Decode requested work from registered state before shared arbitration.
         search_thread_actions #(
-            .THREAD_ID(t), .STACK_DEPTH(STACK_DEPTH)
+            .THREAD_ID(t)
         ) decode (
             .phase(search_thread_phase[t]), .node(search_stack_top[t]), .ply(search_ply[t]),
             .halfmove_clock(search_board[t].halfmove_clock), .in_check(search_board_in_check[t]),
@@ -681,8 +679,7 @@ module search #(
     endgenerate
 
     repetition_pipeline #(
-        .THREAD_COUNT(THREAD_COUNT), .STACK_DEPTH(STACK_DEPTH),
-        .ACTIVE_HISTORY_DEPTH(ACTIVE_REPETITION_DEPTH), .EPOCH_BITS(REPETITION_EPOCH_BITS)
+        .EPOCH_BITS(REPETITION_EPOCH_BITS)
     ) repetition_pipeline (
         .clk(clk), .rst_n(core_rst_n), .flush(state == CTRL_FLUSH_RESPOND),
         .active_history_reset(repetition_history_reset), .active_history_write(repetition_history_write),
@@ -699,14 +696,8 @@ module search #(
     );
 
     move_generation_pipeline #(
-        .THREAD_COUNT(THREAD_COUNT),
-        .STACK_DEPTH(STACK_DEPTH),
-        .HISTORY_DEFAULT_SCORE(HISTORY_DEFAULT_SCORE),
-        .QUIET_THRESHOLD_1(QUIET_THRESHOLD_1),
-        .QUIET_THRESHOLD_2(QUIET_THRESHOLD_2),
-        .QUIET_THRESHOLD_3(QUIET_THRESHOLD_3),
         .EXCLUSIVE_THREAD_ISSUE(1'b1),
-        .ENABLE_STATS(ENABLE_SEARCH_STATS)
+        .ENABLE_STATS(engine_config::ENABLE_SEARCH_STATS)
     ) move_generation_pipeline (
         .clk(clk),
         .rst_n(core_rst_n),
@@ -760,9 +751,7 @@ module search #(
 
     // TT transport resets with its external memory domain; NNUE draining
     // delays only controller ownership and position-dependent pipelines.
-    tt_pipeline #(
-        .ENTRY_COUNT(TT_ENTRY_COUNT)
-    ) tt_pipeline (
+    tt_pipeline tt_pipeline (
         .clk(clk), .rst_n(rst_n), .memory_clk(tt_memory_clk), .memory_rst_n(tt_memory_rst_n), .memory_ready(tt_memory_ready), .memory_error(tt_memory_error),
         .clear(tt_clear), .clear_busy(tt_clear_busy),
         .store_bank_valid(tt_store_bank_valid), .store_bank(tt_store_bank),

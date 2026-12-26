@@ -71,24 +71,43 @@ module engine #(
         .CLOCK_FREQ(CLOCK_FREQ)
     ) controller (
         .clk(clk),
-        .tt_memory_clk(tt_memory_clk), .tt_memory_rst_n(tt_memory_rst_n),
         .rst_n(rst_n),
+
         .req_valid(controller_req_valid),
         .req_ready(controller_req_ready),
         .req(controller_req),
+
         .resp_valid(controller_resp_valid),
         .resp_ready(controller_resp_ready),
         .resp(controller_resp),
+
         .debug_stat_address(debug_stat_address),
         .debug_stat_value(debug_stat_value),
-        .tt_memory_ready(tt_memory_ready), .tt_memory_error(tt_memory_error),
-        .tt_mem_req_valid(tt_mem_req_valid), .tt_mem_req_ready(tt_mem_req_ready),
-        .tt_mem_req_write(tt_mem_req_write), .tt_mem_req_address(tt_mem_req_address), .tt_mem_req_length(tt_mem_req_length),
-        .tt_mem_write_valid(tt_mem_write_valid), .tt_mem_write_ready(tt_mem_write_ready),
-        .tt_mem_write_data(tt_mem_write_data), .tt_mem_write_last(tt_mem_write_last),
-        .tt_mem_read_valid(tt_mem_read_valid), .tt_mem_read_ready(tt_mem_read_ready),
-        .tt_mem_read_data(tt_mem_read_data), .tt_mem_read_last(tt_mem_read_last),
-        .tt_mem_done_valid(tt_mem_done_valid), .tt_mem_done_ready(tt_mem_done_ready), .tt_mem_done_error(tt_mem_done_error)
+
+        .tt_memory_clk(tt_memory_clk),
+        .tt_memory_rst_n(tt_memory_rst_n),
+        .tt_memory_ready(tt_memory_ready),
+        .tt_memory_error(tt_memory_error),
+
+        .tt_mem_req_valid(tt_mem_req_valid),
+        .tt_mem_req_ready(tt_mem_req_ready),
+        .tt_mem_req_write(tt_mem_req_write),
+        .tt_mem_req_address(tt_mem_req_address),
+        .tt_mem_req_length(tt_mem_req_length),
+
+        .tt_mem_write_valid(tt_mem_write_valid),
+        .tt_mem_write_ready(tt_mem_write_ready),
+        .tt_mem_write_data(tt_mem_write_data),
+        .tt_mem_write_last(tt_mem_write_last),
+
+        .tt_mem_read_valid(tt_mem_read_valid),
+        .tt_mem_read_ready(tt_mem_read_ready),
+        .tt_mem_read_data(tt_mem_read_data),
+        .tt_mem_read_last(tt_mem_read_last),
+
+        .tt_mem_done_valid(tt_mem_done_valid),
+        .tt_mem_done_ready(tt_mem_done_ready),
+        .tt_mem_done_error(tt_mem_done_error)
     );
 
 endmodule : engine

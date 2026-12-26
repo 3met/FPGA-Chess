@@ -87,7 +87,7 @@ module node_policy_pipeline #(
         automatic SearchDepth reduction = depth < SearchDepth'(NULL_DEEP_DEPTH_THRESHOLD)
             ? SearchDepth'(NULL_SHALLOW_REDUCTION) : SearchDepth'(NULL_DEEP_REDUCTION);
         automatic logic [7:0] halfmove_depth_sum;
-        // halfmove + null_child_depth + 1 < 100 is equivalent to this
+        // halfmove + null_child_depth + 1 < FIFTY_MOVE_PLIES is equivalent to this
         // single-adder form because null_child_depth = depth - 1 - reduction.
         halfmove_depth_sum = {1'b0, search_board[thread_index].halfmove_clock}
             + 8'(depth);
@@ -95,7 +95,7 @@ module node_policy_pipeline #(
             && search_stack_top[thread_index].remaining_depth >= SearchDepth'(NULL_MINIMUM_DEPTH)
             && !search_board_in_check[thread_index]
             && !search_stack_top[thread_index].entered_by_null
-            && halfmove_depth_sum < 8'(100 + int'(reduction));
+            && halfmove_depth_sum < 8'(FIFTY_MOVE_PLIES + int'(reduction));
     endfunction : search_thread_null_candidate
 
     function automatic TTDepth search_remaining_depth(input ThreadID thread);
@@ -109,7 +109,7 @@ module node_policy_pipeline #(
         // cannot reuse a score computed with a different reversible history.
         return search_ply[thread] != PlyIndex'(0)
             && !search_repetition_seen_before[thread]
-            && (int'(search_board[thread].halfmove_clock) + int'(search_remaining_depth(thread)) < 100);
+            && (int'(search_board[thread].halfmove_clock) + int'(search_remaining_depth(thread)) < FIFTY_MOVE_PLIES);
     endfunction : tt_score_cutoff_eligible
 
     // Repetition history can affect a TT score only after enough reversible

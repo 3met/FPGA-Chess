@@ -1,8 +1,8 @@
 // Controller fixture signals, observation state, DUT parameters, and TT memory model.
 // Included in tb_search_controller scope.
 
-    // Run the same acceptance checks with serial and concurrent dispatch.
-    localparam int STACK_DEPTH = 24;
+    import engine_config::THREAD_COUNT;
+    import engine_config::STACK_DEPTH;
 
     logic clk;
     logic rst_n;
@@ -141,7 +141,7 @@
     logic tt_mem_done_valid, tt_mem_done_ready, tt_mem_done_error;
     logic tt_memory_enabled = 1'b1, tt_model_ready;
     assign tt_mem_req_ready = tt_memory_enabled && tt_model_ready;
-    tt_burst_memory_model #(.WORD_COUNT((1 << (MATE_ONLY ? 10 : 4))*tt_defs::TT_WORDS_PER_ENTRY)) tt_memory (
+    tt_burst_memory_model #(.WORD_COUNT(TT_EXTERNAL_ENTRY_COUNT * TT_WORDS_PER_ENTRY)) tt_memory (
         .clk, .rst_n, .req_valid(tt_mem_req_valid && tt_memory_enabled), .req_ready(tt_model_ready), .req_write(tt_mem_req_write),
         .req_address(tt_mem_req_address), .req_length(tt_mem_req_length),
         .write_valid(tt_mem_write_valid), .write_ready(tt_mem_write_ready), .write_data(tt_mem_write_data), .write_last(tt_mem_write_last),
@@ -149,36 +149,46 @@
         .done_valid(tt_mem_done_valid), .done_ready(tt_mem_done_ready), .done_error(tt_mem_done_error));
 
     search #(
-        .CLOCK_FREQ(1_000_000),
-        // Full mating searches use a larger table; the shallow acceptance
-        // cases retain their tiny table to exercise replacement and misses.
-        .TT_ENTRY_COUNT(1 << (MATE_ONLY ? 10 : 4)),
-        .THREAD_COUNT(THREAD_COUNT),
-        .STACK_DEPTH(STACK_DEPTH),
-        // The focused variant puts ordinary quiets in the highest quiet bucket without
-        // seeding internal RAM, so real search must exercise early quiet reads.
-        .HISTORY_DEFAULT_SCORE(16),
-        .QUIET_THRESHOLD_1(EARLY_ONLY ? 1 : 32),
-        .QUIET_THRESHOLD_2(EARLY_ONLY ? 2 : 64),
-        .QUIET_THRESHOLD_3(EARLY_ONLY ? 3 : 128),
-        .ENABLE_SEARCH_STATS(1'b1)
+        .CLOCK_FREQ(1_000_000)
     ) dut (
         .clk(clk),
-        .tt_memory_clk(clk), .tt_memory_rst_n(rst_n),
         .rst_n(rst_n),
-        .tt_memory_ready(1'b1), .tt_memory_error(1'b0),
-        .tt_mem_req_valid, .tt_mem_req_ready, .tt_mem_req_write, .tt_mem_req_address, .tt_mem_req_length,
-        .tt_mem_write_valid, .tt_mem_write_ready, .tt_mem_write_data, .tt_mem_write_last,
-        .tt_mem_read_valid, .tt_mem_read_ready, .tt_mem_read_data, .tt_mem_read_last,
-        .tt_mem_done_valid, .tt_mem_done_ready, .tt_mem_done_error,
+
         .req_valid(req_valid),
         .req_ready(req_ready),
         .req(req),
+
         .resp_valid(resp_valid),
         .resp_ready(resp_ready),
         .resp(resp),
+
         .debug_stat_address(debug_stat_address),
-        .debug_stat_value(debug_stat_value)
+        .debug_stat_value(debug_stat_value),
+
+        .tt_memory_clk(clk),
+        .tt_memory_rst_n(rst_n),
+        .tt_memory_ready(1'b1),
+        .tt_memory_error(1'b0),
+
+        .tt_mem_req_valid,
+        .tt_mem_req_ready,
+        .tt_mem_req_write,
+        .tt_mem_req_address,
+        .tt_mem_req_length,
+
+        .tt_mem_write_valid,
+        .tt_mem_write_ready,
+        .tt_mem_write_data,
+        .tt_mem_write_last,
+
+        .tt_mem_read_valid,
+        .tt_mem_read_ready,
+        .tt_mem_read_data,
+        .tt_mem_read_last,
+
+        .tt_mem_done_valid,
+        .tt_mem_done_ready,
+        .tt_mem_done_error
     );
 
     bit [THREAD_COUNT-1:0] priority_test;

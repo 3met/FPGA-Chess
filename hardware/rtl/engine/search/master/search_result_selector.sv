@@ -1,3 +1,4 @@
+
 // Select a complete primary snapshot at a stop or cancellation boundary.
 import chess_defs::*;
 import engine_types::*;

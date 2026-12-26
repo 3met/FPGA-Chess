@@ -9,45 +9,57 @@ import nnue_defs::*;
 module nnue_pipeline #(
     parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
+    input logic clk,
+    input logic core_rst_n,
+
+    // Search control
     input SearchControllerState state,
-    input FullBoard active_board,
+    input logic search_running,
+    input logic initialize_search,
+    input logic req_valid,
+    input EngineControllerRequest req,
+
+    // Drain and reset
+    input logic kill_pending,
+    input logic reset_requested,
     input logic search_board_tag_valid_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    output logic nnue_draining,
+    output logic nnue_quiescent,
+
+    // Per-thread position
     input FullBoard search_board[0:THREAD_COUNT-1],
-    input PstEvalPair search_pst_eval[0:THREAD_COUNT-1],
-    input PieceCount search_piece_count[0:THREAD_COUNT-1],
     input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input PieceCount search_piece_count[0:THREAD_COUNT-1],
+    input PstEvalPair search_pst_eval[0:THREAD_COUNT-1],
+
+    // Root setup
+    input FullBoard active_board,
+    output ThreadID nnue_root_init_thread,
+    output Position nnue_root_init_pos,
+    output Tile nnue_setup_new_tile,
+    output logic nnue_setup_commit,
+    output logic root_setup_advance,
+    output logic root_setup_complete,
+    output logic nnue_roots_initialized,
+
+    // Accumulator updates
+    input logic board_complete,
+    input BoardPolicyResult board_result,
     input logic nnue_plan_pending[0:THREAD_COUNT-1],
     input logic nnue_plan_inflight[0:THREAD_COUNT-1],
     input SearchNnuePlan nnue_plan[0:THREAD_COUNT-1],
-    input logic kill_pending,
-    input logic search_eval_issue_valid,
-    input ThreadID search_eval_issue_thread,
-    input BoardPolicyResult board_result,
-    input logic search_running,
-    input logic initialize_search,
-    input logic reset_requested,
-    input logic core_rst_n,
-    input logic board_complete,
-    input logic clk,
-    input logic req_valid,
-    input EngineControllerRequest req,
-    output logic nnue_eval_pending,
-    output logic nnue_roots_initialized,
-    output logic nnue_setup_commit,
-    output ThreadID nnue_root_init_thread,
-    output Position nnue_root_init_pos,
     output logic nnue_plan_issued,
+    output ThreadID nnue_plan_thread,
     output logic nnue_update_done_valid,
     output ThreadID nnue_update_done_thread,
+
+    // Evaluation
+    input logic search_eval_issue_valid,
+    input ThreadID search_eval_issue_thread,
+    output logic nnue_eval_pending,
     output logic nnue_result_valid,
-    output EvalScore nnue_result,
-    output ThreadID nnue_plan_thread,
-    output Tile nnue_setup_new_tile,
-    output logic nnue_quiescent,
-    output logic nnue_draining,
     output ThreadID eval_tid,
-    output logic root_setup_advance,
-    output logic root_setup_complete
+    output EvalScore nnue_result
 );
 
     // Root scan and feature sequencing stay local to this pipeline.

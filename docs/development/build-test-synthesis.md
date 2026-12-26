@@ -130,6 +130,8 @@ Start with the synthesis target in the [manifest](../../hardware/build/manifest.
 
 The build scans RTL sources and included headers for package references and compiles each required package before its consumers. `engine_config.sv` supplies hardware capacities, `search_config.sv` supplies policy, `evaluation_config.sv` supplies model constants and ROM paths, and `board_config.sv` supplies clocks and the build ID. Each build writes only the ROMs it references under `rom/`. Edit the profiles or model to change these generated files.
 
+Search controller tests merge the manifest’s `simulator.controller` defaults with each test’s `controller` settings before generating the standalone packages. This keeps thread and ply widths consistent across the controller and its testbench. The TT and burst-memory model share the test entry count. Hardware uses the full usable SDRAM capacity.
+
 The `engine.nnue_cache_entries` field selects a power-of-two snapshot count of at least two per thread; slot and reverse-counter widths derive from it. Cache depth must fit the accumulator BRAM budget. The `history_heuristic` object selects the history table entry count and signed entry width. History reset priors and the three ascending quiet-bucket boundaries may be negative. The prior and positive reward must fit the configured signed entry width.
 
 The engine profile lists `move_memory.bucket_ratios_descending` from highest to lowest priority. The build reverses this list so `engine_config::MOVE_BUCKET_RATIOS` is indexed by the RTL bucket number.

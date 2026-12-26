@@ -518,8 +518,8 @@ module board_policy #(
         end else if (board_update_mover_in_check) begin
             board_result.action = BOARD_IGNORE;
         end else if (search_tt_validation_pending[tid]) begin
-            board_result.action = board_update_out.halfmove_clock >= HalfmoveClock'(100) ? BOARD_REPLAY : BOARD_VALIDATE;
-        end else if (ply != 0 && search_board[tid].halfmove_clock >= HalfmoveClock'(100)) begin
+            board_result.action = board_update_out.halfmove_clock >= HalfmoveClock'(FIFTY_MOVE_PLIES) ? BOARD_REPLAY : BOARD_VALIDATE;
+        end else if (ply != 0 && search_board[tid].halfmove_clock >= HalfmoveClock'(FIFTY_MOVE_PLIES)) begin
             board_result.action = BOARD_DRAW_PROOF;
         end else if (parent_qdelta_prunes_q && !board_update_side_in_check) begin
             board_result.action = BOARD_QDELTA;

@@ -6,7 +6,6 @@ import repetition_defs::*;
 module repetition_pipeline #(
     parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
     parameter int STACK_DEPTH = engine_config::STACK_DEPTH,
-    parameter int ACTIVE_HISTORY_DEPTH = 100,
     parameter int STATIC_TABLE_SIZE = 256,
     parameter int EPOCH_BITS = 4
 ) (
@@ -41,8 +40,10 @@ module repetition_pipeline #(
     localparam int TABLE_BITS = $clog2(STATIC_TABLE_SIZE);
     localparam int STATIC_ADDR_BITS = TABLE_BITS + 1;
     localparam int STATIC_WORD_COUNT = 2 * STATIC_TABLE_SIZE;
+    // Keep the root and reversible predecessors up to the draw boundary.
+    localparam int ACTIVE_HISTORY_DEPTH = FIFTY_MOVE_PLIES;
     localparam int HISTORY_COUNT_BITS = $clog2(ACTIVE_HISTORY_DEPTH + 1);
-    localparam int HISTORY_ADDR_BITS = (ACTIVE_HISTORY_DEPTH <= 1) ? 1 : $clog2(ACTIVE_HISTORY_DEPTH);
+    localparam int HISTORY_ADDR_BITS = $clog2(ACTIVE_HISTORY_DEPTH);
 
     typedef struct packed {
         logic valid;

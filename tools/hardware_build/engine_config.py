@@ -43,6 +43,7 @@ def engine_rtl_parameter_values(config: dict) -> dict[str, int | list[int]]:
         "THREAD_COUNT": config["threads"],
         "STACK_DEPTH": config["stack_depth"],
         "NNUE_CACHE_ENTRIES": config["nnue_cache_entries"],
+        "TT_TEST_ENTRIES": config.get("tt_test_entries", 0),
         "TT_TAG_BITS": config["tt_tag_bits"],
         "TT_CACHE_INDEX_BITS": config["tt_cache_index_bits"],
         "TT_STORE_FIFO_DEPTH": config["tt_store_fifo_depth"],
@@ -373,7 +374,8 @@ def validate_search_capacity(config: dict) -> None:
         raise BuildError("Futility maximum predicted depth must be smaller than the engine stack depth")
 
 
-def load_engine_config(value: str, *, include_evaluation: bool = True) -> dict:
+def load_engine_config(value: str, *, include_evaluation: bool = True,
+                       controller: dict | None = None) -> dict:
     """Resolve an engine profile, skipping model I/O for isolated RTL without evaluation."""
     if not isinstance(value, str) or not value:
         raise BuildError("engine_config must be a nonempty repository path")
@@ -388,12 +390,28 @@ def load_engine_config(value: str, *, include_evaluation: bool = True) -> dict:
     if not isinstance(search_value, str) or not search_value:
         raise BuildError(f"Engine configuration {rel(engine_path)}.search_config must be a repository path")
     search_path = repo_path(search_value)
-    search = _validate_search(_load_object(search_path, "search configuration"), search_path)
+    search_profile = _load_object(search_path, "search configuration")
     engine = _object(engine_profile, "engine", rel(engine_path))
     tt = _object(engine_profile, "transposition_table", rel(engine_path))
     history = _object(engine_profile, "history_heuristic", rel(engine_path))
     move_memory = _object(engine_profile, "move_memory", rel(engine_path))
     instrumentation = _object(engine_profile, "instrumentation", rel(engine_path))
+    # Apply bench settings before validating the profile and sizing shared RTL types.
+    if controller is not None:
+        context = "controller simulation"
+        required = {"threads", "stack_depth", "search_statistics", "history_default_score", "tt_test_entries"}
+        if "quiet_bucket_thresholds" in controller:
+            required.add("quiet_bucket_thresholds")
+        _require_keys(controller, required, context)
+        engine.update(threads=controller["threads"], stack_depth=controller["stack_depth"])
+        instrumentation["search_statistics"] = controller["search_statistics"]
+        ordering = _object(search_profile, "history", context)
+        ordering["default_score"] = controller["history_default_score"]
+        if "quiet_bucket_thresholds" in controller:
+            ordering["quiet_bucket_thresholds"] = controller["quiet_bucket_thresholds"]
+        if _integer(controller, "tt_test_entries", context, 2) % 2:
+            raise BuildError("Controller simulation TT needs complete entry pairs")
+    search = _validate_search(search_profile, search_path)
     _require_keys(engine, {"threads", "stack_depth", "nnue_cache_entries"}, f"{rel(engine_path)}.engine")
     _require_keys(tt, {"tag_bits", "cache_index_bits", "store_fifo_depth", "outstanding_depth", "response_fifo_depth", "writeback_fifo_depth"}, f"{rel(engine_path)}.transposition_table")
     _require_keys(history, {"entry_count", "entry_bits"}, f"{rel(engine_path)}.history_heuristic")
@@ -458,6 +476,8 @@ def load_engine_config(value: str, *, include_evaluation: bool = True) -> dict:
         raise BuildError(
             f"{rel(search_path)}.history.quiet_bucket_thresholds must fit the signed ordering score"
         )
+    if controller is not None:
+        resolved["tt_test_entries"] = controller["tt_test_entries"]
     resolved["digest"] = engine_config_digest(resolved)
     return resolved
 

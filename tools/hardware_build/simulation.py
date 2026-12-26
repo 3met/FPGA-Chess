@@ -14,7 +14,7 @@ from .common import (
     print_failure_excerpt, rel, require_tool, rtl_source_dependencies, run_command,
     simulation_lock, tool_workers,
 )
-from .engine_config import config_for_target
+from .engine_config import config_for_target, load_engine_config
 from .manifest import DEFAULT_PROFILE_TARGET, expand_source_set, load_manifest, repo_path
 from .rtl_config import configured_sources
 
@@ -265,6 +265,10 @@ def _run_test_unlocked(manifest: dict, name: str, timeout_seconds: float,
     sources = expand_source_set(manifest, test["source_set"]) + [repo_path(test["testbench"])]
     run_dir = BUILD_ROOT / "sim" / simulator / name
     sim_config = manifest["simulator"]
+    if "controller" in test:
+        settings = {**sim_config["controller"], **test["controller"]}
+        config = load_engine_config(sim_config["engine_config"], controller=settings)
+        sim_config = {**sim_config, "engine_config": config}
     if simulator == "verilator":
         compile_result = compile_verilator(name, test["top"], sources, run_dir,
             {**sim_config, "verilator_args": test.get("verilator_args", [])})

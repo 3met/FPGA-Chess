@@ -36,7 +36,7 @@ module search_thread_actions #(
         // it has an evasion before claiming a fifty-move draw.
         ready = phase == SEARCH_PHASE_READY;
         actions.qsearch = ply != 0 && node.remaining_depth == 0;
-        fifty_move_draw = ply != 0 && halfmove_clock >= HalfmoveClock'(100);
+        fifty_move_draw = ply != 0 && halfmove_clock >= HalfmoveClock'(FIFTY_MOVE_PLIES);
         actions.terminal = ready && ((fifty_move_draw && (!in_check || node.has_legal))
             || node.move_order_state == MOVE_ORDER_DONE);
         actions.terminal_no_move = actions.terminal && node.move_order_state == MOVE_ORDER_DONE

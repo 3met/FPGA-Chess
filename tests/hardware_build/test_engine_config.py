@@ -139,6 +139,20 @@ class EngineConfigTests(unittest.TestCase):
             with self.subTest(entries=entries), self.assertRaises(BuildError):
                 self.load_temporary_config(engine_updates={"engine": {"nnue_cache_entries": entries}})
 
+    def test_controller_settings_use_profile_validation(self):
+        """Catch malformed memory sizes and policy overrides before RTL compilation."""
+        manifest = json.loads((REPO_ROOT / "hardware/build/manifest.json").read_text(encoding="utf-8"))
+        simulator = manifest["simulator"]
+        settings = {**simulator["controller"], **manifest["tests"]["search-controller"]["controller"]}
+        for overrides, message in [
+            ({"tt_test_entries": 3}, "complete entry pairs"),
+            ({"quiet_bucket_thresholds": [2, 2, 3]}, "ascending"),
+            ({"history_default_score": 1 << 31}, "default_score"),
+        ]:
+            with self.subTest(overrides=overrides), self.assertRaisesRegex(BuildError, message):
+                load_engine_config(simulator["engine_config"], include_evaluation=False,
+                                   controller={**settings, **overrides})
+
     def test_zero_thread_count_is_rejected(self):
         """Reject the capacity itself while all other settings remain valid."""
         with self.assertRaisesRegex(BuildError, "threads must be an integer of at least 1"):

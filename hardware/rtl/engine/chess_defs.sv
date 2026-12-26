@@ -92,6 +92,7 @@ package chess_defs;
         logic black_queenside;
     } CastlingRights;
 
+    localparam int FIFTY_MOVE_PLIES = 100;
     typedef logic [6:0] HalfmoveClock;
 
     // Board representation

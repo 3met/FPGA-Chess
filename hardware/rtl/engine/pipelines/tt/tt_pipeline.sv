@@ -4,8 +4,7 @@ import tt_defs::*;
 module tt_pipeline #(
     parameter int CACHE_INDEX_BITS = engine_config::TT_CACHE_INDEX_BITS,
     parameter int TAG_BITS = engine_config::TT_TAG_BITS,
-    parameter int ENTRY_COUNT = 2 * (TT_EXTERNAL_WORD_COUNT
-        / (TT_WAYS*((TAG_BITS+TT_ENTRY_PAYLOAD_BITS+TT_WORD_BITS-1)/TT_WORD_BITS)) / 2),
+    parameter int ENTRY_COUNT = tt_entry_count(TAG_BITS),
     parameter int STORE_FIFO_DEPTH = engine_config::TT_STORE_FIFO_DEPTH,
     parameter int OUTSTANDING_DEPTH = engine_config::TT_OUTSTANDING_DEPTH,
     parameter int RESPONSE_FIFO_DEPTH = engine_config::TT_RESPONSE_FIFO_DEPTH,

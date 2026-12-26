@@ -1,6 +1,7 @@
 {
   "simulator": {
     "engine_config": "hardware/config/simulation/standalone.json",
+    "controller": {"stack_depth": 24, "history_default_score": 16, "search_statistics": true, "tt_test_entries": 16},
     "modelsim": {
       "vlog_args": [
         "-sv"
@@ -348,32 +349,38 @@
     "search-controller": {
       "source_set": "search-controller-test",
       "testbench": "hardware/tb/search/tb_search_controller.sv",
-      "top": "tb_search_controller"
+      "top": "tb_search_controller",
+      "controller": {"threads": 1}
     },
     "search-controller-early-reads": {
       "source_set": "search-controller-test",
       "testbench": "hardware/tb/search/tb_search_controller.sv",
-      "top": "tb_search_controller_early_reads"
+      "top": "tb_search_controller_early_reads",
+      "controller": {"threads": 2, "quiet_bucket_thresholds": [1, 2, 3]}
     },
     "search-controller-multithread": {
       "source_set": "search-controller-test",
       "testbench": "hardware/tb/search/tb_search_controller.sv",
-      "top": "tb_search_controller_multithread"
+      "top": "tb_search_controller_multithread",
+      "controller": {"threads": 2}
     },
     "search-controller-three-threads": {
       "source_set": "search-controller-test",
       "testbench": "hardware/tb/search/tb_search_controller.sv",
-      "top": "tb_search_controller_three_threads"
+      "top": "tb_search_controller_three_threads",
+      "controller": {"threads": 3}
     },
     "search-controller-fifty-move-mate": {
       "source_set": "search-controller-test",
       "testbench": "hardware/tb/search/tb_search_controller.sv",
-      "top": "tb_search_controller_fifty_move_mate"
+      "top": "tb_search_controller_fifty_move_mate",
+      "controller": {"threads": 1, "tt_test_entries": 1024}
     },
     "search-controller-fifty-move-mate-multithread": {
       "source_set": "search-controller-test",
       "testbench": "hardware/tb/search/tb_search_controller.sv",
-      "top": "tb_search_controller_fifty_move_mate_multithread"
+      "top": "tb_search_controller_fifty_move_mate_multithread",
+      "controller": {"threads": 2, "tt_test_entries": 1024}
     },
     "tt-memory-cdc": {
       "source_set": "tt-test-memory",

@@ -57,7 +57,7 @@ module search_thread_next_state #(
             || (on_update && nnue_plan.real_move && search_repetition_done));
     assign child_draw = on_repetition ? repetition_resp_is_draw : search_repetition_draw;
     assign qsearch = search_ply != 0 && search_stack_top.remaining_depth == 0;
-    assign store_node = !qsearch && search_board.halfmove_clock < HalfmoveClock'(100)
+    assign store_node = !qsearch && search_board.halfmove_clock < HalfmoveClock'(FIFTY_MOVE_PLIES)
         && !(search_board_in_check && !search_stack_top.has_legal);
 
     // Phase is the main continuation. Background generation ownership and

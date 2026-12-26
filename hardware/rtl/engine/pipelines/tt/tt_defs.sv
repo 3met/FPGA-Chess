@@ -36,7 +36,16 @@ package tt_defs;
     localparam int TT_WORDS_PER_ENTRY = TT_WAYS * TT_WORDS_PER_WAY;
     localparam int TT_EXTERNAL_WORD_ADDR_BITS = 25;
     localparam int TT_EXTERNAL_WORD_COUNT = 1 << TT_EXTERNAL_WORD_ADDR_BITS;
-    localparam int TT_EXTERNAL_ENTRY_COUNT = 2 * (TT_EXTERNAL_WORD_COUNT / TT_WORDS_PER_ENTRY / 2);
+
+    // Use complete entry pairs across SDRAM or a smaller simulation memory.
+    function automatic int tt_entry_count(input int tag_bits);
+        int way_words;
+        way_words = (tag_bits + TT_ENTRY_PAYLOAD_BITS + TT_WORD_BITS - 1) / TT_WORD_BITS;
+        if (engine_config::TT_TEST_ENTRIES != 0) return engine_config::TT_TEST_ENTRIES;
+        return 2 * (TT_EXTERNAL_WORD_COUNT / (TT_WAYS * way_words) / 2);
+    endfunction
+
+    localparam int TT_EXTERNAL_ENTRY_COUNT = tt_entry_count(engine_config::TT_TAG_BITS);
     // The length channel covers every legal tag width without board constants.
     localparam int TT_BURST_BITS = $clog2(TT_WAYS *
         ((63 + TT_ENTRY_PAYLOAD_BITS + TT_WORD_BITS - 1) / TT_WORD_BITS) + 1);

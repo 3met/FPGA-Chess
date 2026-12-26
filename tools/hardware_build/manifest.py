@@ -71,6 +71,9 @@ def validate_manifest(manifest: object) -> None:
         if test["source_set"] not in source_sets:
             raise BuildError(f"Test '{name}' uses unknown source set '{test['source_set']}'")
         ensure_existing([repo_path(test["testbench"])])
+        if "controller" in test and (not isinstance(test["controller"], dict)
+                                     or not isinstance(simulator.get("controller"), dict)):
+            raise BuildError(f"Test {name!r} requires controller settings and defaults to be objects")
         if "verilator_args" in test and (not isinstance(test["verilator_args"], list)
                 or not all(isinstance(arg, str) for arg in test["verilator_args"])):
             raise BuildError(f"Test {name!r} verilator_args must be a list of strings")
