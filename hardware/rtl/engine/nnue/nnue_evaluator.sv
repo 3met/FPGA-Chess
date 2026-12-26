@@ -10,24 +10,25 @@ module nnue_evaluator #(
 ) (
     input logic clk,
     input logic rst_n,
-    input logic clear,
+
+    // Accumulator Update Interface
+    input NnueUpdateRequest update_req,
     input logic update_valid,
     output logic update_ready,
-    output logic update_idle,
-    input NnueUpdateRequest update_req,
+    output logic update_pipeline_empty,
     output logic update_done_valid,
     output ThreadID update_done_thread,
-    output PlyIndex update_done_ply,
+
+    // NNUE Evaluation Interface
     input logic eval_valid,
-    output logic eval_ready,
     input ThreadID eval_thread_id,
     input NnueSlot eval_slot,
     input Color eval_turn,
     input PieceCount eval_piece_count,
     input PstEvalPair eval_pst,
+    output logic eval_ready,
     output logic result_valid,
-    output NnueCorrection result,
-    output PstEvalScore result_pst
+    output EvalScore result
 );
 
     // Each output head occupies one weight row per MAC cycle.
@@ -65,11 +66,9 @@ module nnue_evaluator #(
     logic [FEATURE_WORD_BITS-1:0] feature_bank0[BANK_ROWS];
     (* ramstyle = "M10K", ram_style = "block" *)
     logic [FEATURE_WORD_BITS-1:0] feature_bank1[BANK_ROWS];
-    (* ramstyle = "M10K", ram_style = "block" *)
-    logic [FEATURE_WORD_BITS-1:0] feature_bank2[BANK_ROWS];
-    logic [$clog2(BANK_ROWS)-1:0] feature_address[6];
-    logic [FEATURE_WORD_BITS-1:0] feature_q[6];
-    logic [5:0] feature_add_q;
+    logic [$clog2(BANK_ROWS)-1:0] feature_address[4];
+    logic [FEATURE_WORD_BITS-1:0] feature_q[4];
+    logic [3:0] feature_add_q;
     FeatureSum feature_sum_q[NNUE_OUTPUT_MAC_LANES];
 
     // Canonical model arrays are initialization sources, not additional RAM
@@ -90,7 +89,6 @@ module nnue_evaluator #(
         for (int row = 0; row < BANK_ROWS; row++) begin
             feature_bank0[row] = '0;
             feature_bank1[row] = '0;
-            feature_bank2[row] = '0;
         end
         for (int feature = 0; feature < NNUE_FEATURE_COUNT; feature++)
             // Never initialize the reserved zero vector from model contents.
@@ -100,8 +98,6 @@ module nnue_evaluator #(
                     0: feature_bank0[nnue_feature_bank_row(NnueFeatureIndex'(feature))*SIDE_ROWS+row]
                         = feature_rom[feature][row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
                     1: feature_bank1[nnue_feature_bank_row(NnueFeatureIndex'(feature))*SIDE_ROWS+row]
-                        = feature_rom[feature][row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
-                    2: feature_bank2[nnue_feature_bank_row(NnueFeatureIndex'(feature))*SIDE_ROWS+row]
                         = feature_rom[feature][row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
                 endcase
             end
@@ -140,13 +136,15 @@ module nnue_evaluator #(
     NnueUpdateRequest queued_update;
     logic queued_update_valid;
     logic collecting;
-    logic [5:0] occupied[2], add_ports[2];
-    logic [8:0] bank_rows[2][6];
+    logic [3:0] occupied[2], add_ports[2];
+    logic [8:0] bank_rows[2][4];
     logic update_busy, update_issue_done, update_rom_valid, update_write_valid;
     logic [$clog2(STATE_ROWS)-1:0] update_row, update_rom_row, update_write_row;
     logic update_read_issue, update_rom_issue;
+    // Ready permits a new feature even while an earlier update is writing.
+    // Empty also rules out queued features and partially collected moves.
     assign update_ready = !queued_update_valid || !update_busy;
-    assign update_idle = !update_busy && !collecting && !queued_update_valid;
+    assign update_pipeline_empty = !update_busy && !collecting && !queued_update_valid;
     // A single held ROM row absorbs read-port backpressure. Once the port is
     // available, transformer, sum/read and write stages advance one row per cycle.
     assign update_rom_issue = update_busy && !update_issue_done
@@ -173,6 +171,7 @@ module nnue_evaluator #(
         logic valid;
         logic first;
         logic last;
+        Color turn;
         logic [NNUE_OUTPUT_BIAS_BITS-1:0] bias;
     } RowTag;
     RowTag read_tag, activation_tag, product_tag, sum_tag;
@@ -198,6 +197,28 @@ module nnue_evaluator #(
     logic pst_negative;
     PstEvalScore product_pst;
 
+    // Keep the final addition after the existing output registers.
+    NnueCorrection correction_q;
+    PstEvalScore pov_pst_q;
+    // Clamp the combined score to the finite evaluation range.
+    function automatic EvalScore add_nnue_correction(
+        input PstEvalScore material_pst,
+        input NnueCorrection correction
+    );
+        // One carry bit preserves cancellation before finite-score saturation.
+        localparam int SUM_BITS = 1 + (($bits(PstEvalScore) > $bits(NnueCorrection))
+            ? $bits(PstEvalScore) : $bits(NnueCorrection));
+        automatic logic signed [SUM_BITS-1:0] total =
+            SUM_BITS'(material_pst) + SUM_BITS'(correction);
+        if (total > SUM_BITS'(MAX_NON_MATE_EVAL_SCORE))
+            return MAX_NON_MATE_EVAL_SCORE;
+        if (total < SUM_BITS'(-MAX_NON_MATE_EVAL_SCORE))
+            return -MAX_NON_MATE_EVAL_SCORE;
+        return EvalScore'(total);
+    endfunction : add_nnue_correction
+
+    assign result = add_nnue_correction(pov_pst_q, correction_q);
+
     assign eval_ready = !eval_read_busy;
     assign eval_accept = eval_valid && eval_ready;
     assign eval_read_issue = eval_read_busy || eval_accept;
@@ -219,12 +240,12 @@ module nnue_evaluator #(
                 + int'(active_update.source_slot));
         state_write_address = StateAddress'((int'(active_update.thread_id)*STATE_ROWS + int'(update_write_row))*NNUE_CACHE_ENTRIES
             + int'(active_update.destination_slot));
-        state_write_enable = rst_n && !clear && update_write_valid && active_update.apply;
+        state_write_enable = rst_n && update_write_valid && active_update.apply;
         for (int lane = 0; lane < NNUE_OUTPUT_MAC_LANES; lane++)
             state_write_data[lane*NNUE_ACCUMULATOR_BITS +: NNUE_ACCUMULATOR_BITS]
                 = NnueAccumulator'(state_read_q[lane*NNUE_ACCUMULATOR_BITS +: NNUE_ACCUMULATOR_BITS])
                     + NnueAccumulator'(feature_sum_q[lane]);
-        for (int port_index = 0; port_index < 6; port_index++)
+        for (int port_index = 0; port_index < 4; port_index++)
             feature_address[port_index] = $clog2(BANK_ROWS)'(
                 int'(bank_rows[int'(update_row)/SIDE_ROWS][port_index])*SIDE_ROWS
                     + int'(update_row)%SIDE_ROWS);
@@ -242,8 +263,6 @@ module nnue_evaluator #(
             feature_q[1] <= feature_bank0[feature_address[1]];
             feature_q[2] <= feature_bank1[feature_address[2]];
             feature_q[3] <= feature_bank1[feature_address[3]];
-            feature_q[4] <= feature_bank2[feature_address[4]];
-            feature_q[5] <= feature_bank2[feature_address[5]];
         end
     end
 
@@ -266,7 +285,7 @@ module nnue_evaluator #(
     end
 
     always_ff @(posedge clk) begin
-        if (!rst_n || clear) begin
+        if (!rst_n) begin
 `ifdef FPGA_CHESS_PROFILE
             profile_accumulator_wrap_lanes <= 0;
 `endif
@@ -280,11 +299,10 @@ module nnue_evaluator #(
             update_row <= '0;
             update_done_valid <= 1'b0;
             update_done_thread <= '0;
-            update_done_ply <= '0;
             for (int perspective = 0; perspective < 2; perspective++) begin
                 occupied[perspective] <= '0;
                 add_ports[perspective] <= '0;
-                for (int port_index = 0; port_index < 6; port_index++)
+                for (int port_index = 0; port_index < 4; port_index++)
                     bank_rows[perspective][port_index] <= 9'(NNUE_ZERO_FEATURE_ROW);
             end
             eval_read_busy <= 1'b0;
@@ -294,8 +312,8 @@ module nnue_evaluator #(
             product_tag <= '0;
             sum_tag <= '0;
             result_valid <= 1'b0;
-            result <= '0;
-            result_pst <= '0;
+            correction_q <= '0;
+            pov_pst_q <= '0;
             running_sum <= '0;
         end else begin
             update_done_valid <= 1'b0;
@@ -321,18 +339,18 @@ module nnue_evaluator #(
                     automatic NnueFeatureIndex feature = perspective == 0
                         ? queued_update.white_feature : queued_update.black_feature;
                     automatic int bank = nnue_feature_bank(feature);
-                    automatic logic [5:0] used = collecting ? occupied[perspective] : 6'b0;
+                    automatic logic [3:0] used = collecting ? occupied[perspective] : 4'b0;
                     automatic int slot = bank*2 + int'(used[bank*2]);
                     automatic logic insert = queued_update.apply && !queued_update.copy;
                     automatic logic [8:0] row = 9'(nnue_feature_bank_row(feature));
                     if (insert) begin
 `ifndef SYNTHESIS
-                        assert (!used[slot]) else $fatal(1, "NNUE transformer bank conflict: thread=%0d ply=%0d feature=%0d bank=%0d used=%b complete=%b", queued_update.thread_id, queued_update.ply, feature, bank, used, queued_update.complete);
+                        assert (!used[slot]) else $fatal(1, "NNUE transformer bank conflict: thread=%0d feature=%0d bank=%0d used=%b complete=%b", queued_update.thread_id, feature, bank, used, queued_update.complete);
 `endif
                         used[slot] = 1'b1;
                     end
                     // Select insertion or clearing before writing each port register.
-                    for (int port_index = 0; port_index < 6; port_index++) begin
+                    for (int port_index = 0; port_index < 4; port_index++) begin
                         if (insert && port_index == slot) begin
                             bank_rows[perspective][port_index] <= row;
                             add_ports[perspective][port_index] <= queued_update.add;
@@ -351,7 +369,6 @@ module nnue_evaluator #(
                     else if (queued_update.complete) begin
                         update_done_valid <= 1'b1;
                         update_done_thread <= queued_update.thread_id;
-                        update_done_ply <= queued_update.ply;
                     end
                 end
             end
@@ -364,6 +381,7 @@ module nnue_evaluator #(
             if (update_rom_issue || update_read_issue)
                 update_rom_valid <= update_rom_issue;
             update_write_valid <= update_read_issue;
+            // Register the four signed ROM contributions alongside the accumulator read.
             if (update_read_issue) begin
                 update_write_row <= update_rom_row;
                 for (int lane = 0; lane < NNUE_OUTPUT_MAC_LANES; lane++) begin
@@ -371,7 +389,7 @@ module nnue_evaluator #(
 `ifndef SYNTHESIS
                     automatic int exact_delta = 0;
 `endif
-                    for (int port_index = 0; port_index < 6; port_index++) begin
+                    for (int port_index = 0; port_index < 4; port_index++) begin
                         automatic FeatureSum weight = FeatureSum'($signed(feature_q[port_index][lane*2 +: 2]));
                         sum += feature_add_q[port_index] ? weight : -weight;
 `ifndef SYNTHESIS
@@ -391,7 +409,6 @@ module nnue_evaluator #(
                 if (active_update.complete) begin
                     update_done_valid <= 1'b1;
                     update_done_thread <= active_update.thread_id;
-                    update_done_ply <= active_update.ply;
                 end
             end
 
@@ -409,7 +426,7 @@ module nnue_evaluator #(
                 else eval_row <= eval_row + 1'b1;
             end
             read_tag <= '{valid: eval_read_issue, first: issue_row == 0,
-                last: issue_row == STATE_ROWS-1,
+                last: issue_row == STATE_ROWS-1, turn: issue_turn,
                 bias: output_bias[issue_bucket][NNUE_OUTPUT_BIAS_BITS-1:0]};
             activation_tag <= read_tag;
             product_tag <= activation_tag;
@@ -431,7 +448,8 @@ module nnue_evaluator #(
                 + int'(pst_input_q.endgame)*int'(pst_endgame_phase_q));
             pst_product <= pst_magnitude * RECIP;
             pst_negative <= pst_numerator < 0;
-            product_pst <= pst_negative ? -(PstEvalScore'(pst_product >> RECIP_SHIFT))
+            // Apply the side-to-move sign to the magnitude after interpolation.
+            product_pst <= (pst_negative ^ (product_tag.turn == BLACK)) ? -(PstEvalScore'(pst_product >> RECIP_SHIFT))
                 : PstEvalScore'(pst_product >> RECIP_SHIFT);
             result_valid <= sum_tag.valid && sum_tag.last;
             if (sum_tag.valid) begin
@@ -439,8 +457,8 @@ module nnue_evaluator #(
                     + NnueCorrection'(partial_sum_q);
                 running_sum <= total;
                 if (sum_tag.last) begin
-                    result <= total + NnueCorrection'({1'b0, sum_tag.bias});
-                    result_pst <= product_pst;
+                    correction_q <= total + NnueCorrection'({1'b0, sum_tag.bias});
+                    pov_pst_q <= product_pst;
                 end
             end
         end
@@ -456,7 +474,6 @@ module nnue_evaluator #(
             case (nnue_feature_bank(NnueFeatureIndex'(feature)))
                 0: feature_bank0[nnue_feature_bank_row(NnueFeatureIndex'(feature))*SIDE_ROWS+row] = value[row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
                 1: feature_bank1[nnue_feature_bank_row(NnueFeatureIndex'(feature))*SIDE_ROWS+row] = value[row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
-                2: feature_bank2[nnue_feature_bank_row(NnueFeatureIndex'(feature))*SIDE_ROWS+row] = value[row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
             endcase
     endtask
     // Configuration-only hook: replacing the model also reinitializes its RAM images.
@@ -473,7 +490,7 @@ module nnue_evaluator #(
             read_state[row*WORD_BITS +: WORD_BITS] = accumulator_memory[(thread*STATE_ROWS+row)*NNUE_CACHE_ENTRIES+slot];
     endfunction
     // No read-during-write behavior is assumed from either FPGA vendor.
-    always_ff @(posedge clk) if (rst_n && !clear) begin
+    always_ff @(posedge clk) if (rst_n) begin
         if (state_write_enable && (eval_read_issue || update_read_issue))
             assert (state_read_address != state_write_address)
                 else $fatal(1, "NNUE snapshot read/write collision");

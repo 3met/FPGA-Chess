@@ -357,7 +357,7 @@
                     nnue_en_passant_state_seen |= is_en_passant;
                     nnue_promotion_state_seen |= is_promotion;
                     nnue_special_state_correct &=
-                        dut.nnue_control.nnue_evaluator.read_state(int'(completed_thread), nnue_defs::NnueSlot'(dut.nnue_update_done_ply)) === expected;
+                        dut.nnue_control.nnue_evaluator.read_state(int'(completed_thread), nnue_defs::NnueSlot'(dut.nnue_plan[completed_thread].child_ply)) === expected;
                 end
             end
             if (dut.state == CTRL_SEARCH_ROOT_INIT

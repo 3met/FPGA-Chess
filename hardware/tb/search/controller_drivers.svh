@@ -149,7 +149,7 @@
             nnue_metadata_clear &= dut.nnue_state_valid[tid];
         end
         check(nnue_metadata_clear, "new game drains NNUE plans and prepares valid start-position states");
-        check(dut.nnue_control.nnue_update_idle && dut.nnue_control.nnue_eval_ready,
+        check(dut.nnue_control.nnue_update_pipeline_empty && dut.nnue_control.nnue_eval_ready,
             "new game leaves the NNUE datapath idle and ready");
     endtask : new_game
 

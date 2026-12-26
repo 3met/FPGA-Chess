@@ -7,7 +7,6 @@ package search_helpers;
     import engine_defs::*;
     import search_defs::*;
     import move_generator_defs::*;
-    import nnue_defs::*;
     import tt_defs::*;
 
     // Identify writes used to initialize a position.
@@ -124,28 +123,6 @@ package search_helpers;
         end
         return DRAW_EVAL_SCORE;
     endfunction : terminal_no_move_score
-
-    // Express a white-relative evaluation from the side to move.
-    function automatic PstEvalScore pov_eval(input FullBoard board, input PstEvalScore white_relative_eval);
-        return (board.turn == WHITE) ? white_relative_eval : -white_relative_eval;
-    endfunction : pov_eval
-
-    // Clamp the combined score to the finite evaluation range.
-    function automatic EvalScore add_nnue_correction(
-        input PstEvalScore material_pst,
-        input NnueCorrection correction
-    );
-        // One carry bit preserves cancellation before finite-score saturation.
-        localparam int SUM_BITS = 1 + (($bits(PstEvalScore) > $bits(NnueCorrection))
-            ? $bits(PstEvalScore) : $bits(NnueCorrection));
-        automatic logic signed [SUM_BITS-1:0] total =
-            SUM_BITS'(material_pst) + SUM_BITS'(correction);
-        if (total > SUM_BITS'(MAX_NON_MATE_EVAL_SCORE))
-            return MAX_NON_MATE_EVAL_SCORE;
-        if (total < SUM_BITS'(-MAX_NON_MATE_EVAL_SCORE))
-            return -MAX_NON_MATE_EVAL_SCORE;
-        return EvalScore'(total);
-    endfunction : add_nnue_correction
 
     // A synthetic pass cannot establish a mate-valued cutoff bound.
     function automatic logic null_beta_eligible(input EvalScore beta);

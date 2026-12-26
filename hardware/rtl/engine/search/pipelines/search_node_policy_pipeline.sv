@@ -4,7 +4,6 @@ import engine_types::*;
 import chess_helpers::*;
 import search_defs::*;
 import search_config::*;
-import nnue_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
@@ -23,8 +22,7 @@ module search_node_policy_pipeline #(
     input logic search_eval_is_stand_pat[0:THREAD_COUNT-1],
     input logic search_eval_is_rfp[0:THREAD_COUNT-1],
     input logic search_eval_is_futility[0:THREAD_COUNT-1],
-    input NnueCorrection nnue_result,
-    input PstEvalScore nnue_result_pst,
+    input EvalScore nnue_result,
     input logic search_tt_consume_valid,
     input ThreadID search_tt_lookup_issue_thread,
     input ThreadID search_tt_consume_thread,
@@ -155,8 +153,7 @@ module search_node_policy_pipeline #(
     // Eval responses are unstallable and can coincide with a different thread's probe.
     always_comb begin
         automatic SearchStackEntry node = search_stack_top[eval_tid];
-        automatic EvalScore score = add_nnue_correction(pov_eval(search_board[eval_tid],
-            nnue_result_pst), nnue_result);
+        automatic EvalScore score = nnue_result;
         eval_policy = '0;
         eval_policy.score = score;
         eval_policy.raises = search_eval_is_stand_pat[eval_tid] && score > node.alpha;

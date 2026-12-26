@@ -7,13 +7,12 @@ import nnue_defs::*;
 
 module tb_nnue_evaluator;
     localparam int TEST_THREADS = 3;
-    logic clk = 0, rst_n = 0, clear = 0;
+    logic clk = 0, rst_n = 0;
     always #5 clk = !clk;
-    logic update_valid = 0, update_ready, update_idle;
+    logic update_valid = 0, update_ready, update_pipeline_empty;
     NnueUpdateRequest update_req = '0;
     logic update_done_valid;
     ThreadID update_done_thread;
-    PlyIndex update_done_ply;
     logic eval_valid = 0, eval_ready, result_valid;
     ThreadID eval_thread_id = 0;
     NnueSlot eval_slot = '0;
@@ -22,11 +21,10 @@ module tb_nnue_evaluator;
     Color eval_turn = WHITE;
     PieceCount eval_piece_count = 2;
     PstEvalPair eval_pst = '0;
-    NnueCorrection result;
-    PstEvalScore result_pst;
+    EvalScore result;
     `include "hardware/tb/checks.svh"
     int reference_state[TEST_THREADS][NNUE_STATE_VALUE_COUNT];
-    int expected_result[$], expected_pst[$];
+    int expected_result[$];
     int results_seen = 0, updates_seen = 0;
     int cycle_count = 0, last_product_cycle = -1, stream_rows = 0;
     bit check_stream = 0;
@@ -55,24 +53,29 @@ module tb_nnue_evaluator;
         return (bucket*3 + lane*7 + lane/13)%16 - 8;
     endfunction
 
+    // Clip only the final scalar score, after combining both wide terms.
+    function automatic int clip_score(input int score);
+        if (score > int'(MAX_NON_MATE_EVAL_SCORE)) return int'(MAX_NON_MATE_EVAL_SCORE);
+        if (score < -int'(MAX_NON_MATE_EVAL_SCORE)) return -int'(MAX_NON_MATE_EVAL_SCORE);
+        return score;
+    endfunction
+
     // The scoreboard checks every response, including overlapped requests.
     always @(negedge clk) begin
-        if (rst_n && !clear) begin
+        if (rst_n) begin
             cycle_count++;
             if (result_valid) begin
                 int expected;
                 check(expected_result.size() != 0, "result has an owning request");
                 if (expected_result.size() != 0) begin
                     expected = expected_result.pop_front();
-                    check(int'(result) == expected, $sformatf("dot product expected %0d got %0d", expected, result));
-                    expected = expected_pst.pop_front();
-                    check(int'(result_pst) == expected, "PST stays aligned with its result");
+                    check(int'(result) == expected, $sformatf("static score expected %0d got %0d", expected, result));
                 end
                 results_seen++;
             end
             if (update_done_valid) begin
-                check(update_done_thread == update_req.thread_id && update_done_ply == update_req.ply,
-                    "update completion carries the accepted tag");
+                check(update_done_thread == update_req.thread_id,
+                    "update completion carries the accepted thread");
                 updates_seen++;
             end
             if (check_stream && dut.product_tag.valid) begin
@@ -86,7 +89,7 @@ module tb_nnue_evaluator;
     // Honor backpressure and update the reference with modular arithmetic.
     task automatic send_update(input NnueUpdateRequest req);
         @(negedge clk);
-        if (!collecting_test) while (!update_idle) @(negedge clk);
+        if (!collecting_test) while (!update_pipeline_empty) @(negedge clk);
         while (!update_ready) @(negedge clk);
         req.source_slot = selected[req.thread_id];
         req.destination_slot = selected[req.thread_id] + NnueSlot'(1);
@@ -113,7 +116,7 @@ module tb_nnue_evaluator;
     int eval_clock = 0;
     always @(posedge clk) begin
         eval_clock++;
-        if (!rst_n || clear) expected_response_cycle.delete();
+        if (!rst_n) expected_response_cycle.delete();
         else begin
             if (eval_valid && eval_ready)
                 expected_response_cycle.push_back(eval_clock + NNUE_OUTPUT_MAC_CYCLES + 3);
@@ -128,7 +131,7 @@ module tb_nnue_evaluator;
     end
 
     task automatic send_eval(input int thread, input Color turn, input int piece_count, input int first, input int endgame);
-        int expected, bucket, phase;
+        int expected, bucket, phase, blend;
         @(negedge clk);
         while (!eval_ready) @(negedge clk);
         eval_thread_id = ThreadID'(thread);
@@ -144,15 +147,15 @@ module tb_nnue_evaluator;
             expected += activation(reference_state[thread][state_lane])*weight_value(bucket,lane);
         end
         phase = piece_count <= 2 ? 0 : piece_count >= 32 ? 30 : piece_count-2;
-        expected_result.push_back(expected);
-        expected_pst.push_back((first*phase + endgame*(30-phase))/30);
+        blend = (first*phase + endgame*(30-phase))/30;
+        expected_result.push_back(clip_score(expected + (turn == WHITE ? blend : -blend)));
         @(negedge clk);
         eval_valid = 0;
     endtask
 
     task automatic check_state(input int thread);
         logic [NNUE_STATE_VALUE_COUNT*NNUE_ACCUMULATOR_BITS-1:0] actual;
-        wait (update_idle);
+        wait (update_pipeline_empty);
         @(negedge clk);
         actual = dut.read_state(thread, selected[thread]);
         for (int lane = 0; lane < NNUE_STATE_VALUE_COUNT; lane++)
@@ -172,7 +175,7 @@ module tb_nnue_evaluator;
         repeat (2) @(negedge clk);
         rst_n = 1;
         send_update(req);
-        wait (update_idle);
+        wait (update_pipeline_empty);
         @(negedge clk);
         actual = dut.read_state(0, selected[0]);
         for (int side = 0; side < 2; side++) begin
@@ -193,6 +196,17 @@ module tb_nnue_evaluator;
 
     initial begin
         #1;
+        // Wide operands must cancel before clipping into the finite score band.
+        for (int base_index = 0; base_index < 5; base_index++) begin
+            automatic int base = (base_index-2) * (evaluation_config::PST_EVAL_BOUND / 2);
+            for (int correction_index = 0; correction_index < 5; correction_index++) begin
+                automatic int correction = (correction_index-2) * (evaluation_config::PST_EVAL_BOUND / 2);
+                automatic int expected = clip_score(base + correction);
+                check(int'(dut.add_nnue_correction(PstEvalScore'(base), NnueCorrection'(correction))) == expected,
+                    "combined static evaluation clips after wide cancellation");
+            end
+        end
+
         check_configured_feature();
         for (int feature = 0; feature < NNUE_FEATURE_COUNT; feature++) begin
             automatic logic [NNUE_FEATURE_ROW_BITS-1:0] value;
@@ -204,8 +218,8 @@ module tb_nnue_evaluator;
         for (int square = 0; square < 8; square++)
             dut.load_feature(square, '1);
         for (int row = 0; row < dut.SIDE_ROWS; row++)
-            check(dut.feature_bank0[row] == '0 && dut.feature_bank1[row] == '0
-                && dut.feature_bank2[row] == '0, "zero vectors survive unused model entries");
+            check(dut.feature_bank0[row] == '0 && dut.feature_bank1[row] == '0,
+                "zero vectors survive unused model entries");
         for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++) dut.load_bias(lane, NNUE_ACCUMULATOR_BIAS_BITS'(bias_value(lane)));
         for (int bucket = 0; bucket < NNUE_OUTPUT_BUCKET_COUNT; bucket++) begin
             dut.output_bias[bucket] = 8'(bucket*7);
@@ -260,11 +274,33 @@ module tb_nnue_evaluator;
                 req.white_feature = nnue_feature_index(square,piece,WHITE);
                 req.black_feature = nnue_feature_index(square,piece,BLACK);
                 send_update(req);
+                if (step == 0) begin
+                    @(negedge clk);
+                    check(update_ready && !update_pipeline_empty,
+                        "partial capture accepts more features while the pipeline remains occupied");
+                end
             end
             check_state(1);
             send_eval(1, WHITE, 17, 20, -20);
         end
         wait (expected_result.size() == 0);
+
+        // Kingside castling fills both ports of each bank in both perspectives.
+        begin
+            Position squares[4] = '{4, 6, 7, 5};
+            for (int step = 0; step < 4; step++) begin
+                automatic NnueUpdateRequest req = '0;
+                automatic Tile piece = step < 2 ? WHITE_KING : WHITE_ROOK;
+                req.apply = 1;
+                req.combine = 1;
+                req.complete = step == 3;
+                req.add = step[0];
+                req.white_feature = nnue_feature_index(squares[step], piece, WHITE);
+                req.black_feature = nnue_feature_index(squares[step], piece, BLACK);
+                send_update(req);
+            end
+            check_state(0);
+        end
 
         // A null move copies the complete two-perspective image without deltas.
         begin
@@ -309,14 +345,14 @@ module tb_nnue_evaluator;
         send_eval(2, WHITE, 2, 0, 137);
         wait (expected_result.size() == 0);
 
-        // Clear flushes every valid stage without resetting RAM contents.
+        // Reset flushes every valid stage without resetting RAM contents.
         send_eval(0, WHITE, 2, 0, 0);
-        clear = 1;
-        expected_result.delete(); expected_pst.delete();
+        rst_n = 0;
+        expected_result.delete();
         @(negedge clk);
-        clear = 0;
+        rst_n = 1;
         repeat (NNUE_OUTPUT_MAC_CYCLES+6) @(negedge clk);
-        check(update_idle && eval_ready, "clear returns both request paths to idle");
+        check(update_pipeline_empty && eval_ready, "reset returns both request paths to idle");
         send_eval(0, WHITE, 2, 0, 0);
         wait (expected_result.size() == 0);
         @(negedge clk);
@@ -340,13 +376,14 @@ module tb_nnue_evaluator;
             eval_turn = WHITE;
             eval_piece_count = 2;
             eval_pst = '0;
-            expected_result.push_back(NNUE_STATE_VALUE_COUNT*15*weight);
-            expected_pst.push_back(0);
+            expected_result.push_back(clip_score(NNUE_STATE_VALUE_COUNT*15*weight));
             eval_valid = 1;
             @(negedge clk);
             eval_valid = 0;
             wait (expected_result.size() == 0);
             @(negedge clk);
+            check(int'(dut.correction_q) == NNUE_STATE_VALUE_COUNT*15*weight,
+                "extreme dot product retains full precision before clipping");
         end
         finish_test();
     end

@@ -160,7 +160,7 @@ The canonical internal representation is two fields:
 
 ### Evaluation Scores
 
-`EvalScore` is a signed 13-bit search value in units of 1/128 pawn. `PstEvalScore` holds reversible material/PST totals; its width is generated from both phase tables, allowing all original pieces and eight promotions per side. `NnueCorrection` is independently sized from the activation, output-weight, bias, and input-count bounds. Both currently require 15 bits; individual material and material/PST piece values use `EvalScore`. `PstEvalPair` carries two White-relative intermediate sums, which the evaluator blends before side-to-move conversion and NNUE addition. Final evaluation saturates only after those wide components are combined.
+`EvalScore` is a signed 13-bit search value in units of 1/128 pawn. `PstEvalScore` holds reversible material/PST totals; its width is generated from both phase tables, allowing all original pieces and eight promotions per side. `NnueCorrection` is independently sized from the activation, output-weight, bias, and input-count bounds. Individual material and material/PST piece values use `EvalScore`. `PstEvalPair` carries two White-relative intermediate sums, which the evaluator blends before side-to-move conversion and NNUE addition. Final evaluation saturates only after those wide components are combined.
 
 `PstScore` is the signed 10-bit ROM-entry type used by the generated piece-square tables.
 

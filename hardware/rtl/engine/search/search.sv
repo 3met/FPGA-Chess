@@ -297,10 +297,8 @@ module search #(
     NnueUpdateRequest nnue_delta_update_req;
     logic nnue_update_done_valid;
     ThreadID nnue_update_done_thread;
-    PlyIndex nnue_update_done_ply;
     logic nnue_result_valid;
-    NnueCorrection nnue_result;
-    PstEvalScore nnue_result_pst;
+    EvalScore nnue_result;
     logic nnue_state_valid[0:THREAD_COUNT-1];
     logic nnue_plan_pending[0:THREAD_COUNT-1];
     logic nnue_plan_inflight[0:THREAD_COUNT-1];
@@ -496,7 +494,7 @@ module search #(
         .search_piece_count, .search_ply, .nnue_build_busy, .nnue_roots_initialized, .nnue_setup_copy_pending, .nnue_root_init_thread,
         .nnue_root_init_pos, .nnue_update_ready,
         .nnue_delta_update_valid, .nnue_delta_update_req,
-        .nnue_update_done_valid, .nnue_update_done_thread, .nnue_update_done_ply, .nnue_result_valid, .nnue_result, .nnue_result_pst, .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan, .nnue_delta_busy,
+        .nnue_update_done_valid, .nnue_update_done_thread, .nnue_result_valid, .nnue_result, .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan, .nnue_delta_busy,
         .nnue_delta_thread, .kill_pending, .search_eval_issue_valid, .search_eval_issue_thread,
         .nnue_setup_step, .nnue_setup_new_tile, .nnue_quiescent, .nnue_draining, .board_result, .eval_tid, .search_running,
         .root_setup_advance, .root_setup_complete, .initialize_search, .reset_requested,
@@ -510,7 +508,7 @@ module search #(
         .search_tt_history_required, .search_board, .search_board_in_check, .search_stack_top,
         .search_ply, .search_terminal_no_move_mask, .search_eval_is_stand_pat, .search_eval_is_rfp,
         .search_eval_is_futility, .terminal_result_valid_pipe, .terminal_result_thread_pipe,
-        .terminal_result_score_pipe, .nnue_result, .nnue_result_pst,
+        .terminal_result_score_pipe, .nnue_result,
         .search_tt_consume_valid, .search_tt_lookup_issue_thread, .search_tt_consume_thread,
         .search_tt_consume_response, .tt_policy, .eval_policy, .eval_tid, .terminal_tid,
         .search_running, .tt_rfp_eligible, .tt_null_eligible, .tt_history_required, .core_rst_n,
@@ -668,7 +666,7 @@ module search #(
             .history_update_pending_failed_count(history_update_pending_failed_count[t]),
             .nnue_roots_initialized, .nnue_setup_copy_pending, .nnue_root_init_thread,
             .nnue_root_init_pos, .nnue_update_ready, .nnue_delta_update_valid, .nnue_delta_update_req,
-            .nnue_update_done_valid, .nnue_update_done_thread, .nnue_update_done_ply,
+            .nnue_update_done_valid, .nnue_update_done_thread,
             .nnue_result_valid, .nnue_state_valid(nnue_state_valid[t]),
             .nnue_plan_pending(nnue_plan_pending[t]), .nnue_plan_inflight(nnue_plan_inflight[t]),
             .nnue_plan(nnue_plan[t]), .nnue_delta_busy, .nnue_delta_thread, .kill_pending,

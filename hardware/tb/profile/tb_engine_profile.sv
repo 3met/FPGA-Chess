@@ -504,7 +504,7 @@ module tb_engine_profile;
                 engine_state_cycles[int'(dut.command_layer.state)] + 1;
             controller_state_cycles[int'(dut.controller.state)] =
                 controller_state_cycles[int'(dut.controller.state)] + 1;
-            if (!dut.controller.nnue_control.nnue_update_idle)
+            if (!dut.controller.nnue_control.nnue_update_pipeline_empty)
                 nnue_update_busy_cycles = nnue_update_busy_cycles + 1;
             if (dut.controller.nnue_control.nnue_update_valid && !dut.controller.nnue_update_ready)
                 nnue_update_backpressure_cycles = nnue_update_backpressure_cycles + 1;

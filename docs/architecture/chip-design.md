@@ -48,7 +48,7 @@ Search owns per-thread state. Each thread holds its current board and top node i
 
 Zobrist hashes and both material/PST scores are maintained incrementally by board update. NNUE root state is built once per thread and child states are maintained through reversible feature deltas.
 
-The incremental material/PST totals are White-relative. Search converts their blended score to the side to move’s perspective before adding the NNUE correction, which already uses that perspective.
+The incremental material/PST totals are White-relative. The NNUE evaluator converts their blended score to the side to move’s perspective before adding the NNUE correction, which already uses that perspective.
 
 ## Transposition Table
 

@@ -28,7 +28,7 @@ module tb_search_nnue_update_encoder;
         int expected[2][NNUE_FEATURE_COUNT];
         int observed[2][NNUE_FEATURE_COUNT];
         int request_count;
-        int bank_reads[2][3];
+        int bank_reads[2][2];
         logic protocol_ok, features_ok;
         Position rank_flip;
         Position rook_from, rook_to;
@@ -156,7 +156,7 @@ module tb_search_nnue_update_encoder;
     // Prove every reachable feature has a unique stored address and every
     // unreachable pawn row selects the reserved zero vector.
     task automatic check_bank_layout();
-        bit seen[3][NNUE_FEATURE_BANK_ROW_COUNT];
+        bit seen[2][NNUE_FEATURE_BANK_ROW_COUNT];
         bit unique_rows = 1, zero_rows = 1, captures_fit = 1;
         foreach (seen[bank,row]) seen[bank][row] = 0;
         for (int feature = 0; feature < NNUE_FEATURE_COUNT; feature++) begin
@@ -164,6 +164,8 @@ module tb_search_nnue_update_encoder;
             automatic int row = nnue_feature_bank_row(NnueFeatureIndex'(feature));
             automatic bit unused = (feature/64 == 0 || feature/64 == 6)
                 && (feature%64 < 8 || feature%64 >= 56);
+            if (bank < 0 || bank >= $size(seen) || row < 0 || row >= NNUE_FEATURE_BANK_ROW_COUNT)
+                $fatal(1, "Feature %0d outside bank storage: bank=%0d row=%0d", feature, bank, row);
             if (unused) zero_rows &= row == NNUE_ZERO_FEATURE_ROW;
             else begin
                 unique_rows &= row != NNUE_ZERO_FEATURE_ROW && !seen[bank][row];

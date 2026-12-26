@@ -23,19 +23,6 @@
             end
         end
 
-        // Wide operands must cancel before clipping into the finite score band.
-        for (int base_index = 0; base_index < 5; base_index++) begin
-            automatic int base = (base_index-2) * (evaluation_config::PST_EVAL_BOUND / 2);
-            for (int correction_index = 0; correction_index < 5; correction_index++) begin
-                automatic int correction = (correction_index-2) * (NNUE_CORRECTION_BOUND / 2);
-                automatic int expected = base + correction;
-                if (expected > int'(MAX_NON_MATE_EVAL_SCORE)) expected = int'(MAX_NON_MATE_EVAL_SCORE);
-                if (expected < -int'(MAX_NON_MATE_EVAL_SCORE)) expected = -int'(MAX_NON_MATE_EVAL_SCORE);
-                check(int'(search_helpers::add_nnue_correction(PstEvalScore'(base), NnueCorrection'(correction))) == expected,
-                    "combined static evaluation clips after wide cancellation");
-            end
-        end
-
         // Probe both mate-range boundaries and the adjacent finite scores.
         check(search_helpers::null_beta_eligible(MATE_THRESHOLD - EvalScore'(1))
                 && search_helpers::null_beta_eligible(-MATE_THRESHOLD + EvalScore'(1))

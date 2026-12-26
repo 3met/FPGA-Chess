@@ -2,7 +2,7 @@
 
 ## Score Convention
 
-Incremental material plus PST evaluation is White-relative: positive scores favor White and negative scores favor Black. Search converts it to side-to-move point of view before adding the side-to-move-relative NNUE correction.
+Incremental material plus PST evaluation is White-relative: positive scores favor White and negative scores favor Black. The NNUE evaluator converts it to side-to-move point of view before adding the side-to-move-relative NNUE correction.
 
 ## Material Valuation
 

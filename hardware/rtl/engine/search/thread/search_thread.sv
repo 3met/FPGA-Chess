@@ -58,7 +58,6 @@ module search_thread #(
     input NnueUpdateRequest nnue_delta_update_req,
     input logic nnue_update_done_valid,
     input ThreadID nnue_update_done_thread,
-    input PlyIndex nnue_update_done_ply,
     input logic nnue_result_valid,
     input logic nnue_delta_busy,
     input ThreadID nnue_delta_thread,
@@ -471,7 +470,7 @@ module search_thread #(
                     nnue_plan_inflight <= 1'b1;
                 if (on_update) begin
 `ifndef SYNTHESIS
-                    assert (nnue_plan_pending && nnue_plan_inflight && nnue_plan.child_ply == nnue_update_done_ply);
+                    assert (nnue_plan_pending && nnue_plan_inflight);
 `endif
                     if (nnue_plan.reverse) nnue_cached_reverses <= '0;
                     else if (nnue_cached_reverses != NnueSlot'(engine_config::NNUE_CACHE_ENTRIES-1))

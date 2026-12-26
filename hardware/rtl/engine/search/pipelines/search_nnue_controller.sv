@@ -41,10 +41,8 @@ module search_nnue_controller #(
     output NnueUpdateRequest nnue_delta_update_req,
     output logic nnue_update_done_valid,
     output ThreadID nnue_update_done_thread,
-    output PlyIndex nnue_update_done_ply,
     output logic nnue_result_valid,
-    output NnueCorrection nnue_result,
-    output PstEvalScore nnue_result_pst,
+    output EvalScore nnue_result,
     output logic nnue_delta_busy,
     output ThreadID nnue_delta_thread,
     output NnueSetupStep nnue_setup_step,
@@ -63,9 +61,8 @@ module search_nnue_controller #(
     } SearchPipelineTag;
 
     ThreadID nnue_build_thread;
-    logic nnue_clear;
     logic nnue_update_valid;
-    logic nnue_update_idle;
+    logic nnue_update_pipeline_empty;
     NnueUpdateRequest nnue_update_req;
     logic nnue_eval_valid;
     logic nnue_eval_ready;
@@ -193,15 +190,13 @@ module search_nnue_controller #(
         .THREAD_COUNT(THREAD_COUNT)
     ) nnue_evaluator (
         .clk(clk),
-        .rst_n(core_rst_n),
-        .clear(nnue_clear),
+        .rst_n(core_rst_n && state != CTRL_FLUSH_RESPOND),
         .update_valid(nnue_update_valid),
         .update_ready(nnue_update_ready),
-        .update_idle(nnue_update_idle),
+        .update_pipeline_empty(nnue_update_pipeline_empty),
         .update_req(nnue_update_req),
         .update_done_valid(nnue_update_done_valid),
         .update_done_thread(nnue_update_done_thread),
-        .update_done_ply(nnue_update_done_ply),
         .eval_valid(nnue_eval_valid),
         .eval_ready(nnue_eval_ready),
         .eval_thread_id(nnue_build_thread),
@@ -210,16 +205,14 @@ module search_nnue_controller #(
         .eval_piece_count(search_piece_count[nnue_build_thread]),
         .eval_pst(search_pst_eval[nnue_build_thread]),
         .result_valid(nnue_result_valid),
-        .result(nnue_result),
-        .result_pst(nnue_result_pst)
+        .result(nnue_result)
     );
 
     // Accumulator contents need not be erased because validity is tracked per
     // state, but queued and in-flight work must not cross lifecycle boundaries.
-    assign nnue_clear = state == CTRL_FLUSH_RESPOND;
     assign nnue_draining = state == CTRL_SEARCH_DRAIN || kill_pending || reset_requested;
     always_comb begin
-        nnue_quiescent = nnue_update_idle && nnue_eval_ready && nnue_eval_tag_count == 0
+        nnue_quiescent = nnue_update_pipeline_empty && nnue_eval_ready && nnue_eval_tag_count == 0
             && !nnue_delta_busy && !nnue_build_busy && !nnue_plan_any;
         for (int stage = 0; stage < BOARD_UPDATE_PIPELINE_STAGE_CNT; stage++)
             nnue_quiescent &= !search_board_tag_valid_pipe[stage];

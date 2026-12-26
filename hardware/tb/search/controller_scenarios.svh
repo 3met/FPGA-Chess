@@ -655,7 +655,7 @@
             {label, " kill publishes exact partial ponder move"});
         check(resp.score == partial_score, {label, " kill publishes exact partial score"});
         check(resp.completed_depth == cached_depth, {label, " kill keeps the atomic completed depth"});
-        check(dut.nnue_control.nnue_update_idle && dut.nnue_control.nnue_eval_ready,
+        check(dut.nnue_control.nnue_update_pipeline_empty && dut.nnue_control.nnue_eval_ready,
             {label, " flushes queued NNUE work"});
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             nnue_metadata_clear &= !dut.nnue_plan_pending[tid];
