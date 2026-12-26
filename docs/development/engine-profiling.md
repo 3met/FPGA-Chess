@@ -23,8 +23,8 @@ Both commands print a summary and save the full measurements. Suite positions an
 | `--depth <plies>` | Search to a fixed depth, smaller than the configured stack depth. |
 | `--nodes <count>` | Search with a node limit. |
 | `--time-ms <milliseconds>` | Set the simulated search-time limit. This is the default limit type. |
-| `--target <target>` | Use a synthesis target's engine profile; defaults to `quartus-de1-soc`. |
-| `--engine-config <path>` | Use another engine profile. |
+| `--target <target>` | Select a board target and its default engine. Defaults to `quartus-de1-soc`. |
+| `--engine-config <path>` | Select another engine profile while retaining the board clocks. |
 | `--threads <count>`, `--stack-depth <plies>`, `--engine-clock-hz <Hz>` | Override the corresponding hardware settings for this run. Overrides must still fit the search policy and hardware fields. |
 | `--simulator auto\|verilator\|modelsim` | Select the simulator; `auto` prefers Verilator. |
 | `--jobs <count>` | Run suite positions concurrently; applies to `profile` only. |
@@ -85,7 +85,7 @@ Use `--output <directory>` instead of `--name` to choose another location, then 
 
 ## Read the Measurements
 
-The simulated design includes the portable engine and production external-TT path: cache, clock-domain bridge, and SDR SDRAM controller. Engine and memory clocks come from the selected profile. The SDRAM model checks timing and returned data and models memory and IO delays. UART, PLL, displays, and the board wrapper are outside the measurement boundary. Response serialization spans the first valid byte through acceptance of the last result byte, including intervening read cycles. Instrumentation runs in the testbench.
+The simulated design includes the portable engine and production external-TT path: cache, clock-domain bridge, and SDR SDRAM controller. Engine and memory clocks come from the [board profile](build-test-synthesis.md#select-engine-settings) unless the engine clock is overridden. The SDRAM model checks timing and returned data and models memory and IO delays. UART, PLL, displays, and the board wrapper are outside the measurement boundary. Response serialization spans the first valid byte through acceptance of the last result byte, including intervening read cycles. Instrumentation runs in the testbench.
 
 For comparisons, use the same positions and search limit and record any engine-profile overrides. Engine throughput measures simulated hardware performance; simulator speed measures how fast the host runs that simulation. Total profiling wall time includes configuration, simulator preparation, and all position simulations. Search timing runs from request acceptance to response presentation; setup, serialization, and TT-store drain are reported separately.
 

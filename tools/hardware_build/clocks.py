@@ -29,12 +29,10 @@ def resolve_clocks(value: dict) -> dict:
     return resolved
 
 
-def clock_rtl_parameters(clocks: dict, *, profiling: bool = False) -> dict[str, int]:
-    """Translate clock roles consistently for generated metadata and simulator arguments."""
+def clock_rtl_parameters(clocks: dict) -> dict[str, int]:
+    """Translate board operating clocks into board_config constants."""
     values = {}
     for role in ("engine", "memory", "communication"):
-        if profiling and role == "communication":
-            continue
         clock = clocks[role]
         values[f"{role.upper()}_CLOCK_FREQ"] = clock["frequency_hz"]
         values[f"{role.upper()}_PHASE_PS"] = clock["phase_ps"]

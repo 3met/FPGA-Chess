@@ -21,7 +21,7 @@ python -m tools.hardware_build validate
 
 `list` shows source sets, tests, generated data, and targets from [`hardware/build/manifest.json`](../../hardware/build/manifest.json). `validate` checks the manifest and referenced files. Use `python -m tools.hardware_build <command> --help` for a command's options.
 
-Each engine or standalone type configuration explicitly selects an `evaluation_file`, using a repository-relative path. Build preparation validates this `.nnue.json` model and generates evaluation ROMs and RTL constants inside the build directory. Model contents participate in build fingerprints; separate builds keep independent evaluation files. See the [evaluation file format](../architecture/evaluation-file.md).
+Run `validate` after editing [board, engine, or simulation settings](#select-engine-settings). It also checks referenced search policies and [evaluation models](../architecture/evaluation-file.md). Paths in these files are relative to the repository root.
 
 ## Run Tests
 
@@ -31,7 +31,9 @@ Run generated-data checks, core Python tests, and all RTL tests:
 python -m tools.hardware_build check
 ```
 
-Run only RTL tests, or select tests by name from `list`:
+For a focused change, run the affected Python module (for example, `python -m unittest tests.engine.test_protocol`) or select the relevant RTL benches by name from `list`. Use `check` for changes that span subsystems or before merging.
+
+Run all RTL tests or one named bench:
 
 ```text
 python -m tools.hardware_build test
@@ -117,17 +119,28 @@ This programs the volatile `.sof` image over JTAG. Automatic detection selects b
 
 ## Select Engine Settings
 
-Search policies live under `hardware/config/search/`; engine profiles under `hardware/config/engine/` select the policy, hardware capacities, clocks, and instrumentation. The `engine.nnue_cache_entries` field selects a power-of-two snapshot count of at least two per thread; slot and reverse-counter widths derive from it. Cache depth must fit the accumulator BRAM budget. The `history_heuristic` object selects the history table entry count and signed entry width. History reset priors and the three ascending quiet-bucket boundaries may be negative. The prior and positive reward must fit the configured signed entry width. Vendor, device, constraints, and fitter settings belong to the manifest target. Quartus targets may select vendor wrappers with a `verilog_macros` list of macro names.
+Start with the synthesis target in the [manifest](../../hardware/build/manifest.json). It selects the board profile and specifies the device, reference clock, vendor template, constraints, and fitter settings. Quartus targets can select vendor wrappers with `verilog_macros`.
+
+| Edit | Controls |
+| ---- | -------- |
+| [Board profile](../../hardware/config/boards/de1-soc.json) | Operating clocks and the engine profile used by synthesis and [profiling](engine-profiling.md). |
+| [Engine profile](../../hardware/config/engine/default.json) | Thread and stack capacities, memory, caches, instrumentation, and which search policy and evaluation model to use. |
+| [Search policy](../../hardware/config/search/default.json) | Search pruning, reductions, aspiration windows, move ordering, and time management. |
+| [Standalone profile](../../hardware/config/simulation/standalone.json) | Engine settings for ModelSim, Verilator, and isolated Vivado targets. It selects a [test policy](../../hardware/config/simulation/search.json) so tuning the board does not change directed tests. |
+
+The build scans RTL sources and included headers for package references and compiles each required package before its consumers. `engine_config.sv` supplies hardware capacities, `search_config.sv` supplies policy, `evaluation_config.sv` supplies model constants and ROM paths, and `board_config.sv` supplies clocks and the build ID. Each build writes only the ROMs it references under `rom/`. Edit the profiles or model to change these generated files.
+
+The `engine.nnue_cache_entries` field selects a power-of-two snapshot count of at least two per thread; slot and reverse-counter widths derive from it. Cache depth must fit the accumulator BRAM budget. The `history_heuristic` object selects the history table entry count and signed entry width. History reset priors and the three ascending quiet-bucket boundaries may be negative. The prior and positive reward must fit the configured signed entry width.
+
+The engine profile lists `move_memory.bucket_ratios_descending` from highest to lowest priority. The build reverses this list so `engine_config::MOVE_BUCKET_RATIOS` is indexed by the RTL bucket number.
 
 Thread count and stack depth must each fit a byte in the build information response. Detailed search statistics reserve ten debug addresses per thread and support up to 16 threads. The build checks score margins, helper-thread aspiration offsets, and time-budget arithmetic before invoking the synthesis tools.
 
-For a target with an engine profile, use another profile without editing the manifest:
+Use `--engine-config` with synthesis or profiling to change the engine while retaining the board clocks.
 
 ```text
 python -m tools.hardware_build synth --target quartus-de1-soc --engine-config <path>
 ```
-
-Synthesis and [runtime profiling](engine-profiling.md) resolve engine profiles through the same configuration loader. Each build generates its own `rtl_config.sv`; do not edit generated packages. Standalone compilation, tests, and module synthesis use the manifest's standalone type configuration.
 
 ## Check a Connected FPGA
 
@@ -141,6 +154,6 @@ This runs timing, repetition, fifty-move rule, and perft checks against hardware
 
 ## Add a Test or Target
 
-Register RTL tests in the manifest with the smallest complete source set, testbench files, and top module. Each bench must print a positive `Pass Count` and zero `Fail Count`; missing completion markers fail the run. Use deterministic scenarios, explicit fixture policies, shared enum names, and a bench-level timeout. Place Python tests under the matching subsystem in `tests/`.
+Register RTL tests in the manifest with the smallest complete source set, testbench files, and top module. Include `hardware/tb/checks.svh` inside the testbench module, call `check(condition, label)` for each expected result, and call `finish_test()` at completion. Only a known true condition passes. Benches with custom reporting must print a positive `Pass Count` and zero `Fail Count`. Use deterministic scenarios, explicit fixture policies, shared enum names, and a bench-level timeout. Place Python tests under the matching subsystem in `tests/`.
 
 Register new synthesis targets with their source set, top module, device, constraints, and vendor settings. Keep vendor-specific IP in target source sets or behind wrappers so portable RTL remains usable by Intel/Altera and Xilinx.

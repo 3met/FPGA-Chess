@@ -1,76 +1,89 @@
-"""Generate shared RTL type capacities from an explicitly selected configuration."""
+"""Render build-local SystemVerilog packages from a resolved configuration."""
 
-import json
+import re
 from pathlib import Path
 
-from tools.evaluation_model import load_model, model_digest, rtl_parameters, write_roms
+from tools.evaluation_model import ROM_FILES, load_model, rom_parameter, rtl_parameters, write_roms
 
-from .common import BuildError, repo_path
-from .engine_config import _integer, _require_keys, engine_config_for_target, evaluation_config
+from .clocks import clock_rtl_parameters
+from .common import BuildError, repo_path, rtl_source_texts
+from .engine_config import engine_rtl_parameter_values, load_engine_config, search_rtl_parameter_values
 
-
-def load_type_config(path: str) -> dict:
-    """Load capacities for standalone module compilation and verification."""
-    if not isinstance(path, str) or not path:
-        raise BuildError("RTL type_config must be a nonempty path")
-    try:
-        config = json.loads(repo_path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise BuildError(f"Could not load RTL type configuration {path}: {exc}") from exc
-    if not isinstance(config, dict):
-        raise BuildError(f"RTL type configuration {path} must contain a JSON object")
-    _require_keys(config, {"threads", "stack_depth", "nnue_cache_entries", "evaluation_file"}, path)
-    return {**_capacities(config, path), **evaluation_config(config)}
+PACKAGES = ("engine_config", "search_config", "evaluation_config", "board_config")
 
 
-def _capacities(config: dict, context: str) -> dict:
-    """Validate shared type widths for standalone and resolved engine profiles."""
-    entries = _integer(config, "nnue_cache_entries", context, 2)
-    if entries & (entries - 1):
-        raise BuildError("nnue_cache_entries must be a power of two")
-    return {
-        "threads": _integer(config, "threads", context, 1),
-        "stack_depth": _integer(config, "stack_depth", context, 1),
-        "nnue_cache_entries": entries,
-    }
+def configuration_inputs(sources: list[Path]) -> dict[str, set[str]]:
+    """Collect direct package references and imports, including those in RTL headers."""
+    inputs = {}
+    for code in rtl_source_texts(sources).values():
+        for package, name in re.findall(r"\b(\w+_config)\s*::\s*(\w+|\*)", code):
+            if package in PACKAGES:
+                inputs.setdefault(package, set()).add(name)
+    return inputs
 
 
-def type_config_for_target(target: dict) -> dict:
-    """Use an engine profile when present; otherwise require explicit type capacities."""
-    if "engine_config" in target and "type_config" in target:
-        raise BuildError("Select either engine_config or type_config, not both")
-    config = engine_config_for_target(target)
-    if config is not None:
-        return config
-    if "type_config" not in target:
-        raise BuildError("RTL compilation requires an engine_config or type_config")
-    return load_type_config(target["type_config"])
+def _constants(values: dict[str, int | list[int]]) -> str:
+    """Emit integer arrays, unsigned fixed-point operands and scalar settings."""
+    lines = []
+    for name, value in values.items():
+        if isinstance(value, list):
+            items = ", ".join(map(str, value))
+            lines.append(f"    localparam int {name}[{len(value)}] = '{{{items}}};\n")
+            continue
+        kind = "int"
+        if name in {"LMR_A_Q8", "LMR_B_Q8", "ASPIRATION_DELTA_MULTIPLIER_Q3"}:
+            kind = "int unsigned"
+        elif name == "ENABLE_SEARCH_STATS":
+            kind = "bit"
+        lines.append(f"    localparam {kind} {name} = {value};\n")
+    return "".join(lines)
 
 
-def rtl_config_source(config: dict, directory: Path | None = None) -> str:
-    """Render RTL types and, for a local build, write ROMs from the same weights."""
-    capacities = _capacities(config, "RTL configuration")
-    model_path = repo_path(config["evaluation_file"])
-    model = load_model(model_path)
-    if directory is not None:
-        write_roms(directory, model)
-    return (
-        "// Generated from the selected configuration; do not edit.\n"
-        "package rtl_config;\n"
-        f"    localparam int THREAD_CAPACITY = {capacities['threads']};\n"
-        f"    localparam int SEARCH_STACK_CAPACITY = {capacities['stack_depth']};\n"
-        f"    localparam int NNUE_CACHE_ENTRIES = {capacities['nnue_cache_entries']};\n"
-        + f"    // Evaluation content: {model_digest(model_path)}\n"
-        + rtl_parameters(model, directory)
-        + "endpackage : rtl_config\n"
-    )
+def render_packages(config: dict, inputs: dict[str, set[str]], directory: Path | None = None,
+                    build_id: int = 0) -> dict[str, str]:
+    """Render portable cache inputs or materialize the selected model ROMs for compilation."""
+    packages = {}
+    for package in PACKAGES:
+        if package not in inputs:
+            continue
+        if package == "engine_config":
+            body = _constants(engine_rtl_parameter_values(config))
+        elif package == "search_config":
+            body = _constants(search_rtl_parameter_values(config))
+        elif package == "board_config":
+            if "clocks" not in config:
+                raise BuildError("RTL using board_config requires a board profile with operating clocks")
+            body = f"    localparam logic [63:0] FPGA_BUILD_ID = 64'h{build_id:016x};\n"
+            body += _constants(clock_rtl_parameters(config["clocks"]))
+        else:
+            fields = inputs[package]
+            roms = [name for name in ROM_FILES if "*" in fields or rom_parameter(name) in fields]
+            model = load_model(repo_path(config["evaluation_file"]))
+            rom_dir = directory / "rom" if directory else None
+            if rom_dir and roms:
+                write_roms(rom_dir, model, roms)
+            body = f"    // Evaluation content: {config['evaluation_digest']}\n"
+            body += rtl_parameters(model, rom_dir, roms)
+        packages[package] = (
+            "// Generated from the selected configuration. Do not edit.\n"
+            f"package {package};\n{body}endpackage : {package}\n"
+        )
+    return packages
 
 
-def write_rtl_config(build_dir: Path, config: dict) -> Path:
-    """Write each build's package locally so concurrent configurations remain isolated."""
-    build_dir.mkdir(parents=True, exist_ok=True)
-    path = build_dir / "rtl_config.sv"
-    source = rtl_config_source(config, build_dir)
-    if not path.exists() or path.read_text(encoding="utf-8") != source:
-        path.write_text(source, encoding="utf-8")
-    return path
+def configured_sources(directory: Path, sources: list[Path], config: dict | str,
+                       build_id: int = 0) -> list[Path]:
+    """Prepend only required packages. Independent RTL needs no profile or ROMs."""
+    inputs = configuration_inputs(sources)
+    if not inputs:
+        return sources
+    if isinstance(config, str):
+        config = load_engine_config(config, include_evaluation="evaluation_config" in inputs)
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for package, source in render_packages(config, inputs, directory, build_id).items():
+        path = directory / f"{package}.sv"
+        if not path.exists() or path.read_text(encoding="utf-8") != source:
+            path.write_text(source, encoding="utf-8")
+        paths.append(path)
+    return paths + sources

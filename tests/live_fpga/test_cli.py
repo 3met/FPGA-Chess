@@ -23,54 +23,49 @@ from tests.live_fpga.cli import (
     main,
     run_sanity,
 )
-from software.engine.protocol import encode_fen
+from software.engine.protocol import FULL_BOARD_BYTES, encode_fen
 from software.engine.uci_commands import DEFAULT_MOVE_OVERHEAD_MS
 
 
 class LiveFPGAPositionTests(unittest.TestCase):
-    def test_perft_positions_are_valid_and_unique(self):
-        self.assertTrue(PERFT_POSITIONS)
-        self.assertEqual(len({case.name for case in PERFT_POSITIONS}), len(PERFT_POSITIONS))
-        self.assertEqual(
-            len({(case.fen, case.depth) for case in PERFT_POSITIONS}),
-            len(PERFT_POSITIONS),
-        )
-        for case in PERFT_POSITIONS:
-            with self.subTest(case=case.name):
-                self.assertTrue(case.name)
-                self.assertEqual(len(encode_fen(case.fen)), 36)
-                self.assertGreaterEqual(case.depth, 0)
-                self.assertGreaterEqual(case.nodes, 0)
+    def test_position_suites_have_unique_encodable_cases(self):
+        """Keep fixture validation available even without the optional chess library."""
+        for suite, positions in (("perft", PERFT_POSITIONS), ("sanity", SANITY_POSITIONS),
+                                 ("fifty_move", FIFTY_MOVE_CASES)):
+            names, keys = set(), set()
+            self.assertTrue(positions, suite)
+            for case in positions:
+                with self.subTest(suite=suite, case=case.name):
+                    self.assertTrue(case.name)
+                    self.assertNotIn(case.name, names)
+                    names.add(case.name)
+                    key = (case.fen, case.depth) if suite == "perft" else case.fen
+                    self.assertNotIn(key, keys)
+                    keys.add(key)
+                    self.assertEqual(len(encode_fen(case.fen)), FULL_BOARD_BYTES)
+                    if suite == "perft":
+                        self.assertGreaterEqual(case.depth, 0)
+                        self.assertGreaterEqual(case.nodes, 0)
+                    elif suite == "sanity":
+                        self.assertEqual(len(case.fen.split()), 6)
 
     @unittest.skipUnless(importlib.util.find_spec("chess"), "python-chess is required for position validation")
-    def test_perft_positions_are_legal_standard_chess_positions(self):
+    def test_perft_and_sanity_positions_are_legal(self):
         import chess
 
-        for case in PERFT_POSITIONS:
+        for case in (*PERFT_POSITIONS, *SANITY_POSITIONS):
             with self.subTest(case=case.name):
                 board = chess.Board(case.fen)
                 self.assertTrue(board.is_valid(), f"invalid position status: {board.status()}")
-
-    def test_sanity_positions_are_complete_and_unique(self):
-        self.assertTrue(SANITY_POSITIONS)
-        self.assertEqual(len({case.name for case in SANITY_POSITIONS}), len(SANITY_POSITIONS))
-        self.assertEqual(len({case.fen for case in SANITY_POSITIONS}), len(SANITY_POSITIONS))
-        for case in SANITY_POSITIONS:
-            self.assertTrue(case.name)
-            self.assertEqual(len(case.fen.split()), 6)
-            self.assertEqual(len(encode_fen(case.fen)), 36)
 
     @unittest.skipUnless(importlib.util.find_spec("chess"), "python-chess is required for position validation")
     def test_fifty_move_positions_and_expected_moves_are_legal(self):
         import chess
 
-        self.assertEqual(len({case.name for case in FIFTY_MOVE_CASES}), len(FIFTY_MOVE_CASES))
-        self.assertEqual(len({case.fen for case in FIFTY_MOVE_CASES}), len(FIFTY_MOVE_CASES))
         for case in FIFTY_MOVE_CASES:
             with self.subTest(case=case.name):
                 board = chess.Board(case.fen)
                 self.assertTrue(board.is_valid(), f"invalid position status: {board.status()}")
-                self.assertEqual(len(encode_fen(case.fen)), 36)
                 self.assertLess(board.halfmove_clock, 100)
                 self.assertTrue(case.expected_score)
                 self.assertFalse(case.required_move and case.forbidden_move)

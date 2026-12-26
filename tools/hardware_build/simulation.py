@@ -14,8 +14,9 @@ from .common import (
     print_failure_excerpt, rel, require_tool, rtl_source_dependencies, run_command,
     simulation_lock, tool_workers,
 )
-from .rtl_config import load_type_config, write_rtl_config
-from .manifest import expand_source_set, load_manifest, repo_path
+from .engine_config import config_for_target
+from .manifest import DEFAULT_PROFILE_TARGET, expand_source_set, load_manifest, repo_path
+from .rtl_config import configured_sources
 
 
 def modelsim_tools() -> dict[str, str]:
@@ -54,10 +55,7 @@ def parse_pass_count(output: str) -> int | None:
 def compile_modelsim(name: str, sources: list[Path], run_dir: Path, sim_config: dict) -> dict:
     tools = modelsim_tools()
     clean_dir(run_dir)
-    if "type_config" not in sim_config:
-        raise BuildError("Standalone RTL compilation requires a type_config")
-    config_source = write_rtl_config(run_dir, load_type_config(sim_config["type_config"]))
-    sources = [config_source, *sources]
+    sources = configured_sources(run_dir, sources, sim_config["engine_config"])
     lib_dir = run_dir / "work"
     compile_log = run_dir / "compile.log"
 
@@ -72,7 +70,7 @@ def compile_modelsim(name: str, sources: list[Path], run_dir: Path, sim_config: 
             "output": output,
         }
 
-    cmd = [tools["vlog"], *sim_config.get("vlog_args", ["-sv"]), "-work", str(lib_dir)] + [str(path) for path in sources]
+    cmd = [tools["vlog"], *sim_config["modelsim"].get("vlog_args", ["-sv"]), "-work", str(lib_dir)] + [str(path) for path in sources]
     code, output, elapsed = run_command(cmd, REPO_ROOT, compile_log, timeout_seconds=RTL_COMPILE_TIMEOUT_SECONDS)
     ok = code == 0 and not has_sim_errors(output)
     return {
@@ -166,10 +164,7 @@ def compile_verilator(name: str, top: str, sources: list[Path], run_dir: Path,
     """Cache executable benches by source content, capacities, flags, and toolchain."""
     verilator = require_tool("verilator")
     compiler = require_tool(os.environ.get("CXX", "g++"))
-    if "type_config" not in sim_config:
-        raise BuildError("Standalone RTL compilation requires a type_config")
-    config_source = write_rtl_config(run_dir, load_type_config(sim_config["type_config"]))
-    sources = [config_source, *sources]
+    sources = configured_sources(run_dir, sources, sim_config["engine_config"])
     executable = run_dir / ("test_sim.exe" if os.name == "nt" else "test_sim")
     compile_log = run_dir / "compile.log"
     fingerprint_path = run_dir / "fingerprint.txt"
@@ -227,13 +222,24 @@ def select_simulators(requested: str) -> list[str]:
 
 
 def command_compile(args: argparse.Namespace) -> int:
+    """Compile portable sets in isolation and board-dependent sets with their target clocks."""
     manifest = load_manifest()
-    sim_config = manifest["simulator"]["modelsim"]
+    targets = manifest["synthesis_targets"]
+    by_source = {target["source_set"]: target for target in targets.values()}
     set_names = args.sets or ["portable-rtl"]
     failures = 0
 
     for set_name in set_names:
         sources = expand_source_set(manifest, set_name)
+        sim_config = dict(manifest["simulator"])
+        target = by_source.get(set_name)
+        if set_name == "engine-profile":
+            target = targets[DEFAULT_PROFILE_TARGET]
+            options = sim_config["modelsim"]
+            flags = [*options.get("vlog_args", ["-sv"]), "+define+FPGA_CHESS_PROFILE"]
+            sim_config["modelsim"] = {**options, "vlog_args": flags}
+        if target:
+            sim_config["engine_config"] = config_for_target(target)
         result = compile_modelsim(set_name, sources, BUILD_ROOT / "compile" / set_name, sim_config)
         status = "PASS" if result["ok"] else "FAIL"
         print(f"[{status}] compile {set_name}: {result['message']} ({result['elapsed']:.2f}s)")
@@ -258,7 +264,7 @@ def _run_test_unlocked(manifest: dict, name: str, timeout_seconds: float,
     test = manifest["tests"][name]
     sources = expand_source_set(manifest, test["source_set"]) + [repo_path(test["testbench"])]
     run_dir = BUILD_ROOT / "sim" / simulator / name
-    sim_config = manifest["simulator"]["modelsim"]
+    sim_config = manifest["simulator"]
     if simulator == "verilator":
         compile_result = compile_verilator(name, test["top"], sources, run_dir,
             {**sim_config, "verilator_args": test.get("verilator_args", [])})
@@ -272,7 +278,7 @@ def _run_test_unlocked(manifest: dict, name: str, timeout_seconds: float,
     if not compile_result["ok"]:
         return compile_result, None
     return compile_result, run_modelsim_top(name, test["top"], compile_result["lib_dir"],
-                                           run_dir, sim_config, timeout_seconds)
+                                           run_dir, sim_config["modelsim"], timeout_seconds)
 
 
 def print_test_result(name: str, results: tuple[dict, dict | None]) -> bool:

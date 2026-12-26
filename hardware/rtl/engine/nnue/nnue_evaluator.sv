@@ -1,9 +1,12 @@
 import chess_defs::*;
 import engine_types::*;
+import evaluation_config::NNUE_ACCUMULATOR_COUNT;
+import evaluation_config::NNUE_OUTPUT_BUCKET_COUNT;
+import engine_config::NNUE_CACHE_ENTRIES;
 import nnue_defs::*;
 
 module nnue_evaluator #(
-    parameter int STATE_THREAD_COUNT = THREAD_COUNT
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
     input logic clk,
     input logic rst_n,
@@ -36,12 +39,11 @@ module nnue_evaluator #(
     localparam int WORD_BITS = NNUE_OUTPUT_MAC_LANES * NNUE_ACCUMULATOR_BITS;
     localparam int FEATURE_WORD_BITS = NNUE_OUTPUT_MAC_LANES * NNUE_FEATURE_WEIGHT_BITS;
     localparam int BANK_ROWS = NNUE_FEATURE_BANK_ROW_COUNT * SIDE_ROWS;
-    localparam int MEMORY_ROWS = STATE_THREAD_COUNT * STATE_ROWS * NNUE_CACHE_ENTRIES;
-    localparam int ADDRESS_BITS = $clog2(MEMORY_ROWS);
+    localparam int MEMORY_ROWS = THREAD_COUNT * STATE_ROWS * NNUE_CACHE_ENTRIES;
     localparam int WEIGHT_BITS = NNUE_OUTPUT_MAC_LANES * NNUE_OUTPUT_WEIGHT_BITS;
     localparam int PRODUCT_GROUPS = (NNUE_OUTPUT_MAC_LANES + 7) / 8;
     localparam int TREE_LEAVES = 1 << $clog2(PRODUCT_GROUPS);
-    typedef logic [ADDRESS_BITS-1:0] StateAddress;
+    typedef logic [$clog2(MEMORY_ROWS)-1:0] StateAddress;
     typedef logic signed [10:0] ProductGroupSum;
     typedef logic signed [$clog2(NNUE_OUTPUT_MAC_LANES)+7:0] PartialSum;
     typedef logic signed [3:0] FeatureSum;
@@ -81,10 +83,10 @@ module nnue_evaluator #(
     logic [$clog2(NNUE_OUTPUT_WEIGHT_ROW_COUNT)-1:0] output_weight_address;
 
     initial begin
-        $readmemh(rtl_config::FEATURE_TRANSFORMER_FILE, feature_rom);
-        $readmemh(rtl_config::ACCUMULATOR_BIAS_FILE, accumulator_bias);
-        $readmemh(rtl_config::OUTPUT_WEIGHTS_FILE, output_weight_rows);
-        $readmemh(rtl_config::OUTPUT_BIAS_FILE, output_bias);
+        $readmemh(evaluation_config::FEATURE_TRANSFORMER_FILE, feature_rom);
+        $readmemh(evaluation_config::ACCUMULATOR_BIAS_FILE, accumulator_bias);
+        $readmemh(evaluation_config::OUTPUT_WEIGHTS_FILE, output_weight_rows);
+        $readmemh(evaluation_config::OUTPUT_BIAS_FILE, output_bias);
         for (int row = 0; row < BANK_ROWS; row++) begin
             feature_bank0[row] = '0;
             feature_bank1[row] = '0;
@@ -103,7 +105,7 @@ module nnue_evaluator #(
                         = feature_rom[feature][row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
                 endcase
             end
-        for (int thread = 0; thread < STATE_THREAD_COUNT; thread++)
+        for (int thread = 0; thread < THREAD_COUNT; thread++)
             for (int slot = 0; slot < NNUE_CACHE_ENTRIES; slot++)
                 for (int row = 0; row < STATE_ROWS; row++)
                     for (int lane = 0; lane < NNUE_OUTPUT_MAC_LANES; lane++)
@@ -460,7 +462,7 @@ module nnue_evaluator #(
     // Configuration-only hook: replacing the model also reinitializes its RAM images.
     task automatic load_bias(input int lane, input logic signed [NNUE_ACCUMULATOR_BIAS_BITS-1:0] value);
         accumulator_bias[lane] = value;
-        for (int thread = 0; thread < STATE_THREAD_COUNT; thread++)
+        for (int thread = 0; thread < THREAD_COUNT; thread++)
             for (int slot = 0; slot < NNUE_CACHE_ENTRIES; slot++)
                 for (int perspective = 0; perspective < 2; perspective++)
                     accumulator_memory[(thread*STATE_ROWS+perspective*SIDE_ROWS+lane/NNUE_OUTPUT_MAC_LANES)*NNUE_CACHE_ENTRIES+slot][(lane%NNUE_OUTPUT_MAC_LANES)*NNUE_ACCUMULATOR_BITS +: NNUE_ACCUMULATOR_BITS]
@@ -483,7 +485,7 @@ module nnue_evaluator #(
         assert (NNUE_ACCUMULATOR_COUNT >= NNUE_OUTPUT_MAC_LANES
             && NNUE_ACCUMULATOR_COUNT % NNUE_OUTPUT_MAC_LANES == 0)
             else $fatal(1, "NNUE node count must be a multiple of vector width");
-        assert (STATE_THREAD_COUNT >= 1 && STATE_THREAD_COUNT <= THREAD_COUNT)
+        assert (THREAD_COUNT >= 1 && THREAD_COUNT <= engine_config::THREAD_COUNT)
             else $fatal(1, "NNUE thread count is outside the ThreadID domain");
     end
 `endif

@@ -82,7 +82,7 @@
         request.depth_limit = 8'd4;
         pulse_request(request, "search before pruning-stage cancellation");
         while (!found && wait_cycles < 200000) begin
-            automatic int stage_index = search_defs::SEARCH_BOARD_TAG_PIPE_LEN - 3;
+            automatic int stage_index = BOARD_UPDATE_PIPELINE_STAGE_CNT - 3;
             automatic ThreadID tid = dut.board_lane.search_board_tag_pipe[stage_index];
             found = dut.search_board_tag_valid_pipe[stage_index]
                 && !dut.search_board_tag_valid_pipe[stage_index+1]
@@ -260,7 +260,7 @@
             dut.gen_thread[tid].context_regs.search_stack_top.zero_window_node = 1'b1;
             dut.gen_thread[tid].context_regs.search_stack_top.rfp_checked = 1'b1;
             dut.gen_thread[tid].context_regs.search_stack_top.null_attempted = 1'b0;
-            dut.gen_thread[tid].context_regs.search_stack_top.remaining_depth = dut.NULL_MINIMUM_DEPTH;
+            dut.gen_thread[tid].context_regs.search_stack_top.remaining_depth = search_config::NULL_MINIMUM_DEPTH;
             dut.gen_thread[tid].context_regs.search_stack_top.null_eligible = 1'b1;
             dut.gen_thread[tid].context_regs.search_node_init_done = 1'b1;
             dut.gen_thread[tid].context_regs.search_tt_validation_pending = 1'b0;
@@ -271,7 +271,7 @@
             check(!dut.actions[tid].null_move && dut.actions[tid].move_cmd,
                 "pending TT validation selects the real move before a null probe");
 
-            dut.gen_thread[tid].context_regs.search_stack_top.remaining_depth = dut.RFP_MAXIMUM_DEPTH;
+            dut.gen_thread[tid].context_regs.search_stack_top.remaining_depth = search_config::RFP_MAXIMUM_DEPTH;
             // A manually constructed probed node must include its cached entry policy.
             dut.gen_thread[tid].context_regs.search_stack_top.rfp_eligible = dut.node_policy.rfp_node_eligible(
                 dut.gen_thread[tid].context_regs.search_stack_top.remaining_depth, dut.gen_thread[tid].context_regs.search_stack_top.zero_window_node,
@@ -676,7 +676,7 @@
                 $sformatf("%s thread %0d phase idle after kill", label, tid));
         end
         check(nnue_metadata_clear, {label, " invalidates NNUE state metadata"});
-        for (int idx = 0; idx < search_defs::SEARCH_BOARD_TAG_PIPE_LEN; idx++) begin
+        for (int idx = 0; idx < BOARD_UPDATE_PIPELINE_STAGE_CNT; idx++) begin
             check(!dut.search_board_tag_valid_pipe[idx],
                 $sformatf("%s board tag pipe %0d canceled", label, idx));
         end
@@ -996,7 +996,7 @@
                 dut.gen_thread[0].context_regs.search_tt_validation_forced = 1'b1;
                 dut.gen_thread[0].context_regs.search_tt_history_required = 1'b1;
                 dut.gen_thread[0].context_regs.search_tt_response.hit = 1'b1;
-                dut.gen_thread[0].context_regs.search_tt_response.depth = TTDepth'(SEARCH_STACK_DEPTH - 1);
+                dut.gen_thread[0].context_regs.search_tt_response.depth = TTDepth'(STACK_DEPTH - 1);
                 dut.gen_thread[0].context_regs.search_tt_response.bound_type = TT_BOUND_UPPER;
                 dut.gen_thread[0].context_regs.search_tt_response.score = MATE_THRESHOLD - EvalScore'(1);
                 dut.gen_thread[0].context_regs.search_tt_response.best_move = evasion;

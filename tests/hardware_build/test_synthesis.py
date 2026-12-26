@@ -10,7 +10,7 @@ from unittest import mock
 
 from tools.evaluation_model import ROM_FILES
 from tools.hardware_build.manifest import load_manifest
-from tools.hardware_build.engine_config import load_engine_config
+from tools.hardware_build.engine_config import load_board_config
 from tools.hardware_build.reports_quartus import quartus_bram_columns, quartus_bram_count, short_quartus_node, wrap_timing_node
 from tools.hardware_build.reports import command_synth_report
 from tools.hardware_build.synthesis import (
@@ -20,7 +20,6 @@ from tools.hardware_build.synthesis import (
     quartus_negative_slack,
     quartus_smart_commands,
     synth_quartus,
-    write_engine_build_config,
     write_quartus_project,
 )
 
@@ -35,17 +34,6 @@ class EngineBuildConfigTests(unittest.TestCase):
         self.assertNotEqual(first, 0)
         changed_target = dict(target, seed=target["seed"] + 1)
         self.assertNotEqual(deterministic_build_id(manifest, changed_target), first)
-
-    def test_config_contains_exact_build_id_and_clock_frequency(self):
-        profile = load_engine_config("hardware/config/engine/de1-soc.json")
-        profile["clocks"]["engine"]["frequency_hz"] = 40_000_000
-        with tempfile.TemporaryDirectory() as temp_dir:
-            config = write_engine_build_config(Path(temp_dir), 0x0123456789ABCDEF, profile)
-            text = config.read_text(encoding="utf-8")
-            self.assertIn("FPGA_BUILD_ID = 64'h0123456789abcdef;", text)
-            self.assertIn("ENGINE_CLOCK_FREQ = 40000000;", text)
-            for role in ("memory", "communication"):
-                self.assertIn(f"{role.upper()}_CLOCK_FREQ = {profile['clocks'][role]['frequency_hz']};", text)
 
     def test_build_id_tracks_search_policy_pipeline(self):
         """Editing a policy pipeline must prevent reuse of an old bitstream."""
@@ -68,7 +56,7 @@ class EngineBuildConfigTests(unittest.TestCase):
         manifest = load_manifest()
         target = manifest["synthesis_targets"]["quartus-de1-soc"]
         original_id = deterministic_build_id(manifest, target)
-        model_path = Path(load_engine_config(target["engine_config"])["evaluation_file"]).resolve()
+        model_path = Path(load_board_config(target["board_config"])["evaluation_file"]).resolve()
         read_bytes = Path.read_bytes
 
         def changed_model(path):
@@ -79,11 +67,11 @@ class EngineBuildConfigTests(unittest.TestCase):
             self.assertNotEqual(deterministic_build_id(manifest, target), original_id)
 
     def test_engine_frequency_change_keeps_board_memory_clock_settings(self):
-        """Independent PLLs retain memory timing when an engine profile changes."""
+        """Independent PLLs retain memory timing when the engine frequency changes."""
         manifest = load_manifest()
         target = manifest["synthesis_targets"]["quartus-de1-soc"]
         clock_config = target["clock_generator"]
-        clocks = load_engine_config(target["engine_config"])["clocks"]
+        clocks = load_board_config(target["board_config"])["clocks"]
         template = Path(__file__).resolve().parents[2] / clock_config["template"]
         with tempfile.TemporaryDirectory() as temp_dir:
             implementations = []
@@ -114,48 +102,32 @@ class EngineBuildConfigTests(unittest.TestCase):
             project = write_quartus_project(manifest, target, build_dir, 2, 0x0123456789ABCDEF)
 
             self.assertEqual(project, build_dir / "fpga_chess")
-            self.assertTrue((build_dir / "engine_build_config.svh").is_file())
-            self.assertTrue((build_dir / "resolved_engine_config.json").is_file())
+            board = (build_dir / "board_config.sv").read_text(encoding="utf-8")
+            self.assertIn("FPGA_BUILD_ID = 64'h0123456789abcdef;", board)
             resolved = json.loads(
                 (build_dir / "resolved_engine_config.json").read_text(encoding="utf-8")
             )
-            generated_config = (build_dir / "engine_build_config.svh").read_text(encoding="utf-8")
-            self.assertIn(f"ENGINE_SEARCH_THREAD_COUNT = {resolved['threads']}", generated_config)
-            self.assertIn(f"ENGINE_SEARCH_STACK_DEPTH = {resolved['stack_depth']}", generated_config)
-            self.assertIn(f"ENGINE_TT_CACHE_INDEX_BITS = {resolved['tt_cache_index_bits']}", generated_config)
-            for name in ("store_fifo_depth", "outstanding_depth", "response_fifo_depth", "writeback_fifo_depth"):
-                self.assertIn(f"ENGINE_TT_{name.upper()} = {resolved['tt_' + name]}", generated_config)
-            self.assertIn(
-                f"ENGINE_ASPIRATION_DELTA_MULTIPLIER_Q3 = {resolved['search']['aspiration_delta_multiplier_q3']}",
-                generated_config,
-            )
-            self.assertIn(
-                f"ENGINE_RFP_MAXIMUM_DEPTH = {resolved['search']['rfp_maximum_depth']}",
-                generated_config,
-            )
-            self.assertIn(
-                f"ENGINE_FUTILITY_MAXIMUM_DEPTH = {resolved['search']['futility_maximum_depth']}",
-                generated_config,
-            )
-            self.assertIn(
-                f"ENGINE_QDELTA_MARGIN = {resolved['search']['qdelta_margin']}",
-                generated_config,
-            )
+            engine = (build_dir / "engine_config.sv").read_text()
+            self.assertIn(f"THREAD_COUNT = {resolved['threads']}", engine)
+            self.assertIn(f"STACK_DEPTH = {resolved['stack_depth']}", engine)
+            for name in ("cache_index_bits", "store_fifo_depth", "outstanding_depth", "response_fifo_depth", "writeback_fifo_depth"):
+                self.assertIn(f"TT_{name.upper()} = {resolved['tt_' + name]}", engine)
+            search = (build_dir / "search_config.sv").read_text()
+            for key in ("aspiration_delta_multiplier_q3", "rfp_maximum_depth", "futility_maximum_depth", "qdelta_margin"):
+                self.assertIn(f"{key.upper()} = {resolved['search'][key]}", search)
             qsf = project.with_suffix(".qsf").read_text(encoding="utf-8")
             for macro in target.get("verilog_macros", []):
                 self.assertIn(f'VERILOG_MACRO "{macro}"', qsf)
-            self.assertIn("engine_build_config.svh", qsf)
+            self.assertIn("board_config.sv", qsf)
             for name in ROM_FILES:
-                self.assertTrue((build_dir / name).is_file())
+                self.assertTrue((build_dir / "rom" / name).is_file())
                 self.assertIn(name, qsf)
             self.assertNotIn("hardware/tb/", qsf)
             self.assertIn("set_global_assignment -name SMART_RECOMPILE ON", qsf)
             self.assertIn("set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED", qsf)
             self.assertIn('set_global_assignment -name FITTER_EFFORT "STANDARD FIT"', qsf)
-            type_config = (build_dir / "rtl_config.sv").read_text(encoding="utf-8")
-            self.assertIn(f"THREAD_CAPACITY = {resolved['threads']}", type_config)
-            self.assertIn(f"SEARCH_STACK_CAPACITY = {resolved['stack_depth']}", type_config)
-            self.assertLess(qsf.index("rtl_config.sv"), qsf.index("chess_defs.sv"))
+            for package in ("engine_config", "search_config", "evaluation_config", "board_config"):
+                self.assertLess(qsf.index(package + ".sv"), qsf.index("chess_defs.sv"))
             self.assertIn("PHYSICAL_SYNTHESIS_COMBO_LOGIC ON", qsf)
             self.assertIn("PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON", qsf)
             self.assertIn("PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON", qsf)
@@ -208,7 +180,7 @@ class QuartusSynthesisTests(unittest.TestCase):
     def test_command_synth_applies_engine_profile_override_to_a_copy(self):
         original = {
             "tool": "quartus",
-            "engine_config": "hardware/config/engine/de1-soc.json",
+            "board_config": "hardware/config/boards/de1-soc.json",
         }
         manifest = {"synthesis_targets": {"test": original}}
         args = argparse.Namespace(
@@ -220,7 +192,8 @@ class QuartusSynthesisTests(unittest.TestCase):
                 mock.patch("tools.hardware_build.synthesis.synth_quartus", return_value=0) as synth:
             self.assertEqual(command_synth(args), 0)
 
-        self.assertEqual(original["engine_config"], "hardware/config/engine/de1-soc.json")
+        self.assertNotIn("engine_config", original)
+        self.assertEqual(synth.call_args.args[2]["board_config"], original["board_config"])
         self.assertEqual(synth.call_args.args[2]["engine_config"], "work/search-tuning/engine.json")
 
     def test_smart_action_selects_only_required_stages(self):
@@ -254,7 +227,7 @@ class QuartusSynthesisTests(unittest.TestCase):
 
     def test_negative_slack_prints_sta_as_failure_once(self):
         target = {"tool": "quartus", "top": "fpga_chess",
-                  "type_config": "hardware/config/types/standalone.json"}
+                  "board_config": "hardware/config/boards/de1-soc.json"}
         command_results = [(0, "Info: SMART_ACTION = SOURCE\n", 0.5)] + [(0, "", 1.0)] * 3
         timing_failure = "Setup 'engine_clk': -0.736 ns (Slow 1100mV 85C)"
 
@@ -312,7 +285,7 @@ class QuartusSynthesisTests(unittest.TestCase):
 
     def test_done_smart_action_skips_all_compilation_stages(self):
         target = {"tool": "quartus", "top": "fpga_chess",
-                  "type_config": "hardware/config/types/standalone.json"}
+                  "board_config": "hardware/config/boards/de1-soc.json"}
         with tempfile.TemporaryDirectory() as temp_dir:
             build_root = Path(temp_dir)
             project = build_root / "quartus-test" / "fpga_chess"

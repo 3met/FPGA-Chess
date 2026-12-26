@@ -96,7 +96,7 @@
 
     // Save each node's actual entry alpha independently of the frozen parent.
     // Check that a restored node still uses that entry bound for TT publication.
-    EvalScore reference_entry_alpha[THREAD_COUNT][SEARCH_STACK_DEPTH];
+    EvalScore reference_entry_alpha[THREAD_COUNT][STACK_DEPTH];
     PlyIndex reference_previous_ply[THREAD_COUNT];
     bit reference_line_active[THREAD_COUNT];
     always @(negedge clk) begin
@@ -603,9 +603,9 @@
                 if (validation_resp.hit
                         && validation_resp.depth >= dut.scheduler.search_remaining_depth(validation_tid)
                         && dut.scheduler.search_remaining_depth(validation_tid)
-                            >= dut.TT_VALIDATE_MINIMUM_DEPTH
+                            >= search_config::TT_VALIDATE_MINIMUM_DEPTH
                         && dut.search_board[validation_tid].halfmove_clock
-                            > HalfmoveClock'(dut.TT_VALIDATE_BYPASS_HALFMOVES)
+                            > HalfmoveClock'(search_config::TT_VALIDATE_BYPASS_HALFMOVES)
                         && validation_resp.score <= DRAW_EVAL_SCORE
                         && !dut.search_tt_validation_passed[validation_tid]) begin
                     tt_validation_nonpositive_reject_count += 1;
@@ -616,9 +616,9 @@
                     && !dut.move_cmd_resp_direct_valid) begin
                 tt_validation_illegal_reject_count += 1;
             end
-            if (dut.search_board_tag_valid_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN - 1]
+            if (dut.search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1]
                     && dut.search_tt_validation_pending[
-                        int'(dut.board_lane.search_board_tag_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN - 1])]
+                        int'(dut.board_lane.search_board_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1])]
                     && dut.board_update_mover_in_check) begin
                 tt_validation_illegal_reject_count += 1;
             end
@@ -672,11 +672,11 @@
                     lmr_depth_check_pending[lmr_tid] = 1'b1;
                 end
             end
-            if (dut.search_board_tag_valid_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN - 1]
-                    && dut.board_lane.search_board_op_tag_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN - 1] != BOARD_REVERSE_MOVE_OP
+            if (dut.search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1]
+                    && dut.board_lane.search_board_op_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1] != BOARD_REVERSE_MOVE_OP
                     && dut.board_update_mover_in_check) begin
                 automatic int illegal_tid;
-                illegal_tid = int'(dut.board_lane.search_board_tag_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN - 1]);
+                illegal_tid = int'(dut.board_lane.search_board_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1]);
                 lmr_illegal_candidate_seen = 1'b1;
                 check(dut.search_stack_top[illegal_tid].legal_move_count == lmr_issue_legal_count[illegal_tid],
                     "illegal pseudo-legal candidate does not advance m");
@@ -793,11 +793,11 @@
     // A cached pop retires on the board-result edge without touching NNUE.
     always @(posedge clk) if (rst_n && dut.core_rst_n
             && (dut.state == CTRL_SEARCH_RUN || dut.state == CTRL_SEARCH_DRAIN)
-            && dut.search_board_tag_valid_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN-1]
-            && dut.board_lane.search_board_op_tag_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN-1] == BOARD_REVERSE_MOVE_OP) begin
-        automatic ThreadID tid = dut.board_lane.search_board_tag_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN-1];
+            && dut.search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1]
+            && dut.board_lane.search_board_op_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1] == BOARD_REVERSE_MOVE_OP) begin
+        automatic ThreadID tid = dut.board_lane.search_board_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
         automatic nnue_defs::NnueSlot before_count = dut.nnue_cached_reverses[tid];
-        automatic PlyIndex parent = dut.board_lane.search_board_ply_tag_pipe[search_defs::SEARCH_BOARD_TAG_PIPE_LEN-1] - PlyIndex'(1);
+        automatic PlyIndex parent = dut.board_lane.search_board_ply_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1] - PlyIndex'(1);
         if (before_count != 0) begin
             automatic logic [NNUE_STATE_VALUE_COUNT*NNUE_ACCUMULATOR_BITS-1:0] expected
                 = reference_nnue_state(dut.board_update_out);

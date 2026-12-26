@@ -7,8 +7,6 @@ import re
 import shutil
 from pathlib import Path
 
-from tools.evaluation_model import ROM_FILES
-
 from .common import (
     BUILD_ROOT,
     BuildError,
@@ -28,10 +26,9 @@ from .common import (
     rtl_source_dependencies,
     write_synth_metadata,
 )
-from .rtl_config import rtl_config_source, type_config_for_target, write_rtl_config
+from .rtl_config import configuration_inputs, configured_sources, render_packages
 from .generated_data import command_gen_data
-from .engine_config import engine_rtl_parameter_values
-from .clocks import clock_rtl_parameters
+from .engine_config import config_for_target
 from .manifest import ensure_existing, expand_source_set, load_manifest, repo_path
 
 
@@ -67,7 +64,7 @@ def qsf_relevant_pin_line(line: str) -> bool:
 
 
 def materialize_intel_pll(template: Path, build_dir: Path, clocks: dict, clock_config: dict) -> Path:
-    """Render every PLL timing field from the engine profile and board oscillator."""
+    """Render PLL timing from the board profile and physical reference clock."""
     destination = build_dir / "clock_generator"
     shutil.copytree(template, destination, dirs_exist_ok=True)
     implementation = destination / "pll_ip" / "pll_ip_0002.sv"
@@ -95,23 +92,16 @@ def materialize_intel_pll(template: Path, build_dir: Path, clocks: dict, clock_c
 def deterministic_build_id(manifest: dict, target: dict, resolved_config: dict | None = None) -> int:
     """Fingerprint the resolved target and every repository input used by Quartus."""
     digest = hashlib.sha256()
-    resolved_target = dict(target)
-    type_config = type_config_for_target(target) if resolved_config is None else resolved_config
-    if "engine_config" in target:
-        resolved_target["resolved_engine_config"] = type_config
-    digest.update(json.dumps(resolved_target, sort_keys=True, separators=(",", ":")).encode())
-    digest.update(rtl_config_source(type_config).encode())
-
-    # Included controller logic must invalidate synthesis reuse just like RTL modules.
-    # The generated build header derives from the configuration and build ID above.
-    generated_includes = ("engine_build_config.svh",) if "engine_config" in target else ()
-    inputs = set(rtl_source_dependencies(
-        expand_source_set(manifest, target["source_set"]),
-        generated_includes=generated_includes,
-    ))
-    inputs.add(repo_path(type_config["evaluation_file"]))
+    config = config_for_target(target) if resolved_config is None else resolved_config
+    digest.update(json.dumps([target, config], sort_keys=True, separators=(",", ":")).encode())
+    sources = expand_source_set(manifest, target["source_set"])
+    # Use portable ROM names and a placeholder ID to avoid hashing the ID into itself.
+    for text in render_packages(config, configuration_inputs(sources)).values():
+        digest.update(text.encode())
+    inputs = set(rtl_source_dependencies(sources))
+    inputs.add(repo_path(config["evaluation_file"]))
     inputs.add(REPO_ROOT / "tools/evaluation_model.py")
-    for key in ("sdc", "qsf_template", "type_config"):
+    for key in ("sdc", "qsf_template"):
         if key in target:
             inputs.add(repo_path(target[key]))
     inputs.update(repo_path(path) for path in target.get("qip_files", []))
@@ -128,20 +118,6 @@ def deterministic_build_id(manifest: dict, target: dict, resolved_config: dict |
         digest.update(path.read_bytes())
         digest.update(b"\0")
     return int.from_bytes(digest.digest()[:8], "big") or 1
-
-
-def write_engine_build_config(build_dir: Path, build_id: int, engine_config: dict) -> Path:
-    """Generate metadata and all clock constants from the exact resolved profile."""
-    config = build_dir / "engine_build_config.svh"
-    lines = ["// Generated for this synthesis configuration; do not edit.\n",
-             f"localparam logic [63:0] FPGA_BUILD_ID = 64'h{build_id:016x};\n",
-             f"localparam logic [255:0] ENGINE_CONFIG_DIGEST = 256'h{engine_config['digest']};\n"]
-    lines.extend(f"localparam int {name} = {value};\n"
-                 for name, value in clock_rtl_parameters(engine_config["clocks"]).items())
-    lines.extend(f"localparam int ENGINE_{name} = {value};\n"
-                 for name, value in engine_rtl_parameter_values(engine_config).items())
-    config.write_text("".join(lines), encoding="utf-8")
-    return config
 
 
 def quartus_negative_slack(build_dir: Path) -> list[str]:
@@ -211,12 +187,9 @@ def write_quartus_project(
     qpf = project.with_suffix(".qpf")
     qsf = project.with_suffix(".qsf")
     if resolved_config is None:
-        resolved_config = type_config_for_target(target)
-    sources = [write_rtl_config(build_dir, resolved_config),
-               *expand_source_set(manifest, target["source_set"])]
-    generated_build_config = None
-    if "engine_config" in target:
-        generated_build_config = write_engine_build_config(build_dir, build_id, resolved_config)
+        resolved_config = config_for_target(target)
+    sources = configured_sources(build_dir, expand_source_set(manifest, target["source_set"]),
+                                 resolved_config, build_id)
     qpf.write_text(
         'QUARTUS_VERSION = "20.1"\nPROJECT_REVISION = "fpga_chess"\n',
         encoding="utf-8",
@@ -243,11 +216,9 @@ def write_quartus_project(
     # Vendor wrappers are selected by the target, leaving portable source sets generic.
     for macro in target.get("verilog_macros", []):
         lines.append(f'set_global_assignment -name VERILOG_MACRO "{macro}"')
-    resolved_engine_config = resolved_config if "engine_config" in target else None
-    if resolved_engine_config is not None:
-        (build_dir / "resolved_engine_config.json").write_text(
-            json.dumps(resolved_engine_config, indent=2) + "\n", encoding="utf-8"
-        )
+    (build_dir / "resolved_engine_config.json").write_text(
+        json.dumps(resolved_config, indent=2) + "\n", encoding="utf-8"
+    )
     if "seed" in target:
         lines.append(f"set_global_assignment -name SEED {target['seed']}")
     if target.get("map_effort") == "fast":
@@ -277,10 +248,8 @@ def write_quartus_project(
         ])
     for message_id in target.get("message_disable", []):
         lines.append(f"set_global_assignment -name MESSAGE_DISABLE {message_id}")
-    lines.extend(qsf_assignment_for_source(build_dir / name) for name in ROM_FILES)
+    lines.extend(qsf_assignment_for_source(path) for path in sorted((build_dir / "rom").glob("*.hex")))
     lines.extend(qsf_assignment_for_source(source) for source in sources)
-    if generated_build_config is not None:
-        lines.append(qsf_assignment_for_source(generated_build_config))
     qip_files = [repo_path(qip) for qip in target.get("qip_files", [])]
     if "clock_generator" in target:
         qip_files.append(
@@ -333,14 +302,12 @@ def synth_quartus(
             previous_metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             pass
-    resolved_config = type_config_for_target(target)
+    resolved_config = config_for_target(target)
     build_id = deterministic_build_id(manifest, target, resolved_config)
     project = write_quartus_project(manifest, target, build_dir, parallel_processors, build_id, resolved_config)
     artifact = project.with_suffix(".sof")
     metadata = begin_synth_metadata(build_dir, target_name, target)
-    resolved_engine_config = resolved_config if "engine_config" in target else None
-    if resolved_engine_config is not None:
-        metadata["engine_profile"] = resolved_engine_config
+    metadata["engine_profile"] = resolved_config
     metadata["build_id"] = f"{build_id:016x}"
     metadata["parallel_processors"] = parallel_processors
     write_synth_metadata(build_dir, metadata)
@@ -464,8 +431,8 @@ def synth_quartus(
 def write_vivado_project(manifest: dict, target_name: str, target: dict, part: str) -> Path:
     build_dir = BUILD_ROOT / target_name
     clean_dir(build_dir)
-    sources = [write_rtl_config(build_dir, type_config_for_target(target)),
-               *expand_source_set(manifest, target["source_set"])]
+    sources = configured_sources(build_dir, expand_source_set(manifest, target["source_set"]),
+                                 config_for_target(target))
     xdc = build_dir / "generic_clock.xdc"
     tcl = build_dir / "synth.tcl"
 
@@ -556,8 +523,6 @@ def command_synth(args: argparse.Namespace) -> int:
     print("\n== Synthesis ==")
     target = dict(targets[args.target])
     if args.engine_config:
-        if "engine_config" not in target:
-            raise BuildError(f"Synthesis target '{args.target}' does not support an engine configuration")
         target["engine_config"] = args.engine_config
     if getattr(args, "seed", None) is not None:
         if target["tool"] != "quartus":

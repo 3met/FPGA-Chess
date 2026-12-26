@@ -29,9 +29,10 @@ module tb_tt_external_load_store;
     int response_count = 0;
     always @(posedge clk) if (rst_n && lookup_resp_valid) response_count++;
     assign mem_req_ready = memory_enabled && model_req_ready;
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
+    // Keep the blocked-memory overflow scenario independent of the engine's queue sizes.
     tt_external_load_store #(.TAG_BITS(TAG_BITS), .CACHE_INDEX_BITS(3), .ENTRY_COUNT(TEST_ENTRIES),
-        .STORE_FIFO_DEPTH(4), .OUTSTANDING_DEPTH(4)) dut (
+        .STORE_FIFO_DEPTH(4), .OUTSTANDING_DEPTH(4), .WRITEBACK_FIFO_DEPTH(8)) dut (
         .clk, .rst_n, .memory_clk, .memory_rst_n(rst_n), .memory_ready(1'b1), .memory_error(1'b0),
         .clear, .clear_busy, .lookup_req_valid, .lookup_req_ready, .lookup_req, .lookup_resp_valid, .lookup_resp,
         .cache_access, .cache_hit, .cache_store_access, .cache_store_hit, .store_req_valid, .store_req_ready, .store_req,
@@ -44,9 +45,6 @@ module tb_tt_external_load_store;
         .write_data(mem_write_data), .write_last(mem_write_last), .read_valid(mem_read_valid), .read_ready(mem_read_ready),
         .read_data(mem_read_data), .read_last(mem_read_last), .done_valid(mem_done_valid), .done_ready(mem_done_ready), .done_error(mem_done_error));
     // Drive and inspect away from active edges to avoid simulator scheduling races.
-    task automatic check(input logic condition, input string label);
-        if (condition) pass_count++; else begin fail_count++; $error("[FAIL] %s", label); end
-    endtask
     // Concurrent misses and publications may lose heuristic data, but a hit must
     // retain one position's complete payload and return to its requesting thread.
     task automatic stress_concurrent_requests();
@@ -481,8 +479,7 @@ module tb_tt_external_load_store;
                 "explicit incoming move replaces the prior hint");
         end
         stress_concurrent_requests();
-        $display("Pass Count: %0d", pass_count); $display("Fail Count: %0d", fail_count);
-        if (fail_count) $fatal(1, "TT test failed"); $finish;
+        finish_test();
     end
     initial begin #2_000_000; $fatal(1, "TT test timeout"); end
 endmodule

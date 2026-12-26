@@ -4,8 +4,8 @@ import engine_types::*;
 import repetition_defs::*;
 
 module repetition_checker #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT,
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH,
     parameter int ACTIVE_HISTORY_DEPTH = 100,
     parameter int STATIC_TABLE_SIZE = 256,
     parameter int EPOCH_BITS = 4
@@ -35,8 +35,8 @@ module repetition_checker #(
     output logic resp_is_draw
 );
     // Only child plies occupy line RAM. Each bank holds an odd/even pair.
-    localparam int LINE_BANK_COUNT = SEARCH_STACK_DEPTH < 2 ? 1 : SEARCH_STACK_DEPTH / 2;
-    localparam int LINE_ADDR_WORDS = 2 * SEARCH_THREAD_COUNT;
+    localparam int LINE_BANK_COUNT = STACK_DEPTH < 2 ? 1 : STACK_DEPTH / 2;
+    localparam int LINE_ADDR_WORDS = 2 * THREAD_COUNT;
     localparam int LINE_ADDR_BITS = (LINE_ADDR_WORDS <= 1) ? 1 : $clog2(LINE_ADDR_WORDS);
     localparam int TABLE_BITS = $clog2(STATIC_TABLE_SIZE);
     localparam int STATIC_ADDR_BITS = TABLE_BITS + 1;
@@ -82,12 +82,12 @@ module repetition_checker #(
     // A history outside the programmable hash family is still searchable. Keep
     // one pending lookup per search thread and scan the existing history RAM.
     logic history_scan_mode;
-    logic history_scan_pending [SEARCH_THREAD_COUNT];
-    ZobristKey history_scan_key [SEARCH_THREAD_COUNT];
-    logic [1:0] history_scan_line_count [SEARCH_THREAD_COUNT];
-    logic [EPOCH_BITS-1:0] history_scan_epoch [SEARCH_THREAD_COUNT];
-    logic history_scan_suppress [SEARCH_THREAD_COUNT];
-    logic history_scan_parity [SEARCH_THREAD_COUNT];
+    logic history_scan_pending [THREAD_COUNT];
+    ZobristKey history_scan_key [THREAD_COUNT];
+    logic [1:0] history_scan_line_count [THREAD_COUNT];
+    logic [EPOCH_BITS-1:0] history_scan_epoch [THREAD_COUNT];
+    logic history_scan_suppress [THREAD_COUNT];
+    logic history_scan_parity [THREAD_COUNT];
     typedef enum logic [1:0] {SCAN_IDLE, SCAN_READ, SCAN_CHECK} ScanState;
     ScanState history_scan_state;
     ThreadID history_scan_thread;
@@ -210,7 +210,7 @@ module repetition_checker #(
         if (!rst_n) begin
             history_scan_state <= SCAN_IDLE;
             history_scan_resp_valid <= 1'b0;
-            for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+            for (int tid = 0; tid < THREAD_COUNT; tid++)
                 history_scan_pending[tid] <= 1'b0;
         end else begin
             history_scan_resp_valid <= 1'b0;
@@ -230,7 +230,7 @@ module repetition_checker #(
                 // Scan state encodings are disjoint; default retains idle recovery.
                 unique case (history_scan_state)
                     SCAN_IDLE: begin
-                        for (int tid = SEARCH_THREAD_COUNT-1; tid >= 0; tid--) begin
+                        for (int tid = THREAD_COUNT-1; tid >= 0; tid--) begin
                             if (history_scan_pending[tid]) begin
                                 history_scan_thread <= ThreadID'(tid);
                                 history_scan_index <= active_history_count[0] == history_scan_parity[tid]
@@ -276,7 +276,7 @@ module repetition_checker #(
             if (cancel_lookups) begin
                 history_scan_state <= SCAN_IDLE;
                 history_scan_resp_valid <= 1'b0;
-                for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+                for (int tid = 0; tid < THREAD_COUNT; tid++)
                     history_scan_pending[tid] <= 1'b0;
             end
         end
@@ -371,8 +371,8 @@ module repetition_checker #(
 
 `ifndef SYNTHESIS
             if (req_valid) begin
-                assert (int'(req_thread) < SEARCH_THREAD_COUNT);
-                assert (req_ply != 0 && int'(req_ply) < SEARCH_STACK_DEPTH);
+                assert (int'(req_thread) < THREAD_COUNT);
+                assert (req_ply != 0 && int'(req_ply) < STACK_DEPTH);
             end
             assert ($onehot0(line_wren));
 `endif

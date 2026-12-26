@@ -33,26 +33,5 @@
       48,
       64
     ]
-  },
-  "clocks": {
-    "engine": {
-      "frequency_hz": 85000000,
-      "phase_ps": 0,
-      "duty_percent": 50
-    },
-    "memory": {
-      "frequency_hz": 133333333,
-      "phase_ps": 0,
-      "duty_percent": 50
-    },
-    "memory_io": {
-      "phase_ps": 1313,
-      "duty_percent": 40
-    },
-    "communication": {
-      "frequency_hz": 100000000,
-      "phase_ps": 0,
-      "duty_percent": 50
-    }
   }
 }

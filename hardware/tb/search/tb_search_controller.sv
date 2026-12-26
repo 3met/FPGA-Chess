@@ -2,6 +2,7 @@
 
 import chess_defs::*;
 import engine_types::*;
+import evaluation_config::NNUE_ACCUMULATOR_COUNT;
 import chess_helpers::*;
 import board_update_pipeline_defs::*;
 import engine_defs::*;

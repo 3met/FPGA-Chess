@@ -4,13 +4,13 @@ import engine_types::*;
 import chess_helpers::*;
 import engine_defs::*;
 import search_defs::*;
+import search_config::*;
 import move_generator_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
 module search_thread #(
-    parameter int ASPIRATION_STARTING_DELTA = 15,
     parameter int THREAD_ID = 0
 ) (
     input SearchControllerState state,
@@ -474,7 +474,7 @@ module search_thread #(
                     assert (nnue_plan_pending && nnue_plan_inflight && nnue_plan.child_ply == nnue_update_done_ply);
 `endif
                     if (nnue_plan.reverse) nnue_cached_reverses <= '0;
-                    else if (nnue_cached_reverses != NnueSlot'(NNUE_CACHE_ENTRIES-1))
+                    else if (nnue_cached_reverses != NnueSlot'(engine_config::NNUE_CACHE_ENTRIES-1))
                         nnue_cached_reverses <= nnue_cached_reverses + NnueSlot'(1);
                     nnue_state_valid <= 1'b1;
                     nnue_plan_pending <= 1'b0;

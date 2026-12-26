@@ -8,13 +8,13 @@ import move_generator_defs::*;
 import tt_defs::*;
 
 module search_statistics #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
     parameter bit ENABLE_SEARCH_STATS = 1'b0
 ) (
     input SearchControllerState state,
     input PstEvalPair active_pst_eval,
-    input logic search_tt_lookup_inflight[0:SEARCH_THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:SEARCH_THREAD_COUNT-1],
+    input logic search_tt_lookup_inflight[0:THREAD_COUNT-1],
+    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
     input logic move_overflow_sticky,
     input logic [39:0] move_stat_noisy_count,
     input logic [39:0] move_stat_quiet_count,
@@ -40,7 +40,7 @@ module search_statistics #(
     logic [39:0] stat_tt_hits;
     logic [39:0] stat_cache_lookups;
     logic [39:0] stat_cache_hits;
-    logic [39:0] stat_phase_cycles[0:SEARCH_THREAD_COUNT-1][0:ENGINE_STAT_PHASE_COUNT_VALUE-1];
+    logic [39:0] stat_phase_cycles[0:THREAD_COUNT-1][0:ENGINE_STAT_PHASE_COUNT_VALUE-1];
     logic [39:0] stat_search_cycle;
 
     generate
@@ -57,7 +57,7 @@ module search_statistics #(
                     stat_cache_lookups <= 40'd0;
                     stat_cache_hits <= 40'd0;
                     stat_search_cycle <= 40'd0;
-                    for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+                    for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                         for (int phase = 0; phase < ENGINE_STAT_PHASE_COUNT_VALUE; phase++) begin
                             stat_phase_cycles[tid][phase] <= 40'd0;
                         end
@@ -76,7 +76,7 @@ module search_statistics #(
                     end
                     if (state == CTRL_SEARCH_RUN) begin
                         stat_search_cycle <= stat_search_cycle + 40'd1;
-                        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+                        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                             if (search_thread_phase[tid] >= SEARCH_PHASE_READY
                                     && search_thread_phase[tid] <= SEARCH_PHASE_DONE) begin
                                 stat_phase_cycles[tid][search_thread_phase[tid] - SEARCH_PHASE_READY]
@@ -97,7 +97,7 @@ module search_statistics #(
                 stat_cache_lookups = 40'd0;
                 stat_cache_hits = 40'd0;
                 stat_search_cycle = 40'd0;
-                for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+                for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                     for (int phase = 0; phase < ENGINE_STAT_PHASE_COUNT_VALUE; phase++) begin
                         stat_phase_cycles[tid][phase] = 40'd0;
                     end
@@ -112,7 +112,7 @@ module search_statistics #(
         // Explicit statistic addresses are distinct; default retains indexed statistics.
         unique case (debug_stat_address)
             ENGINE_STAT_ENABLED:          debug_stat_value = {39'd0, ENABLE_SEARCH_STATS};
-            ENGINE_STAT_THREAD_COUNT:     debug_stat_value = 40'(SEARCH_THREAD_COUNT);
+            ENGINE_STAT_THREAD_COUNT:     debug_stat_value = 40'(THREAD_COUNT);
             ENGINE_STAT_PHASE_COUNT:      debug_stat_value = 40'(ENGINE_STAT_PHASE_COUNT_VALUE);
             ENGINE_STAT_TT_LOOKUPS:       debug_stat_value = stat_tt_lookups;
             ENGINE_STAT_TT_HITS:          debug_stat_value = stat_tt_hits;
@@ -128,7 +128,7 @@ module search_statistics #(
             ENGINE_STAT_ACTIVE_PST_FIRST: debug_stat_value = {24'd0, active_pst_eval.first};
             ENGINE_STAT_ACTIVE_PST_ENDGAME: debug_stat_value = {24'd0, active_pst_eval.endgame};
             default: begin
-                for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+                for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                     for (int phase = 0; phase < ENGINE_STAT_PHASE_COUNT_VALUE; phase++) begin
                         if (debug_stat_address == ENGINE_STAT_PHASE_BASE
                                 + 8'(tid * ENGINE_STAT_PHASE_COUNT_VALUE + phase)) begin

@@ -4,45 +4,34 @@ import engine_types::*;
 import chess_helpers::*;
 import board_update_pipeline_defs::*;
 import search_defs::*;
+import search_config::*;
 import move_generator_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
 module search_board_policy_pipeline #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT,
-    parameter int unsigned LMR_A_Q8 = 192,
-    parameter int unsigned LMR_B_Q8 = 614,
-    parameter int LMR_MINIMUM_DEPTH = 3,
-    parameter int LMR_MINIMUM_MOVE_NUMBER = 3,
-    parameter int NULL_MINIMUM_DEPTH = 3,
-    parameter int NULL_DEEP_DEPTH_THRESHOLD = 7,
-    parameter int NULL_SHALLOW_REDUCTION = 2,
-    parameter int NULL_DEEP_REDUCTION = 3,
-    parameter int FUTILITY_BASE_MARGIN = 192,
-    parameter int FUTILITY_MARGIN_PER_DEPTH = 192,
-    parameter int FUTILITY_MAXIMUM_DEPTH = 3,
-    parameter int QDELTA_MARGIN = 384
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
     input SearchControllerState state,
-    input logic search_tt_validation_pending[0:SEARCH_THREAD_COUNT-1],
-    input ThreadID search_board_tag_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1],
-    input BoardOp search_board_op_tag_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1],
-    input PlyIndex search_board_ply_tag_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1],
-    input logic search_board_tag_valid_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1],
-    input Move search_pending_move[0:SEARCH_THREAD_COUNT-1],
-    input MoveBucketIndex search_pending_move_bucket[0:SEARCH_THREAD_COUNT-1],
-    input FullBoard search_board[0:SEARCH_THREAD_COUNT-1],
-    input logic search_board_in_check[0:SEARCH_THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:SEARCH_THREAD_COUNT-1],
-    input PlyIndex search_ply[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_return_score[0:SEARCH_THREAD_COUNT-1],
-    input logic search_pvs_research[0:SEARCH_THREAD_COUNT-1],
+    input logic search_tt_validation_pending[0:THREAD_COUNT-1],
+    input ThreadID search_board_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input BoardOp search_board_op_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input PlyIndex search_board_ply_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input logic search_board_tag_valid_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input Move search_pending_move[0:THREAD_COUNT-1],
+    input MoveBucketIndex search_pending_move_bucket[0:THREAD_COUNT-1],
+    input FullBoard search_board[0:THREAD_COUNT-1],
+    input logic search_board_in_check[0:THREAD_COUNT-1],
+    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
+    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input EvalScore search_return_score[0:THREAD_COUNT-1],
+    input logic search_pvs_research[0:THREAD_COUNT-1],
     input FullBoard board_update_out,
     input logic board_update_mover_in_check,
     input logic board_update_side_in_check,
-    input NnueSlot nnue_cached_reverses[SEARCH_THREAD_COUNT],
+    input NnueSlot nnue_cached_reverses[THREAD_COUNT],
     input logic perft_reverse,
     input logic core_rst_n,
     input SearchStackEntry stack_parent,
@@ -55,9 +44,9 @@ module search_board_policy_pipeline #(
     output ReturnPolicy return_decision
 );
 
-    localparam int SEARCH_DEPTH_BITS = (SEARCH_STACK_DEPTH <= 2) ? 1 : $clog2(SEARCH_STACK_DEPTH);
+    localparam int SEARCH_DEPTH_BITS = (STACK_DEPTH <= 2) ? 1 : $clog2(STACK_DEPTH);
     localparam int LMR_LN2_Q8 = 177;
-    localparam int LMR_MAX_REMAINING_DEPTH = SEARCH_STACK_DEPTH - 1;
+    localparam int LMR_MAX_REMAINING_DEPTH = STACK_DEPTH - 1;
     // Only floor-log2 buckets reachable by a legal configured search depth exist.
     localparam int LMR_DEPTH_BUCKETS = (LMR_MAX_REMAINING_DEPTH <= 1)
         ? 1 : $clog2(LMR_MAX_REMAINING_DEPTH + 1);
@@ -112,7 +101,7 @@ module search_board_policy_pipeline #(
         ? 1 : $clog2(LMR_TABLE_MAX_VALUE + 1);
     // A case lookup gives every simulator and synthesis tool the same
     // constant-folded table without runtime logarithms, multiplication, or
-    // division. Depth buckets above five are unreachable with MAX_PLY_COUNT=64.
+    // division.
     function automatic SearchDepth lmr_reduction(
         input logic [2:0] depth_bucket,
         input logic [2:0] move_bucket
@@ -280,7 +269,7 @@ module search_board_policy_pipeline #(
             $signed({{(32-$bits(EvalScore)){static_eval[$bits(EvalScore)-1]}}, static_eval});
         automatic logic signed [31:0] alpha_wide =
             $signed({{(32-$bits(EvalScore)){alpha[$bits(EvalScore)-1]}}, alpha});
-        automatic logic signed [31:0] victim_value = PIECE_VALS_128[victim];
+        automatic logic signed [31:0] victim_value = evaluation_config::PIECE_VALS_128[victim];
         return !in_check
             && !gives_check
             && !promotion
@@ -377,9 +366,9 @@ module search_board_policy_pipeline #(
             parent_futility_prunes_q <= 1'b0;
             parent_qdelta_prunes_q <= 1'b0;
         end else if ((state == CTRL_SEARCH_RUN || state == CTRL_SEARCH_DRAIN)
-                && search_board_tag_valid_pipe[SEARCH_BOARD_TAG_PIPE_LEN - 2]) begin
+                && search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 2]) begin
             automatic ThreadID thread_id =
-                search_board_tag_pipe[SEARCH_BOARD_TAG_PIPE_LEN - 2];
+                search_board_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 2];
             parent_futility_eligible_q <= futility_move_eligible(
                 search_ply[thread_id], depth_q,
                 search_board_in_check[thread_id], 1'b0,

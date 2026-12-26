@@ -8,15 +8,6 @@
         end
     endtask : do_clock
 
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
-
     function automatic EngineControllerRequest zero_request();
         automatic EngineControllerRequest request;
 

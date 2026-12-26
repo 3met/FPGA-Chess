@@ -57,7 +57,7 @@ Each thread keeps its live board, top node, phase, pending work, and iteration s
 
 Reset drains accepted board and NNUE work before clearing ownership and valid bits. Existing per-thread boards and plies survive with the selected accumulator snapshots so serial setup can replace their features without reloading biases. Stack and response payloads initialize when their work is admitted; invalid pipeline tags and unused RAM contents need no clearing.
 
-A single synchronous simple dual-port RAM stores parent records at `thread_id * SEARCH_STACK_DEPTH + ply`. A legal descent or null push freezes the parent, including the original alpha used for TT bounds. Rejected moves, validation probes, and prunes leave the stack untouched. Reverse issue reads the parent while the board pipeline undoes the move. A read can overlap a write for another thread. Perft borrows thread zero.
+A single synchronous simple dual-port RAM stores parent records at `thread_id * STACK_DEPTH + ply`. A legal descent or null push freezes the parent, including the original alpha used for TT bounds. Rejected moves, validation probes, and prunes leave the stack untouched. Reverse issue reads the parent while the board pipeline undoes the move. A read can overlap a write for another thread. Perft borrows thread zero.
 
 Each thread independently completes iterative-deepening passes. The shared iteration controller selects a completed pass, prioritizes the primary, and returns a retry, restart, timing request, or finish decision. Helpers park at the depth limit. Only the primary publishes results.
 

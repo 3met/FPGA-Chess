@@ -14,10 +14,10 @@ module tb_search_resources;
     BoardOp board_update_op = BOARD_IDLE_OP;
     PlyIndex board_update_ply, stack_ply;
     SearchStackEntry stack_data, stack_parent;
-    int pass_count, fail_count;
+    `include "hardware/tb/checks.svh"
 
     search_arbiter #(.COUNT(COUNT)) arbiter (.valid(|requests), .*);
-    search_stack #(.SEARCH_THREAD_COUNT(COUNT), .SEARCH_STACK_DEPTH(DEPTH)) stack (.*);
+    search_stack #(.THREAD_COUNT(COUNT), .STACK_DEPTH(DEPTH)) stack (.*);
 
     bit on_repetition, on_update, repetition_done, plan_pending, validation;
     bit draw_now, draw_saved;
@@ -45,15 +45,6 @@ module tb_search_resources;
     task automatic tick();
         #2 clk = 1;
         #2 clk = 0;
-    endtask
-
-    // Compare all fields, including bits outside the score and move fields.
-    task automatic check(input logic ok, input string label);
-        if (ok) pass_count++;
-        else begin
-            fail_count++;
-            $error("[FAIL] %s", label);
-        end
     endtask
 
     // A distinct pattern for every thread and frozen ply makes aliasing visible.
@@ -137,9 +128,6 @@ module tb_search_resources;
                 if (tid != 0) check(stack_parent === entry(tid-1, ply), "interleaved parent restore");
             end
         end
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count) $fatal(1, "search resource test failed");
-        $finish;
+        finish_test();
     end
 endmodule : tb_search_resources

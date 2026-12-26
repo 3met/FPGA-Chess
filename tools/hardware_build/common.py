@@ -127,19 +127,17 @@ def simulation_lock(path: Path):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def rtl_source_dependencies(sources: list[Path], *, generated_includes: tuple[str, ...] = ()) -> list[Path]:
-    """Collect transitive headers, excluding generated inputs fingerprinted by the caller."""
-    visited: dict[Path, None] = {}
+def rtl_source_texts(sources: list[Path]) -> dict[Path, str]:
+    """Read RTL sources and transitive headers once, stripping comments before scanning."""
+    visited: dict[Path, str] = {}
 
     def visit(source: Path) -> None:
         source = source.resolve()
         if source in visited:
             return
-        visited[source] = None
         text = re.sub(r"/\*.*?\*/|//[^\n]*", "", source.read_text(encoding="utf-8"), flags=re.DOTALL)
+        visited[source] = text
         for name in re.findall(r'`include\s+"([^"\n]+)"', text):
-            if name in generated_includes:
-                continue
             candidates = (REPO_ROOT / name, source.parent / name)
             header = next((path for path in candidates if path.is_file()), None)
             if header is None:
@@ -148,7 +146,12 @@ def rtl_source_dependencies(sources: list[Path], *, generated_includes: tuple[st
 
     for source in sources:
         visit(source)
-    return list(visited)
+    return visited
+
+
+def rtl_source_dependencies(sources: list[Path]) -> list[Path]:
+    """Collect RTL input paths in first-seen order for build fingerprints."""
+    return list(rtl_source_texts(sources))
 
 
 def host_parallel_processors() -> int:

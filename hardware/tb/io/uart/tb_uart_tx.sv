@@ -17,8 +17,7 @@ module tb_uart_tx;
     logic uart_tx;
     logic tx_ready;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #(ENGINE_CLK_NS / 2.0) clk = ~clk;
     always #(UART_CLK_NS / 2.0) uart_clk = ~uart_clk;
@@ -40,15 +39,6 @@ module tb_uart_tx;
         .uart_tx(uart_tx),
         .tx_ready
     );
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
 
     task automatic reset_dut();
         rst_n = 1'b0;
@@ -112,10 +102,7 @@ module tb_uart_tx;
         enqueue_byte(8'hde);
         expect_uart_byte(8'hde);
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "tb_uart_tx failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

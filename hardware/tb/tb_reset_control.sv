@@ -13,8 +13,7 @@ module tb_reset_control;
     logic async_reset_n = 1'b0;
     logic released_reset_n;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #(CLK_NS / 2.0) clk = ~clk;
 
@@ -35,15 +34,6 @@ module tb_reset_control;
         .pll_reset,
         .clocks_ready
     );
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
 
     task automatic wait_for_pll_release();
         do @(posedge clk); while (pll_reset);
@@ -113,10 +103,7 @@ module tb_reset_control;
         #1;
         check(!released_reset_n, "reset assertion is asynchronous");
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "tb_reset_control failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

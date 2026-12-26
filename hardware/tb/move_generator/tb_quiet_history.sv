@@ -15,7 +15,7 @@ module tb_quiet_history;
     Position from_pos = Position'(1), to_pos = Position'(18);
     logic signed [ENTRY_BITS-1:0] value;
     logic [1:0] failed_count = 0;
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     move_generator_quiet_history #(
         .HISTORY_ENTRY_COUNT(64), .HISTORY_ENTRY_BITS(ENTRY_BITS), .DEFAULT_SCORE(PRIOR),
@@ -49,12 +49,6 @@ module tb_quiet_history;
     task automatic tick;
         @(posedge clk); #1;
         @(negedge clk);
-    endtask
-
-    // Report fixture properties without depending on production settings.
-    task automatic check(input logic condition, input string message);
-        if (condition) pass_count++;
-        else begin fail_count++; $display("FAIL: %s", message); end
     endtask
 
     // Each update drains independently before checking its resulting lookup.
@@ -96,10 +90,7 @@ module tb_quiet_history;
         clear = 1; tick(); clear = 0;
         while (init_busy) tick();
         lookup(); check(value == PRIOR, "clear restores the signed prior");
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "quiet history tests failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

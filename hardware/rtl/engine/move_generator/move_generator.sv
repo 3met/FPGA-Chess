@@ -5,27 +5,18 @@ import engine_types::*;
 import move_generator_defs::*;
 
 module move_generator #(
-    parameter int THREAD_COUNT = 1,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT,
-    parameter int MOVE_MEMORY_ENTRIES = 2048,
-    parameter int MOVE_BUCKET_0_RATIO = 64,
-    parameter int MOVE_BUCKET_1_RATIO = 48,
-    parameter int MOVE_BUCKET_2_RATIO = 16,
-    parameter int MOVE_BUCKET_3_RATIO = 112,
-    parameter int MOVE_BUCKET_4_RATIO = 112,
-    parameter int MOVE_BUCKET_5_RATIO = 64,
-    parameter int MOVE_BUCKET_6_RATIO = 64,
-    parameter int MOVE_BUCKET_7_RATIO = 32,
-    parameter int HISTORY_ENTRY_COUNT = 8192,
-    parameter int HISTORY_ENTRY_BITS = 8,
-    parameter int HISTORY_DEFAULT_SCORE = 0,
-    parameter int HISTORY_REWARD_PER_DEPTH = 2,
-    parameter int HISTORY_MAXIMUM_REWARD = 31,
-    parameter int HISTORY_MALUS_DIVISOR = 2,
-    parameter int QUIET_THRESHOLD_1 = 0,
-    parameter int QUIET_THRESHOLD_2 = 16,
-    parameter int QUIET_THRESHOLD_3 = 64,
-    parameter int CASTLING_HISTORY_BONUS = 8,
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH,
+    parameter int MOVE_MEMORY_ENTRIES = engine_config::MOVE_MEMORY_ENTRIES,
+    parameter int HISTORY_ENTRY_BITS = engine_config::HISTORY_ENTRY_BITS,
+    parameter int HISTORY_DEFAULT_SCORE = search_config::HISTORY_DEFAULT_SCORE,
+    parameter int HISTORY_REWARD_PER_DEPTH = search_config::HISTORY_REWARD_PER_DEPTH,
+    parameter int HISTORY_MAXIMUM_REWARD = search_config::HISTORY_MAXIMUM_REWARD,
+    parameter int HISTORY_MALUS_DIVISOR = search_config::HISTORY_MALUS_DIVISOR,
+    parameter int QUIET_THRESHOLD_1 = search_config::QUIET_THRESHOLD_1,
+    parameter int QUIET_THRESHOLD_2 = search_config::QUIET_THRESHOLD_2,
+    parameter int QUIET_THRESHOLD_3 = search_config::QUIET_THRESHOLD_3,
+    parameter int CASTLING_HISTORY_BONUS = search_config::CASTLING_HISTORY_BONUS,
     parameter bit EXCLUSIVE_THREAD_ISSUE = 1'b0,
     parameter bit ENABLE_STATS = 1'b0
 ) (
@@ -190,11 +181,8 @@ module move_generator #(
     end
 
     move_generator_read_pipeline #(
-        .THREAD_COUNT(THREAD_COUNT), .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
-        .MEMORY_ENTRIES(MOVE_MEMORY_ENTRIES),
-        .BUCKET_RATIOS('{MOVE_BUCKET_0_RATIO, MOVE_BUCKET_1_RATIO,
-            MOVE_BUCKET_2_RATIO, MOVE_BUCKET_3_RATIO, MOVE_BUCKET_4_RATIO,
-            MOVE_BUCKET_5_RATIO, MOVE_BUCKET_6_RATIO, MOVE_BUCKET_7_RATIO})
+        .THREAD_COUNT(THREAD_COUNT), .STACK_DEPTH(STACK_DEPTH),
+        .MEMORY_ENTRIES(MOVE_MEMORY_ENTRIES)
     ) reader (
         .clk, .rst_n, .clear, .flush,
         .pop_valid(reader_valid), .pop_ready(reader_ready),
@@ -213,7 +201,6 @@ module move_generator #(
     // History owns one shared RAM and a private best-effort update pipeline;
     // the quiet generator's synchronous lookups always take read priority.
     move_generator_quiet_history #(
-        .HISTORY_ENTRY_COUNT(HISTORY_ENTRY_COUNT),
         .HISTORY_ENTRY_BITS(HISTORY_ENTRY_BITS),
         .DEFAULT_SCORE(HISTORY_DEFAULT_SCORE),
         .REWARD_PER_DEPTH(HISTORY_REWARD_PER_DEPTH),
@@ -255,7 +242,6 @@ module move_generator #(
     end
 
     move_generator_lane #(
-        .THREAD_COUNT(THREAD_COUNT),
         .GENERATION_COMMAND(MOVE_GEN_GENERATE_NOISY),
         .HISTORY_ENTRY_BITS(HISTORY_ENTRY_BITS),
         .QUIET_THRESHOLD_1(QUIET_THRESHOLD_1), .QUIET_THRESHOLD_2(QUIET_THRESHOLD_2),
@@ -289,7 +275,6 @@ module move_generator #(
     );
 
     move_generator_lane #(
-        .THREAD_COUNT(THREAD_COUNT),
         .GENERATION_COMMAND(MOVE_GEN_GENERATE_QUIET),
         .HISTORY_ENTRY_BITS(HISTORY_ENTRY_BITS),
         .QUIET_THRESHOLD_1(QUIET_THRESHOLD_1), .QUIET_THRESHOLD_2(QUIET_THRESHOLD_2),
@@ -327,6 +312,12 @@ module move_generator #(
     );
 
 `ifndef SYNTHESIS
+    // A smaller instance must still fit the shared thread identifiers.
+    initial begin
+        if (THREAD_COUNT < 1 || THREAD_COUNT > engine_config::THREAD_COUNT)
+            $fatal(1, "move_generator THREAD_COUNT exceeds ThreadID capacity");
+    end
+
     generate
     if (EXCLUSIVE_THREAD_ISSUE) begin : check_exclusive_thread_issue
         always @(posedge clk) begin

@@ -3,28 +3,22 @@ import chess_defs::*;
 import engine_types::*;
 import engine_defs::*;
 import search_defs::*;
+import search_config::*;
 
 module search_iteration_controller #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int ASPIRATION_STARTING_DELTA = 15,
-    parameter int unsigned ASPIRATION_DELTA_MULTIPLIER_Q3 = 12,
-    parameter int SOFT_FACTOR_DEFAULT = 4,
-    parameter int SOFT_FACTOR_MINIMUM = 2,
-    parameter int SOFT_FACTOR_MAXIMUM = 8,
-    parameter int STABLE_DEPTH_THRESHOLD = 3,
-    parameter int SCORE_DROP_THRESHOLD = 64
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
     input EngineControllerRequest active_req,
-    input SearchDepth search_thread_target_depth[0:SEARCH_THREAD_COUNT-1],
+    input SearchDepth search_thread_target_depth[0:THREAD_COUNT-1],
     input SearchDepth search_max_depth,
     input SearchDepth search_completed_depth,
-    input EvalScore search_thread_root_alpha[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_thread_root_beta[0:SEARCH_THREAD_COUNT-1],
-    input AspirationDelta search_thread_aspiration_delta[0:SEARCH_THREAD_COUNT-1],
-    input logic search_thread_aspiration_active[0:SEARCH_THREAD_COUNT-1],
-    input Move search_thread_iteration_best_move[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_thread_iteration_score[0:SEARCH_THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:SEARCH_THREAD_COUNT-1],
+    input EvalScore search_thread_root_alpha[0:THREAD_COUNT-1],
+    input EvalScore search_thread_root_beta[0:THREAD_COUNT-1],
+    input AspirationDelta search_thread_aspiration_delta[0:THREAD_COUNT-1],
+    input logic search_thread_aspiration_active[0:THREAD_COUNT-1],
+    input Move search_thread_iteration_best_move[0:THREAD_COUNT-1],
+    input EvalScore search_thread_iteration_score[0:THREAD_COUNT-1],
+    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
     input TimeType elapsed_ms,
     input TimeType search_next_depth_ms,
     input logic time_management_done,
@@ -35,11 +29,11 @@ module search_iteration_controller #(
     input NodeCountType current_best_move_root_nodes,
     input logic search_live,
     input logic core_rst_n,
-    input logic [SEARCH_THREAD_COUNT-1:0] done_mask,
+    input logic [THREAD_COUNT-1:0] done_mask,
     input logic clk,
     output IterationResult iteration
 );
-    typedef logic [SEARCH_THREAD_COUNT-1:0] SearchThreadMask;
+    typedef logic [THREAD_COUNT-1:0] SearchThreadMask;
 
     // Select the adaptive scale separately from the budget arithmetic so root
     // node counters never feed the next iteration's board-register enables.
@@ -131,7 +125,7 @@ module search_iteration_controller #(
             busy <= 1'b0;
             if (iteration.finish) parked[selected] <= 1'b1;
         end else begin
-            for (int i = SEARCH_THREAD_COUNT-1; i >= 0; i--) begin
+            for (int i = THREAD_COUNT-1; i >= 0; i--) begin
                 if (done_mask[i] && !parked[i]) begin
                     selected <= ThreadID'(i);
                     busy <= 1'b1;

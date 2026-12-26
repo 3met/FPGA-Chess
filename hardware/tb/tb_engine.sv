@@ -29,14 +29,13 @@ module tb_engine;
 
     initial debug_stat_value = '0;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     engine_command_layer #(
         .BUILD_ID(64'h0123_4567_89ab_cdef),
         .CLOCK_FREQ(75_000_000),
-        .SEARCH_THREAD_COUNT(3),
-        .SEARCH_STACK_DEPTH(24)
+        .THREAD_COUNT(3),
+        .STACK_DEPTH(24)
     ) dut (
         .clk(clk),
         .rst_n(rst_n),
@@ -59,15 +58,6 @@ module tb_engine;
             clk = 1'b1; #5;
         end
     endtask : do_clock
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
 
     task automatic reset_dut();
         rx_data = 8'h00;
@@ -718,12 +708,7 @@ module tb_engine;
         test_abandoned_completion();
         test_reset_interruption();
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) begin
-            $fatal(1, "engine testbench failed");
-        end
-        $finish;
+        finish_test();
     end
 
     initial begin

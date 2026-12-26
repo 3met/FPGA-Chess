@@ -12,85 +12,10 @@ import sdram_defs::*;
 
 // Engine-only runtime profiler. This is measurement infrastructure, not a
 // chess-correctness testbench.
-module tb_engine_profile #(
-    // Required operating clocks are supplied by the resolved engine profile.
-    parameter int ENGINE_CLOCK_FREQ = 0,
-    parameter int ENGINE_PHASE_PS = 0,
-    parameter int ENGINE_DUTY_PERCENT = 0,
-    parameter int MEMORY_CLOCK_FREQ = 0,
-    parameter int MEMORY_PHASE_PS = 0,
-    parameter int MEMORY_DUTY_PERCENT = 0,
-    parameter int MEMORY_OUTPUT_PHASE_PS = 0,
-    parameter int MEMORY_OUTPUT_DUTY_PERCENT = 0,
-    parameter int SEARCH_THREAD_COUNT = engine_types::THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = engine_types::MAX_PLY_COUNT,
-    parameter int TT_TAG_BITS = TT_DEFAULT_TAG_BITS,
-    // Queue storage is selected by the device profile.
-    parameter int TT_CACHE_INDEX_BITS = 10,
-    parameter int TT_STORE_FIFO_DEPTH = 256,
-    parameter int TT_OUTSTANDING_DEPTH = 8,
-    parameter int TT_RESPONSE_FIFO_DEPTH = 64,
-    parameter int TT_WRITEBACK_FIFO_DEPTH = 8,
-    parameter bit ENABLE_SEARCH_STATS = 1'b0,
-    parameter int ASPIRATION_STARTING_DELTA = 15,
-    parameter int unsigned ASPIRATION_DELTA_MULTIPLIER_Q3 = 12,
-    parameter int unsigned LMR_A_Q8 = 192,
-    parameter int unsigned LMR_B_Q8 = 614,
-    parameter int LMR_MINIMUM_DEPTH = 3,
-    parameter int LMR_MINIMUM_MOVE_NUMBER = 3,
-    parameter int NULL_MINIMUM_DEPTH = 3,
-    parameter int NULL_DEEP_DEPTH_THRESHOLD = 7,
-    parameter int NULL_SHALLOW_REDUCTION = 2,
-    parameter int NULL_DEEP_REDUCTION = 3,
-    parameter int RFP_BASE_MARGIN = 64,
-    parameter int RFP_MARGIN_PER_DEPTH = 128,
-    parameter int RFP_MAXIMUM_DEPTH = 5,
-    parameter int FUTILITY_BASE_MARGIN = 192,
-    parameter int FUTILITY_MARGIN_PER_DEPTH = 192,
-    parameter int FUTILITY_MAXIMUM_DEPTH = 3,
-    parameter int QDELTA_MARGIN = 384,
-    parameter int MOVES_TO_GO_BUFFER = 2,
-    parameter int DEFAULT_MOVES_DIVISOR = 20,
-    parameter int INCREMENT_NUMERATOR = 4,
-    parameter int INCREMENT_DENOMINATOR = 5,
-    parameter int HARD_BASE_MULTIPLIER = 4,
-    parameter int HARD_TIME_NUMERATOR = 4,
-    parameter int HARD_TIME_DENOMINATOR = 5,
-    parameter int SOFT_FACTOR_DEFAULT = 4,
-    parameter int SOFT_FACTOR_MINIMUM = 2,
-    parameter int SOFT_FACTOR_MAXIMUM = 8,
-    parameter int STABLE_DEPTH_THRESHOLD = 3,
-    parameter int SCORE_DROP_THRESHOLD = 64,
-    parameter int NEXT_DEPTH_NUMERATOR = 3,
-    parameter int NEXT_DEPTH_DENOMINATOR = 5,
-    parameter int SINGLE_LEGAL_MOVE_MS = 10,
-    parameter int MOVE_MEMORY_ENTRIES = 2048,
-    parameter int MOVE_BUCKET_0_RATIO = 64,
-    parameter int MOVE_BUCKET_1_RATIO = 48,
-    parameter int MOVE_BUCKET_2_RATIO = 16,
-    parameter int MOVE_BUCKET_3_RATIO = 112,
-    parameter int MOVE_BUCKET_4_RATIO = 112,
-    parameter int MOVE_BUCKET_5_RATIO = 64,
-    parameter int MOVE_BUCKET_6_RATIO = 64,
-    parameter int MOVE_BUCKET_7_RATIO = 32,
-    parameter int HISTORY_ENTRY_COUNT = 8192,
-    parameter int HISTORY_ENTRY_BITS = 8,
-    parameter int HISTORY_DEFAULT_SCORE = 0,
-    parameter int HISTORY_REWARD_PER_DEPTH = 4,
-    parameter int HISTORY_MAXIMUM_REWARD = 63,
-    parameter int HISTORY_MALUS_DIVISOR = 2,
-    parameter int QUIET_THRESHOLD_1 = 0,
-    parameter int QUIET_THRESHOLD_2 = 16,
-    parameter int QUIET_THRESHOLD_3 = 64,
-    parameter int CASTLING_HISTORY_BONUS = 16,
-    parameter int TT_VALIDATE_MINIMUM_DEPTH = 8,
-    parameter int TT_VALIDATE_BYPASS_HALFMOVES = 4,
-    parameter int TT_STALE_DEPTH_TOLERANCE = 4
-);
-    localparam int TT_COMPACT_BITS = TT_TAG_BITS + TT_ENTRY_PAYLOAD_BITS;
-    localparam int TT_WAY_WORDS = (TT_COMPACT_BITS + TT_WORD_BITS - 1) / TT_WORD_BITS;
-    localparam int TT_ENTRY_WORDS = TT_WAYS*TT_WAY_WORDS;
-    localparam int TT_ENTRY_COUNT = 2 * (TT_EXTERNAL_WORD_COUNT / TT_ENTRY_WORDS / 2);
+module tb_engine_profile;
+    import board_config::*;
+    import engine_config::*;
+
     `include "hardware/tb/profile/clock_math.svh"
     // Quantize each period once; all derived waveforms share its picosecond grid.
     localparam int ENGINE_PERIOD_PS = 2 * $rtoi(500_000_000_000.0 / (ENGINE_CLOCK_FREQ > 0 ? ENGINE_CLOCK_FREQ : 1) + 0.5);
@@ -122,8 +47,6 @@ module tb_engine_profile #(
     localparam int GENERATOR_STATE_COUNT = 2**$bits(ProfileGeneratorState);
     localparam int MOVE_OPERATION_COUNT = 4;
     localparam int MOVE_OPERATION_BUCKET_POP = 3;
-    localparam int SEARCH_BOARD_TAG_PIPE_LEN = (BOARD_UPDATE_PIPELINE_STAGE_CNT <= 1)
-        ? 1 : BOARD_UPDATE_PIPELINE_STAGE_CNT;
     localparam int TT_STATE_COUNT = 2**$bits(ProfileTTState);
     localparam int SDRAM_STATE_COUNT = 2**$bits(ProfileSDRAMState);
 
@@ -138,7 +61,7 @@ module tb_engine_profile #(
                 || ENGINE_DUTY_PERCENT < 1 || ENGINE_DUTY_PERCENT > 99
                 || MEMORY_DUTY_PERCENT < 1 || MEMORY_DUTY_PERCENT > 99
                 || MEMORY_OUTPUT_DUTY_PERCENT < 1 || MEMORY_OUTPUT_DUTY_PERCENT > 99)
-            $fatal(1, "Profiling requires validated engine-profile clocks");
+            $fatal(1, "Profiling requires validated board clocks");
         #(ENGINE_START_NS) engine_clk = 1'b1;
         forever begin
             #(ENGINE_HIGH_NS) engine_clk = 1'b0;
@@ -198,62 +121,7 @@ module tb_engine_profile #(
     assign engine_rst_n = system_rst_n && tt_memory_ready && !tt_memory_error;
 
     engine #(
-        .CLOCK_FREQ(ENGINE_CLOCK_FREQ),
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
-        .TT_TAG_BITS(TT_TAG_BITS),
-        .TT_CACHE_INDEX_BITS(TT_CACHE_INDEX_BITS),
-        .TT_STORE_FIFO_DEPTH(TT_STORE_FIFO_DEPTH),
-        .TT_OUTSTANDING_DEPTH(TT_OUTSTANDING_DEPTH),
-        .TT_RESPONSE_FIFO_DEPTH(TT_RESPONSE_FIFO_DEPTH),
-        .TT_WRITEBACK_FIFO_DEPTH(TT_WRITEBACK_FIFO_DEPTH),
-        .ASPIRATION_STARTING_DELTA(ASPIRATION_STARTING_DELTA),
-        .ASPIRATION_DELTA_MULTIPLIER_Q3(ASPIRATION_DELTA_MULTIPLIER_Q3),
-        .LMR_A_Q8(LMR_A_Q8), .LMR_B_Q8(LMR_B_Q8),
-        .LMR_MINIMUM_DEPTH(LMR_MINIMUM_DEPTH),
-        .LMR_MINIMUM_MOVE_NUMBER(LMR_MINIMUM_MOVE_NUMBER),
-        .NULL_MINIMUM_DEPTH(NULL_MINIMUM_DEPTH),
-        .NULL_DEEP_DEPTH_THRESHOLD(NULL_DEEP_DEPTH_THRESHOLD),
-        .NULL_SHALLOW_REDUCTION(NULL_SHALLOW_REDUCTION),
-        .NULL_DEEP_REDUCTION(NULL_DEEP_REDUCTION),
-        .RFP_BASE_MARGIN(RFP_BASE_MARGIN),
-        .RFP_MARGIN_PER_DEPTH(RFP_MARGIN_PER_DEPTH),
-        .RFP_MAXIMUM_DEPTH(RFP_MAXIMUM_DEPTH),
-        .FUTILITY_BASE_MARGIN(FUTILITY_BASE_MARGIN),
-        .FUTILITY_MARGIN_PER_DEPTH(FUTILITY_MARGIN_PER_DEPTH),
-        .FUTILITY_MAXIMUM_DEPTH(FUTILITY_MAXIMUM_DEPTH),
-        .QDELTA_MARGIN(QDELTA_MARGIN),
-        .MOVES_TO_GO_BUFFER(MOVES_TO_GO_BUFFER), .DEFAULT_MOVES_DIVISOR(DEFAULT_MOVES_DIVISOR),
-        .INCREMENT_NUMERATOR(INCREMENT_NUMERATOR), .INCREMENT_DENOMINATOR(INCREMENT_DENOMINATOR),
-        .HARD_BASE_MULTIPLIER(HARD_BASE_MULTIPLIER),
-        .HARD_TIME_NUMERATOR(HARD_TIME_NUMERATOR), .HARD_TIME_DENOMINATOR(HARD_TIME_DENOMINATOR),
-        .SOFT_FACTOR_DEFAULT(SOFT_FACTOR_DEFAULT), .SOFT_FACTOR_MINIMUM(SOFT_FACTOR_MINIMUM),
-        .SOFT_FACTOR_MAXIMUM(SOFT_FACTOR_MAXIMUM), .STABLE_DEPTH_THRESHOLD(STABLE_DEPTH_THRESHOLD),
-        .SCORE_DROP_THRESHOLD(SCORE_DROP_THRESHOLD),
-        .NEXT_DEPTH_NUMERATOR(NEXT_DEPTH_NUMERATOR), .NEXT_DEPTH_DENOMINATOR(NEXT_DEPTH_DENOMINATOR),
-        .SINGLE_LEGAL_MOVE_MS(SINGLE_LEGAL_MOVE_MS),
-        .MOVE_MEMORY_ENTRIES(MOVE_MEMORY_ENTRIES),
-        .MOVE_BUCKET_0_RATIO(MOVE_BUCKET_0_RATIO),
-        .MOVE_BUCKET_1_RATIO(MOVE_BUCKET_1_RATIO),
-        .MOVE_BUCKET_2_RATIO(MOVE_BUCKET_2_RATIO),
-        .MOVE_BUCKET_3_RATIO(MOVE_BUCKET_3_RATIO),
-        .MOVE_BUCKET_4_RATIO(MOVE_BUCKET_4_RATIO),
-        .MOVE_BUCKET_5_RATIO(MOVE_BUCKET_5_RATIO),
-        .MOVE_BUCKET_6_RATIO(MOVE_BUCKET_6_RATIO),
-        .MOVE_BUCKET_7_RATIO(MOVE_BUCKET_7_RATIO),
-        .HISTORY_ENTRY_COUNT(HISTORY_ENTRY_COUNT),
-        .HISTORY_ENTRY_BITS(HISTORY_ENTRY_BITS),
-        .HISTORY_DEFAULT_SCORE(HISTORY_DEFAULT_SCORE),
-        .HISTORY_REWARD_PER_DEPTH(HISTORY_REWARD_PER_DEPTH),
-        .HISTORY_MAXIMUM_REWARD(HISTORY_MAXIMUM_REWARD),
-        .HISTORY_MALUS_DIVISOR(HISTORY_MALUS_DIVISOR),
-        .QUIET_THRESHOLD_1(QUIET_THRESHOLD_1), .QUIET_THRESHOLD_2(QUIET_THRESHOLD_2),
-        .QUIET_THRESHOLD_3(QUIET_THRESHOLD_3),
-        .CASTLING_HISTORY_BONUS(CASTLING_HISTORY_BONUS),
-        .TT_VALIDATE_MINIMUM_DEPTH(TT_VALIDATE_MINIMUM_DEPTH),
-        .TT_VALIDATE_BYPASS_HALFMOVES(TT_VALIDATE_BYPASS_HALFMOVES),
-        .TT_STALE_DEPTH_TOLERANCE(TT_STALE_DEPTH_TOLERANCE),
-        .ENABLE_SEARCH_STATS(ENABLE_SEARCH_STATS)
+        .CLOCK_FREQ(ENGINE_CLOCK_FREQ)
     ) dut (
         .clk(engine_clk), .rst_n(engine_rst_n),
         .tt_memory_clk(memory_clk), .tt_memory_rst_n(system_rst_n),
@@ -276,9 +144,9 @@ module tb_engine_profile #(
 
     sdr_sdram_controller #(
         .CLOCK_FREQ(MEMORY_CLOCK_FREQ),
-        .ENTRY_COUNT(TT_ENTRY_COUNT),
-        .WORDS_PER_ENTRY(TT_ENTRY_WORDS), .BURST_BITS(TT_BURST_BITS),
-        .INVALIDATE_STRIDE(TT_WAY_WORDS), .INVALIDATE_OFFSET(0),
+        .ENTRY_COUNT(TT_EXTERNAL_ENTRY_COUNT),
+        .WORDS_PER_ENTRY(TT_WORDS_PER_ENTRY), .BURST_BITS(TT_BURST_BITS),
+        .INVALIDATE_STRIDE(TT_WORDS_PER_WAY), .INVALIDATE_OFFSET(0),
         .CAS_LATENCY(3), .READ_PIPELINE_CYCLES(1), .READ_CAPTURE_FALLING_EDGE(1'b0),
         .SKIP_INITIAL_CLEAR(1'b1)
     ) memory_controller (
@@ -340,22 +208,22 @@ module tb_engine_profile #(
     longint unsigned drain_cycles;
     longint unsigned engine_state_cycles[0:ENGINE_STATE_COUNT-1];
     longint unsigned controller_state_cycles[0:CONTROLLER_STATE_COUNT-1];
-    longint unsigned thread_phase_cycles[0:SEARCH_THREAD_COUNT-1][0:THREAD_PHASE_COUNT-1];
-    longint unsigned thread_ready_nnue_init[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_ready_dispatch[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_ready_arbitration[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_ready_tt_blocked[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_ready_noisy_move_blocked[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_ready_quiet_move_blocked[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_ready_transition[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_noisy_move_wait[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_quiet_move_wait[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_repetition_nnue_wait[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_repetition_overlap_wait[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_repetition_checker_wait[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned thread_move_order_cycles[0:SEARCH_THREAD_COUNT-1][0:MOVE_ORDER_STATE_COUNT-1];
-    longint unsigned thread_ply_cycles[0:SEARCH_THREAD_COUNT-1][0:MAX_PLY_COUNT-1];
-    longint unsigned active_thread_histogram[0:SEARCH_THREAD_COUNT];
+    longint unsigned thread_phase_cycles[0:THREAD_COUNT-1][0:THREAD_PHASE_COUNT-1];
+    longint unsigned thread_ready_nnue_init[0:THREAD_COUNT-1];
+    longint unsigned thread_ready_dispatch[0:THREAD_COUNT-1];
+    longint unsigned thread_ready_arbitration[0:THREAD_COUNT-1];
+    longint unsigned thread_ready_tt_blocked[0:THREAD_COUNT-1];
+    longint unsigned thread_ready_noisy_move_blocked[0:THREAD_COUNT-1];
+    longint unsigned thread_ready_quiet_move_blocked[0:THREAD_COUNT-1];
+    longint unsigned thread_ready_transition[0:THREAD_COUNT-1];
+    longint unsigned thread_noisy_move_wait[0:THREAD_COUNT-1];
+    longint unsigned thread_quiet_move_wait[0:THREAD_COUNT-1];
+    longint unsigned thread_repetition_nnue_wait[0:THREAD_COUNT-1];
+    longint unsigned thread_repetition_overlap_wait[0:THREAD_COUNT-1];
+    longint unsigned thread_repetition_checker_wait[0:THREAD_COUNT-1];
+    longint unsigned thread_move_order_cycles[0:THREAD_COUNT-1][0:MOVE_ORDER_STATE_COUNT-1];
+    longint unsigned thread_ply_cycles[0:THREAD_COUNT-1][0:STACK_DEPTH-1];
+    longint unsigned active_thread_histogram[0:THREAD_COUNT];
     longint unsigned inflight_histogram[0:5];
     longint unsigned generator_state_cycles[0:GENERATOR_STATE_COUNT-1];
     longint unsigned tt_state_cycles[0:TT_STATE_COUNT-1];
@@ -383,11 +251,11 @@ module tb_engine_profile #(
     longint unsigned move_operation_cycles[0:MOVE_OPERATION_COUNT-1];
     longint unsigned move_operation_max_cycles[0:MOVE_OPERATION_COUNT-1];
     longint unsigned move_operation_aborted[0:MOVE_OPERATION_COUNT-1];
-    longint unsigned move_command_start_cycle[0:SEARCH_THREAD_COUNT-1];
-    longint unsigned move_pop_start_cycle[0:SEARCH_THREAD_COUNT-1];
-    logic move_command_active[0:SEARCH_THREAD_COUNT-1];
-    logic move_pop_active[0:SEARCH_THREAD_COUNT-1];
-    logic [1:0] move_command_operation[0:SEARCH_THREAD_COUNT-1];
+    longint unsigned move_command_start_cycle[0:THREAD_COUNT-1];
+    longint unsigned move_pop_start_cycle[0:THREAD_COUNT-1];
+    logic move_command_active[0:THREAD_COUNT-1];
+    logic move_pop_active[0:THREAD_COUNT-1];
+    logic [1:0] move_command_operation[0:THREAD_COUNT-1];
     longint unsigned noisy_destinations_examined, quiet_destinations_examined;
     longint unsigned noisy_destinations_with_sources, quiet_destinations_with_sources;
     longint unsigned noisy_candidates_emitted, quiet_candidates_emitted;
@@ -425,17 +293,17 @@ module tb_engine_profile #(
     longint unsigned sdram_row_hits, sdram_row_misses, sdram_row_conflicts;
     longint unsigned cdc_command_stalls, cdc_write_stalls, cdc_read_stalls, cdc_done_stalls;
     longint unsigned previous_nodes;
-    longint unsigned depth_cycles[0:MAX_PLY_COUNT-1];
-    longint unsigned depth_nodes[0:MAX_PLY_COUNT-1];
-    longint unsigned depth_tt_lookups[0:MAX_PLY_COUNT-1];
-    longint unsigned depth_tt_hits[0:MAX_PLY_COUNT-1];
-    longint unsigned depth_cache_probes[0:MAX_PLY_COUNT-1];
-    longint unsigned depth_cache_hits[0:MAX_PLY_COUNT-1];
-    PlyIndex depth_max_ply[0:MAX_PLY_COUNT-1];
+    longint unsigned depth_cycles[0:STACK_DEPTH-1];
+    longint unsigned depth_nodes[0:STACK_DEPTH-1];
+    longint unsigned depth_tt_lookups[0:STACK_DEPTH-1];
+    longint unsigned depth_tt_hits[0:STACK_DEPTH-1];
+    longint unsigned depth_cache_probes[0:STACK_DEPTH-1];
+    longint unsigned depth_cache_hits[0:STACK_DEPTH-1];
+    PlyIndex depth_max_ply[0:STACK_DEPTH-1];
     PlyIndex deepest_search_ply;
-    logic selected_bucket_valid[0:SEARCH_THREAD_COUNT-1][0:MAX_PLY_COUNT-1];
-    Move selected_bucket_move[0:SEARCH_THREAD_COUNT-1][0:MAX_PLY_COUNT-1];
-    MoveBucketIndex selected_bucket[0:SEARCH_THREAD_COUNT-1][0:MAX_PLY_COUNT-1];
+    logic selected_bucket_valid[0:THREAD_COUNT-1][0:STACK_DEPTH-1];
+    Move selected_bucket_move[0:THREAD_COUNT-1][0:STACK_DEPTH-1];
+    MoveBucketIndex selected_bucket[0:THREAD_COUNT-1][0:STACK_DEPTH-1];
 
     // Histograms live only in the profiler; every queued level includes idle cycles.
     localparam int TT_FIFO_COUNT = 8;
@@ -487,7 +355,7 @@ module tb_engine_profile #(
     int tt_probe_cache_pending, tt_store_cache_pending;
 
     // Follow request identity through cache arbitration, miss queues, and SDRAM acknowledgement.
-    tt_latency_profiler #(.THREAD_COUNT(SEARCH_THREAD_COUNT)) tt_latency (
+    tt_latency_profiler #(.THREAD_COUNT(THREAD_COUNT)) tt_latency (
         .clk(engine_clk), .memory_clk, .rst_n(engine_rst_n), .enable(profile_active || drain_active),
         .probe_accept(dut.controller.tt_frontend.probe_accept),
         .probe_accept_thread(int'(dut.controller.tt_lookup_req.thread_id)),
@@ -623,7 +491,7 @@ module tb_engine_profile #(
                 last_progress_nodes = dut.controller.search_nodes;
                 last_progress_cycle = search_cycles;
             end else if (search_cycles - last_progress_cycle >= 1_000_000) begin
-                for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+                for (int tid = 0; tid < THREAD_COUNT; tid++)
                     $display("Stalled thread %0d: phase=%0d ply=%0d gen=%0d gen_ply=%0d pop=%0d order=%0d",
                         tid, dut.controller.search_thread_phase[tid], dut.controller.search_ply[tid],
                         dut.controller.search_generation_inflight[tid],
@@ -656,7 +524,7 @@ module tb_engine_profile #(
                     && !dut.controller.tt_frontend.transport.write_empty)
                 tt_writeback_probe_queue_overlap_cycles = tt_writeback_probe_queue_overlap_cycles + 1;
 
-            for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+            for (int tid = 0; tid < THREAD_COUNT; tid++)
                 if (int'(dut.controller.search_thread_phase[tid]) == int'(SEARCH_PHASE_MOVE_WAIT)
                         && !dut.controller.search_move_inflight[tid]
                         && !dut.controller.search_return_valid[tid])
@@ -665,7 +533,7 @@ module tb_engine_profile #(
             inflight_count = 0;
             any_ready_move_blocked = 1'b0;
             any_ready_tt_blocked = 1'b0;
-            for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+            for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                 thread_phase_cycles[tid][int'(dut.controller.search_thread_phase[tid])] =
                     thread_phase_cycles[tid][int'(dut.controller.search_thread_phase[tid])] + 1;
                 // Attribute the shared move-wait phase to the ordering class
@@ -787,7 +655,7 @@ module tb_engine_profile #(
             // Observe the selected null return at the same parent-score decision as search.
             if (int'(dut.controller.state) == int'(CTRL_SEARCH_RUN)
                     && !dut.controller.master.search_stopping) begin
-                for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+                for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                     if (dut.controller.scheduler.search_return_mask[tid]
                             && dut.controller.return_tid == ThreadID'(tid)
                             && dut.controller.search_return_was_null[tid]
@@ -828,14 +696,14 @@ module tb_engine_profile #(
             // check status and the parent's legal-move ordinal have moved on.
             if (int'(dut.controller.state) == int'(CTRL_SEARCH_RUN)
                     && dut.controller.search_board_tag_valid_pipe[
-                    SEARCH_BOARD_TAG_PIPE_LEN - 1
+                    BOARD_UPDATE_PIPELINE_STAGE_CNT - 1
                 ]) begin
                 automatic int tid = int'(dut.controller.board_lane.search_board_tag_pipe[
-                    SEARCH_BOARD_TAG_PIPE_LEN - 1
+                    BOARD_UPDATE_PIPELINE_STAGE_CNT - 1
                 ]);
                 automatic logic reverse_complete =
                     dut.controller.board_lane.search_board_op_tag_pipe[
-                        SEARCH_BOARD_TAG_PIPE_LEN - 1
+                        BOARD_UPDATE_PIPELINE_STAGE_CNT - 1
                     ] == BOARD_REVERSE_MOVE_OP;
                 automatic int legal_bucket = ordinal_bucket(
                     int'(dut.controller.search_stack_top[tid].legal_move_count) + 1
@@ -846,7 +714,7 @@ module tb_engine_profile #(
                 if (reverse_complete) begin
                     board_reverse_completions <= board_reverse_completions + 1;
                 end else if (dut.controller.board_lane.search_board_op_tag_pipe[
-                        SEARCH_BOARD_TAG_PIPE_LEN - 1] == BOARD_PUSH_NULL_OP) begin
+                        BOARD_UPDATE_PIPELINE_STAGE_CNT - 1] == BOARD_PUSH_NULL_OP) begin
                     board_null_completions <= board_null_completions + 1;
                 end else begin
                     if (!dut.controller.board_update_mover_in_check) begin
@@ -928,7 +796,7 @@ module tb_engine_profile #(
                     end
                 end
             end
-            for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+            for (int tid = 0; tid < THREAD_COUNT; tid++)
                 if (dut.controller.search_generation_inflight[tid]
                         && dut.controller.search_ply[tid] != dut.controller.search_generation_ply[tid])
                     generation_child_overlap_cycles++;
@@ -946,7 +814,7 @@ module tb_engine_profile #(
                 );
                 move_pop_active[tid] = 1'b0;
             end
-            for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+            for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                 if (dut.controller.move_pop_valid_vec[tid]
                         && dut.controller.move_pop_ready_vec[tid]) begin
                     if (move_pop_active[tid])
@@ -1133,7 +1001,7 @@ module tb_engine_profile #(
             end
         end
         if (dut.controller_resp_valid && profile_active) begin
-            for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+            for (int tid = 0; tid < THREAD_COUNT; tid++)
                 if (move_command_active[tid]) begin
                     record_move_operation(
                         move_command_operation[tid],
@@ -1142,7 +1010,7 @@ module tb_engine_profile #(
                     );
                     move_command_active[tid] = 1'b0;
                 end
-            for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+            for (int tid = 0; tid < THREAD_COUNT; tid++)
                 if (move_pop_active[tid]) begin
                     record_move_operation(
                         MOVE_OPERATION_BUCKET_POP,
@@ -1242,8 +1110,8 @@ module tb_engine_profile #(
 
     task automatic write_metrics();
         tt_latency.write_metrics(metrics_fd);
-        emit("tt.entry_words", TT_ENTRY_WORDS);
-        emit("tt.external_entries", TT_ENTRY_COUNT);
+        emit("tt.entry_words", TT_WORDS_PER_ENTRY);
+        emit("tt.external_entries", TT_EXTERNAL_ENTRY_COUNT);
         emit("cycles.setup", setup_cycles);
         emit("cycles.search", search_cycles);
         emit("cycles.output", output_cycles);
@@ -1286,7 +1154,7 @@ module tb_engine_profile #(
                 if (!valid[encoding] && controller_state_cycles[encoding] != 0)
                     $fatal(1, "Invalid enum encoding in states.controller histogram");
         end
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             emit($sformatf("threads.%0d.nodes", tid), dut.controller.search_thread_nodes[tid]);
             begin
                 automatic SearchThreadPhase sample;
@@ -1333,11 +1201,11 @@ module tb_engine_profile #(
                     if (!valid[encoding] && thread_move_order_cycles[tid][encoding] != 0)
                         $fatal(1, "Invalid enum encoding in threads.thread.move_order histogram");
             end
-            for (int ply = 0; ply < MAX_PLY_COUNT; ply++)
+            for (int ply = 0; ply < STACK_DEPTH; ply++)
                 if (thread_ply_cycles[tid][ply] != 0)
                     emit($sformatf("threads.%0d.ply.%0d", tid, ply), thread_ply_cycles[tid][ply]);
         end
-        for (int count = 0; count <= SEARCH_THREAD_COUNT; count++)
+        for (int count = 0; count <= THREAD_COUNT; count++)
             emit($sformatf("concurrency.active_threads.%0d", count), active_thread_histogram[count]);
         for (int count = 0; count <= 5; count++)
             emit($sformatf("concurrency.inflight.%0d", count), inflight_histogram[count]);
@@ -1383,7 +1251,7 @@ module tb_engine_profile #(
                 if (!valid[encoding] && sdram_state_cycles[encoding] != 0)
                     $fatal(1, "Invalid enum encoding in sdram.states histogram");
         end
-        for (int depth = 0; depth < MAX_PLY_COUNT; depth++) begin
+        for (int depth = 0; depth < STACK_DEPTH; depth++) begin
             if (depth_cycles[depth] != 0) begin
                 emit($sformatf("depths.%0d.cycles", depth), depth_cycles[depth]);
                 emit($sformatf("depths.%0d.nodes", depth), depth_nodes[depth]);
@@ -1533,7 +1401,7 @@ module tb_engine_profile #(
         emit("sdram.probe_reads", sdram_probe_reads);
         emit("sdram.store_reads", sdram_store_reads);
         emit("sdram.word_bits", TT_WORD_BITS);
-        emit("sdram.read_words_per_request", TT_ENTRY_WORDS);
+        emit("sdram.read_words_per_request", TT_WORDS_PER_ENTRY);
         emit("sdram.clock_hz", MEMORY_CLOCK_FREQ);
         emit("sdram.idle_cycles", sdram_idle_cycles);
         emit("sdram.write_requests", sdram_writes);
@@ -1546,10 +1414,6 @@ module tb_engine_profile #(
     endtask
 
     initial begin
-        // A profile must measure the exact capacities selected by its build.
-        if (SEARCH_THREAD_COUNT != engine_types::THREAD_COUNT
-                || SEARCH_STACK_DEPTH != engine_types::MAX_PLY_COUNT)
-            $fatal(1, "Profiler parameters do not match the selected RTL type configuration");
         rx_data = '0;
         rx_valid = 1'b0;
         tx_ready = 1'b1;
@@ -1571,7 +1435,7 @@ module tb_engine_profile #(
         end
         tt_cache_bypass_hits = 0;
         tt_writeback_probe_queue_overlap_cycles = 0;
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             move_command_active[tid] = 1'b0;
             move_command_operation[tid] = '0;
             move_command_start_cycle[tid] = 0;
@@ -1628,10 +1492,10 @@ module tb_engine_profile #(
             move_operation_max_cycles[operation] = 0;
             move_operation_aborted[operation] = 0;
         end
-        for (int depth = 0; depth < MAX_PLY_COUNT; depth++)
+        for (int depth = 0; depth < STACK_DEPTH; depth++)
             depth_max_ply[depth] = PlyIndex'(0);
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
-            for (int ply = 0; ply < MAX_PLY_COUNT; ply++)
+        for (int tid = 0; tid < THREAD_COUNT; tid++)
+            for (int ply = 0; ply < STACK_DEPTH; ply++)
                 selected_bucket_valid[tid][ply] = 1'b0;
         metrics_fd = 0;
         events_fd = 0;

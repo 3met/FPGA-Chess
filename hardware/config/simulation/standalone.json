@@ -1,0 +1,37 @@
+{
+  "evaluation_file": "hardware/data/evaluation/baseline.nnue.json",
+  "search_config": "hardware/config/simulation/search.json",
+  "engine": {
+    "threads": 8,
+    "stack_depth": 64,
+    "nnue_cache_entries": 8
+  },
+  "transposition_table": {
+    "tag_bits": 32,
+    "cache_index_bits": 10,
+    "store_fifo_depth": 256,
+    "outstanding_depth": 8,
+    "response_fifo_depth": 64,
+    "writeback_fifo_depth": 8
+  },
+  "history_heuristic": {
+    "entry_count": 8192,
+    "entry_bits": 8
+  },
+  "instrumentation": {
+    "search_statistics": false
+  },
+  "move_memory": {
+    "entries_per_thread": 2048,
+    "bucket_ratios_descending": [
+      32,
+      64,
+      64,
+      112,
+      112,
+      16,
+      48,
+      64
+    ]
+  }
+}

@@ -14,6 +14,7 @@ The complete board target is the Intel/Altera DE1-SoC, where the FPGA-side SDR S
 | [`hardware/rtl/boards/`](hardware/rtl/boards/) | Board top levels with matching pin and timing constraints under `hardware/constraints/`. |
 | [`hardware/rtl/common/`](hardware/rtl/common/) | Shared memory, SDRAM, and clocking components. |
 | `hardware/tb/` | SystemVerilog testbenches. |
+| [`hardware/config/`](docs/development/build-test-synthesis.md#select-engine-settings) | Board clocks, engine resources, search policies, and standalone simulation profiles. |
 | `hardware/build/manifest.json` | Source sets, tests, generated data, and synthesis targets. |
 | `hardware/data/` | Zobrist network specification and quantized evaluation models. |
 | `software/engine/` | UCI host, protocol encoding, FEN handling, and serial transport. |

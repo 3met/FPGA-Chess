@@ -11,14 +11,17 @@ module tb_profile_clocks;
     localparam int SLOW_CLOCK_HIGH = clock_high_ps(1000000000, 55);
     localparam int FRACTIONAL_HIGH = clock_high_ps(16666, 45);
     localparam int MINIMUM_DUTY_HIGH = clock_high_ps(1000, 1);
+    `include "hardware/tb/checks.svh"
+
     initial begin
-        if (ADVANCED_PHASE != 16566 || DELAYED_PHASE != 200
-                || MULTI_PERIOD_PHASE != 7400 || FULL_PERIOD_PHASE != 0 || ZERO_PHASE != 0)
-            $fatal(1, "Clock phase normalization changed during constant folding");
-        if (SLOW_CLOCK_HIGH != 550000000 || FRACTIONAL_HIGH != 7500 || MINIMUM_DUTY_HIGH != 10)
-            $fatal(1, "Clock duty calculation overflowed or rounded incorrectly");
-        $display("Pass Count: 8");
-        $display("Fail Count: 0");
-        $finish;
+        check(ADVANCED_PHASE == 16566, "negative phase");
+        check(DELAYED_PHASE == 200, "positive phase");
+        check(MULTI_PERIOD_PHASE == 7400, "negative phase spanning multiple periods");
+        check(FULL_PERIOD_PHASE == 0, "whole-period phase");
+        check(ZERO_PHASE == 0, "zero phase");
+        check(SLOW_CLOCK_HIGH == 550000000, "slow clock duty overflow");
+        check(FRACTIONAL_HIGH == 7500, "fractional high time rounding");
+        check(MINIMUM_DUTY_HIGH == 10, "minimum duty");
+        finish_test();
     end
 endmodule

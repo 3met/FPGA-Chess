@@ -24,25 +24,17 @@ from software.engine.protocol import (
 
 class ProtocolEncodingTests(unittest.TestCase):
     def test_startpos_full_board_payload_matches_documented_packing(self):
-        payload = encode_fen(STARTPOS_FEN)
-        self.assertEqual(len(payload), 36)
-        self.assertEqual(payload[0:4], bytes.fromhex("24533642"))
-        self.assertEqual(payload[4:8], bytes.fromhex("11111111"))
-        self.assertEqual(payload[8:24], bytes(16))
-        self.assertEqual(payload[24:28], bytes.fromhex("99999999"))
-        self.assertEqual(payload[28:32], bytes.fromhex("acdbbeca"))
-        self.assertEqual(payload[32], 0x0F)
-        self.assertEqual(payload[33], 0x00)
-        self.assertEqual(payload[34], 0x00)
-        self.assertEqual(payload[35], 0x00)
+        # Piece nibbles, four empty ranks, then castling, EP, turn and halfmove.
+        expected = bytes.fromhex(
+            "24533642 11111111"
+            " 00000000 00000000 00000000 00000000"
+            " 99999999 acdbbeca 0f000000"
+        )
+        self.assertEqual(encode_fen(STARTPOS_FEN), expected)
 
     def test_full_board_payload_encodes_turn_ep_and_halfmove(self):
         payload = encode_fen("8/8/8/8/8/8/8/8 b - e3 12 34")
-        self.assertEqual(payload[:32], bytes(32))
-        self.assertEqual(payload[32], 0x00)
-        self.assertEqual(payload[33], 0x09)
-        self.assertEqual(payload[34], 0x01)
-        self.assertEqual(payload[35], 12)
+        self.assertEqual(payload, bytes(32) + bytes.fromhex("00 09 01 0c"))
 
     def test_malformed_fen_fields_are_rejected_before_transmission(self):
         cases = (

@@ -3,18 +3,17 @@
 
     initial begin
         reset_dut();
-        // Reset alone establishes a playable board and repetition root.
-        run_perft(8'd2, NodeCountType'(400), "power-up startpos perft");
-        test_response_backpressure();
+        // Focused variants start directly with their own new-game scenario.
+        if (!MATE_ONLY && !EARLY_ONLY) begin
+            run_perft(8'd2, NodeCountType'(400), "power-up startpos perft");
+            test_response_backpressure();
+        end
         if (MATE_ONLY) begin
             new_game();
             setup_fifty_move_mate_position();
             run_fifty_move_mate_search("fifty-move mate cold TT");
             run_fifty_move_mate_search("fifty-move mate warm TT");
-            $display("Pass Count: %0d", pass_count);
-            $display("Fail Count: %0d", fail_count);
-            if (fail_count != 0) $fatal(1, "fifty-move mate regression failed");
-            $finish;
+            finish_test();
         end
         if (EARLY_ONLY) begin
             new_game();
@@ -46,10 +45,7 @@
             run_search_depth(8'd1, "search restarts after overlapped generation kill");
             $display("Early reads: noisy=%0d quiet=%0d child preparation=%0d saved parents=%0d",
                 early_noisy_reads, early_quiet_reads, early_child_preparations, repaired_parents);
-            $display("Pass Count: %0d", pass_count);
-            $display("Fail Count: %0d", fail_count);
-            if (fail_count != 0) $fatal(1, "early search integration failed");
-            $finish;
+            finish_test();
         end
 
         reset_active_search();
@@ -114,11 +110,11 @@
         // Choose enough depth for a weak quiet's reduced child to remain in
         // main search, where TT depth propagation can actually be observed.
         begin
-            automatic int parent_depth = dut.LMR_MINIMUM_DEPTH;
-            automatic int move_number = dut.LMR_MINIMUM_MOVE_NUMBER;
+            automatic int parent_depth = search_config::LMR_MINIMUM_DEPTH;
+            automatic int move_number = search_config::LMR_MINIMUM_MOVE_NUMBER;
             automatic int reduction;
             if (move_number < 2) move_number = 2;
-            while (parent_depth < SEARCH_STACK_DEPTH - 1) begin
+            while (parent_depth < STACK_DEPTH - 1) begin
                 reduction = int'(dut.board_lane.policy.lmr_bucket_reduction(
                     dut.board_lane.policy.lmr_reduction(dut.board_lane.policy.floor_log2_8(8'(parent_depth)),
                         dut.board_lane.policy.floor_log2_8(8'(move_number))),
@@ -183,7 +179,7 @@
         // Force all quiet evasions into the final phase to guard against false mate.
         new_game();
         setup_qsearch_quiet_evasion_position();
-        for (int entry = 0; entry < dut.HISTORY_ENTRY_COUNT; entry++)
+        for (int entry = 0; entry < engine_config::HISTORY_ENTRY_COUNT; entry++)
             dut.move_generator.quiet_history.history_table.history_ram.mem[entry] = 0;
         run_qsearch_quiet_evasion_test("qsearch low-score quiet check evasion");
 
@@ -316,12 +312,7 @@
         check(tt_lookup_depth_correct, "every TT lookup uses the node remaining depth");
         check(tt_store_depth_correct, "every TT store uses the node remaining depth");
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) begin
-            $fatal(1, "search controller testbench failed");
-        end
-        $finish;
+        finish_test();
     end
 
     // Model replacement in the fixture clears every matching saved position.

@@ -9,7 +9,7 @@ module tb_sdram_chip_model #(parameter int CAS_LATENCY = 2);
     logic drive = 0;
     logic [15:0] write_data = 0;
     wire [15:0] dq;
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
     logic burst_matches;
     localparam int WORDS = 4;
     logic [15:0] expected [0:WORDS-1] = '{16'h91e3, 16'h2b74, 16'hc058, 16'h6da2};
@@ -20,11 +20,6 @@ module tb_sdram_chip_model #(parameter int CAS_LATENCY = 2);
         .clk, .addr, .ba(2'b00), .cas_n(command[1]), .cke(1'b1), .cs_n(1'b0),
         .dq, .ldqm(1'b0), .ras_n(command[2]), .udqm(1'b0), .we_n(command[0])
     );
-
-    task automatic check(input logic condition, input string message);
-        if (condition) begin pass_count++; $display("[PASS] %s", message); end
-        else begin fail_count++; $error("[FAIL] %s", message); end
-    endtask
 
     // Present commands before their registering edge and restore NOP after it.
     task automatic issue(input logic [2:0] cmd, input logic [12:0] address);
@@ -74,10 +69,7 @@ module tb_sdram_chip_model #(parameter int CAS_LATENCY = 2);
         end
         check(burst_matches, "every subsequent burst word has the correct address");
         issue(3'b110, 0);
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "SDRAM model test failed");
-        $finish;
+        finish_test();
     end
     initial begin #200_000; $fatal(1, "SDRAM model test timed out"); end
 endmodule

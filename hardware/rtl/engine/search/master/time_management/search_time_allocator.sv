@@ -5,17 +5,17 @@ import engine_types::*;
 // Allocate initial and adaptive search budgets using one shared divider.
 // Pulse one start while idle, then wait for done or cancel before issuing again.
 module search_time_allocator #(
-    parameter int MOVES_TO_GO_BUFFER = 2,
-    parameter int DEFAULT_MOVES_DIVISOR = 20,
-    parameter int INCREMENT_NUMERATOR = 4,
-    parameter int INCREMENT_DENOMINATOR = 5,
-    parameter int HARD_BASE_MULTIPLIER = 4,
-    parameter int HARD_TIME_NUMERATOR = 4,
-    parameter int HARD_TIME_DENOMINATOR = 5,
-    parameter int SOFT_FACTOR_DEFAULT = 4,
-    parameter int NEXT_DEPTH_NUMERATOR = 3,
-    parameter int NEXT_DEPTH_DENOMINATOR = 5,
-    parameter int SINGLE_LEGAL_MOVE_MS = 10
+    parameter int MOVES_TO_GO_BUFFER = search_config::MOVES_TO_GO_BUFFER,
+    parameter int DEFAULT_MOVES_DIVISOR = search_config::DEFAULT_MOVES_DIVISOR,
+    parameter int INCREMENT_NUMERATOR = search_config::INCREMENT_NUMERATOR,
+    parameter int INCREMENT_DENOMINATOR = search_config::INCREMENT_DENOMINATOR,
+    parameter int HARD_BASE_MULTIPLIER = search_config::HARD_BASE_MULTIPLIER,
+    parameter int HARD_TIME_NUMERATOR = search_config::HARD_TIME_NUMERATOR,
+    parameter int HARD_TIME_DENOMINATOR = search_config::HARD_TIME_DENOMINATOR,
+    parameter int SOFT_FACTOR_DEFAULT = search_config::SOFT_FACTOR_DEFAULT,
+    parameter int NEXT_DEPTH_NUMERATOR = search_config::NEXT_DEPTH_NUMERATOR,
+    parameter int NEXT_DEPTH_DENOMINATOR = search_config::NEXT_DEPTH_DENOMINATOR,
+    parameter int SINGLE_LEGAL_MOVE_MS = search_config::SINGLE_LEGAL_MOVE_MS
 ) (
     input logic clk,
     input logic rst_n,
@@ -31,13 +31,13 @@ module search_time_allocator #(
     input logic [15:0] moves_to_go,
 
     input logic adaptive_start,
-    input logic [TIME_BITS+1:0] adaptive_base_ms,
+    input SearchTimeBase adaptive_base_ms,
     input TimeType adaptive_hard_ms,
     input logic [3:0] adaptive_factor,
     input logic adaptive_single_legal_move,
 
     output logic done,
-    output logic [TIME_BITS+1:0] base_ms,
+    output SearchTimeBase base_ms,
     output TimeType next_depth_ms,
     output TimeType hard_ms
 );
@@ -145,7 +145,7 @@ module search_time_allocator #(
                             automatic TimeType fixed_budget;
                             fixed_budget = (time_limit > move_overhead)
                                 ? time_limit - move_overhead : TimeType'(0);
-                            base_ms <= (TIME_BITS+2)'(fixed_budget);
+                            base_ms <= SearchTimeBase'(fixed_budget);
                             next_depth_ms <= fixed_budget;
                             hard_ms <= fixed_budget;
                             done <= 1'b1;
@@ -197,7 +197,7 @@ module search_time_allocator #(
                 end
 
                 TM_HARD_START: begin
-                    base_ms <= (TIME_BITS+2)'(base_candidate);
+                    base_ms <= SearchTimeBase'(base_candidate);
                     next_depth_ms <= TimeType'(0);
                     div_numerator <= 32'(usable_time) * HARD_TIME_NUMERATOR;
                     div_denominator <= 32'(HARD_TIME_DENOMINATOR);

@@ -52,8 +52,7 @@ module tb_sdr_sdram_controller #(
     logic physical_write_active;
     int physical_write_words;
     logic [15:0] physical_write_data[0:7];
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #5 clk = ~clk;
 
@@ -157,15 +156,6 @@ module tb_sdr_sdram_controller #(
             end
         end
     end
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
 
     task automatic reset_dut();
         req_valid = 1'b0;
@@ -474,10 +464,7 @@ module tb_sdr_sdram_controller #(
         check(refresh_count >= 3, "distributed refresh continued after initialization");
         test_invalid_length();
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "SDRAM controller test failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

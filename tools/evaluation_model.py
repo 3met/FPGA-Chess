@@ -15,8 +15,6 @@ PIECE_ORDER = ("pawn", "knight", "bishop", "rook", "queen", "king")
 NNUE_OUTPUT_MAC_LANES = 256
 PAWN_END_RANKS = (*range(8), *range(56, 64))
 UNUSED_FEATURES = frozenset(square + side * 384 for side in range(2) for square in PAWN_END_RANKS)
-ROM_FILES = ("feature_transformer.hex", "accumulator_bias.hex", "output_weights.hex",
-             "output_bias.hex", "pst_values.hex", "pst_values_endgame.hex")
 
 
 def pack_values(values, bits, signed=True):
@@ -180,32 +178,49 @@ def phase_score_bound(material, words):
     return upper - lower
 
 
-def rom_images(model):
-    """Render ROM rows in the lane order expected by the existing RTL datapath."""
-    def rows(values, bits, width):
-        """Place the first logical lane in the least-significant ROM bits."""
-        mask = (1 << bits) - 1
-        return "".join(f"{sum((v & mask) << (bits*i) for i, v in enumerate(values[start:start+width])):0{(bits*width+3)//4}x}\n"
-                       for start in range(0, len(values), width))
-    return dict(zip(ROM_FILES, (
-        rows(model["feature_weights"], 2, model["size"]),
-        "".join(f"{value & 63:x}\n" for value in model["accumulator_bias"]),
-        rows(model["output_weights"], 4, NNUE_OUTPUT_MAC_LANES),
-        rows(model["output_bias"], 6, 1),
-        rows(model["pst_opening"], 10, 1), rows(model["pst_endgame"], 10, 1))))
+def _rom_rows(values, bits, width):
+    """Place the first logical lane in the least-significant ROM bits."""
+    mask = (1 << bits) - 1
+    digits = (bits * width + 3) // 4
+    return "".join(
+        f"{sum((v & mask) << (bits*i) for i, v in enumerate(values[start:start+width])):0{digits}x}\n"
+        for start in range(0, len(values), width)
+    )
 
 
-def write_roms(directory, model):
+# One renderer per image so a partial build only packs the rows its RTL reads.
+_ROM_RENDERERS = {
+    "feature_transformer.hex": lambda m: _rom_rows(m["feature_weights"], 2, m["size"]),
+    "accumulator_bias.hex": lambda m: "".join(f"{value & 63:x}\n" for value in m["accumulator_bias"]),
+    "output_weights.hex": lambda m: _rom_rows(m["output_weights"], 4, NNUE_OUTPUT_MAC_LANES),
+    "output_bias.hex": lambda m: _rom_rows(m["output_bias"], 6, 1),
+    "pst_values.hex": lambda m: _rom_rows(m["pst_opening"], 10, 1),
+    "pst_values_endgame.hex": lambda m: _rom_rows(m["pst_endgame"], 10, 1),
+}
+ROM_FILES = tuple(_ROM_RENDERERS)
+
+
+def rom_parameter(name):
+    """Match an image to the evaluation package constant naming its file."""
+    return Path(name).stem.upper() + "_FILE"
+
+
+def rom_images(model, files=ROM_FILES):
+    """Render selected images in the lane order expected by the RTL datapath."""
+    return {name: _ROM_RENDERERS[name](model) for name in files}
+
+
+def write_roms(directory, model, files=ROM_FILES):
     """Materialize private ROM images for one synthesis or simulation build."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    for name, text in rom_images(model).items():
+    for name, text in rom_images(model, files).items():
         path = directory / name
         if not path.exists() or path.read_text(encoding="ascii") != text:
             path.write_text(text, encoding="ascii")
 
 
-def rtl_parameters(model, directory=None):
+def rtl_parameters(model, directory=None, files=ROM_FILES):
     """Emit evaluation constants and ROM paths into the generated RTL package."""
     lines = [f"    localparam int PST_EVAL_BOUND = {model['score_bound']};",
              f"    localparam int NNUE_ACCUMULATOR_COUNT = {model['size']};",
@@ -220,7 +235,7 @@ def rtl_parameters(model, directory=None):
         bucket = next(i for i, (low, high) in enumerate(model["ranges"]) if low <= max(2, count) <= high)
         bucket_map |= bucket << (bucket_bits * count)
     lines.append(f"    localparam logic [{33*bucket_bits-1}:0] NNUE_OUTPUT_BUCKET_MAP = {33*bucket_bits}'h{bucket_map:x};")
-    for name in ROM_FILES:
+    for name in files:
         path = (Path(directory) / name).resolve().as_posix() if directory else name
-        lines.append(f"    localparam {name.removesuffix('.hex').upper()}_FILE = {json.dumps(path)};")
+        lines.append(f"    localparam {rom_parameter(name)} = {json.dumps(path)};")
     return "\n".join(lines) + "\n"

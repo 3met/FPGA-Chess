@@ -2,9 +2,8 @@
 import chess_defs::*;
 import tt_defs::*;
 module tt_replacement #(
-    parameter int TAG_BITS = TT_DEFAULT_TAG_BITS,
-    parameter int WAY_BITS = ((TAG_BITS + TT_ENTRY_PAYLOAD_BITS + TT_WORD_BITS-1)/TT_WORD_BITS)*TT_WORD_BITS,
-    parameter int unsigned STALE_DEPTH_TOLERANCE = 4
+    parameter int TAG_BITS = engine_config::TT_TAG_BITS,
+    parameter int WAY_BITS = ((TAG_BITS + TT_ENTRY_PAYLOAD_BITS + TT_WORD_BITS-1)/TT_WORD_BITS)*TT_WORD_BITS
 ) (
     input logic [TT_WAYS*WAY_BITS-1:0] old_entry,
     input logic [WAY_BITS-1:0] new_way,
@@ -65,7 +64,7 @@ module tt_replacement #(
                     updated.best_move_bits = candidates[way].best_move_bits;
                 replace |= tt_should_replace(1'b1, 1'b1,
                     candidates[way].age, candidates[way].depth, candidates[way].bound_type,
-                    incoming.age, incoming.depth, incoming.bound_type, STALE_DEPTH_TOLERANCE);
+                    incoming.age, incoming.depth, incoming.bound_type, search_config::TT_STALE_DEPTH_TOLERANCE);
             end
         end
         updated_way = WAY_BITS'(updated);

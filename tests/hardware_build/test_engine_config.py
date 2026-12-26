@@ -2,76 +2,51 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
-from tools.hardware_build.common import BuildError
-from tools.hardware_build.engine_config import engine_rtl_parameter_values, load_engine_config
+from tools.hardware_build.common import BuildError, REPO_ROOT, rel
+from tools.hardware_build.engine_config import engine_rtl_parameter_values, load_engine_config, search_rtl_parameter_values
 
 
 class EngineConfigTests(unittest.TestCase):
     def load_temporary_config(self, search_updates=None, engine_updates=None):
         """Load a temporary profile derived from the checked-in defaults."""
-        root = Path(self.temp_dir.name)
-        search = json.loads(Path("hardware/config/search/default.json").read_text(encoding="utf-8"))
-        engine = json.loads(Path("hardware/config/engine/de1-soc.json").read_text(encoding="utf-8"))
+        engine = json.loads((REPO_ROOT / "hardware/config/engine/default.json").read_text(encoding="utf-8"))
+        search = json.loads((REPO_ROOT / engine["search_config"]).read_text(encoding="utf-8"))
         for section, updates in (search_updates or {}).items():
             search[section].update(updates)
         for section, updates in (engine_updates or {}).items():
             engine[section].update(updates)
-        search_path = root / "search.json"
-        engine_path = root / "engine.json"
-        search_path.write_text(json.dumps(search), encoding="utf-8")
-        engine["search_config"] = str(search_path)
-        engine_path.write_text(json.dumps(engine), encoding="utf-8")
-        with mock.patch("tools.hardware_build.engine_config.repo_path", side_effect=lambda value: Path(value).resolve()), \
-                mock.patch("tools.hardware_build.engine_config.rel", side_effect=lambda value: str(value)):
-            return load_engine_config(str(engine_path))
-
-    def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-
-    def tearDown(self):
-        self.temp_dir.cleanup()
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT) as directory:
+            search_path = Path(directory) / "search.json"
+            engine_path = Path(directory) / "engine.json"
+            search_path.write_text(json.dumps(search), encoding="utf-8")
+            engine["search_config"] = rel(search_path)
+            engine_path.write_text(json.dumps(engine), encoding="utf-8")
+            return load_engine_config(rel(engine_path))
 
     def test_checked_in_profile_resolves_and_quantizes_search_policy(self):
-        engine = json.loads(Path("hardware/config/engine/de1-soc.json").read_text(encoding="utf-8"))
+        engine = json.loads(Path("hardware/config/engine/default.json").read_text(encoding="utf-8"))
         search = json.loads(Path(engine["search_config"]).read_text(encoding="utf-8"))
-        config = load_engine_config("hardware/config/engine/de1-soc.json")
+        config = load_engine_config("hardware/config/engine/default.json")
         self.assertEqual(config["threads"], engine["engine"]["threads"])
         self.assertEqual(config["stack_depth"], engine["engine"]["stack_depth"])
-        self.assertEqual(config["clocks"], engine["clocks"])
+        self.assertNotIn("clocks", config)
         self.assertEqual(config["search"]["aspiration_delta_multiplier_q3"], round(search["aspiration"]["delta_multiplier"] * 8))
         self.assertEqual(config["search"]["lmr_a_q8"], round(search["lmr"]["base"] * 256))
         self.assertEqual(config["search"]["lmr_b_q8"], round(search["lmr"]["divisor"] * 256))
-        self.assertEqual(config["search"]["rfp_base_margin"], search["rfp"]["base_margin"])
-        self.assertEqual(config["search"]["rfp_margin_per_depth"], search["rfp"]["margin_per_depth"])
-        self.assertEqual(config["search"]["rfp_maximum_depth"], search["rfp"]["maximum_depth"])
-        self.assertEqual(config["search"]["futility_base_margin"], search["futility"]["base_margin"])
-        self.assertEqual(config["search"]["futility_margin_per_depth"], search["futility"]["margin_per_depth"])
-        self.assertEqual(config["search"]["futility_maximum_depth"], search["futility"]["maximum_depth"])
-        self.assertEqual(
-            config["search"]["qdelta_margin"],
-            search["qsearch_delta_pruning"]["margin"],
-        )
-        rtl_parameters = engine_rtl_parameter_values(config)
+        rtl_parameters = engine_rtl_parameter_values(config) | search_rtl_parameter_values(config)
         self.assertEqual(rtl_parameters["HISTORY_ENTRY_COUNT"], engine["history_heuristic"]["entry_count"])
         self.assertEqual(rtl_parameters["HISTORY_ENTRY_BITS"], engine["history_heuristic"]["entry_bits"])
-        self.assertEqual(rtl_parameters["RFP_BASE_MARGIN"], search["rfp"]["base_margin"])
-        self.assertEqual(rtl_parameters["RFP_MARGIN_PER_DEPTH"], search["rfp"]["margin_per_depth"])
-        self.assertEqual(rtl_parameters["RFP_MAXIMUM_DEPTH"], search["rfp"]["maximum_depth"])
-        self.assertEqual(rtl_parameters["FUTILITY_BASE_MARGIN"], search["futility"]["base_margin"])
-        self.assertEqual(rtl_parameters["FUTILITY_MARGIN_PER_DEPTH"], search["futility"]["margin_per_depth"])
-        self.assertEqual(rtl_parameters["FUTILITY_MAXIMUM_DEPTH"], search["futility"]["maximum_depth"])
-        self.assertEqual(
-            rtl_parameters["QDELTA_MARGIN"],
-            search["qsearch_delta_pruning"]["margin"],
-        )
+        for section in ("rfp", "futility"):
+            for field in ("base_margin", "margin_per_depth", "maximum_depth"):
+                with self.subTest(section=section, field=field):
+                    self.assertEqual(rtl_parameters[f"{section}_{field}".upper()], search[section][field])
+        self.assertEqual(rtl_parameters["QDELTA_MARGIN"], search["qsearch_delta_pruning"]["margin"])
         timing = search["time_management"]
         self.assertEqual(rtl_parameters["MOVES_TO_GO_BUFFER"], timing["moves_to_go_buffer"])
         self.assertEqual(rtl_parameters["DEFAULT_MOVES_DIVISOR"], timing["default_moves_divisor"])
         self.assertEqual(rtl_parameters["SCORE_DROP_THRESHOLD"], timing["score_drop_evalscore"])
         self.assertEqual(rtl_parameters["SINGLE_LEGAL_MOVE_MS"], timing["single_legal_move_ms"])
-        self.assertEqual(len(config["digest"]), 64)
 
     def test_signed_history_defaults_and_thresholds_reach_rtl(self):
         """Negative priors and boundaries retain their signed values through configuration."""
@@ -80,7 +55,7 @@ class EngineConfigTests(unittest.TestCase):
         config = self.load_temporary_config({"history": policy}, {
             "history_heuristic": {"entry_bits": 8},
         })
-        params = engine_rtl_parameter_values(config)
+        params = search_rtl_parameter_values(config)
         self.assertEqual(params["HISTORY_DEFAULT_SCORE"], policy["default_score"])
         for index, threshold in enumerate(policy["quiet_bucket_thresholds"], 1):
             self.assertEqual(params[f"QUIET_THRESHOLD_{index}"], threshold)
@@ -95,7 +70,7 @@ class EngineConfigTests(unittest.TestCase):
                 with self.subTest(bits=bits, prior=prior):
                     config = self.load_temporary_config(
                         {"history": {**policy, "default_score": prior}}, engine)
-                    self.assertEqual(engine_rtl_parameter_values(config)["HISTORY_DEFAULT_SCORE"], prior)
+                    self.assertEqual(search_rtl_parameter_values(config)["HISTORY_DEFAULT_SCORE"], prior)
             for prior in (-limit - 1, limit):
                 with self.subTest(bits=bits, prior=prior), self.assertRaisesRegex(
                         BuildError, "default_score must fit"):
@@ -131,8 +106,7 @@ class EngineConfigTests(unittest.TestCase):
         config = self.load_temporary_config(engine_updates={"move_memory": move_memory})
         params = engine_rtl_parameter_values(config)
         self.assertEqual(params["MOVE_MEMORY_ENTRIES"], move_memory["entries_per_thread"])
-        self.assertEqual([params[f"MOVE_BUCKET_{b}_RATIO"] for b in range(7, -1, -1)],
-                         move_memory["bucket_ratios_descending"])
+        self.assertEqual(params["MOVE_BUCKET_RATIOS"], move_memory["bucket_ratios_descending"][::-1])
 
     def test_move_memory_rejects_invalid_partitions(self):
         for updates in ({"entries_per_thread": 2049},

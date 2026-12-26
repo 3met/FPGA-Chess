@@ -8,8 +8,8 @@ import engine_protocol_defs::*;
 module engine_command_layer #(
     parameter logic [63:0] BUILD_ID = 64'h0000_0000_0000_0000,
     parameter int CLOCK_FREQ = 100_000_000,
-    parameter int SEARCH_THREAD_COUNT = engine_types::THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = engine_types::MAX_PLY_COUNT
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
     input wire clk,
     input wire rst_n,
@@ -32,9 +32,6 @@ module engine_command_layer #(
 );
 
     localparam logic [5:0] RESULT_BASE = 6'd48;
-    localparam logic [31:0] BUILD_CLOCK_FREQ = CLOCK_FREQ;
-    localparam logic [7:0] BUILD_THREAD_COUNT = 8'(SEARCH_THREAD_COUNT);
-    localparam logic [7:0] BUILD_SEARCH_STACK_DEPTH = 8'(SEARCH_STACK_DEPTH);
 
     typedef enum logic [2:0] {
         RESP_NONE, RESP_STATUS, RESP_ACK, RESP_SEARCH, RESP_PERFT,
@@ -341,12 +338,12 @@ module engine_command_layer #(
                     4'd6:  tx_data = BUILD_ID[47:40];
                     4'd7:  tx_data = BUILD_ID[55:48];
                     4'd8:  tx_data = BUILD_ID[63:56];
-                    4'd9:  tx_data = BUILD_THREAD_COUNT;
-                    4'd10: tx_data = BUILD_CLOCK_FREQ[7:0];
-                    4'd11: tx_data = BUILD_CLOCK_FREQ[15:8];
-                    4'd12: tx_data = BUILD_CLOCK_FREQ[23:16];
-                    4'd13: tx_data = BUILD_CLOCK_FREQ[31:24];
-                    4'd14: tx_data = BUILD_SEARCH_STACK_DEPTH;
+                    4'd9:  tx_data = THREAD_COUNT[7:0];
+                    4'd10: tx_data = CLOCK_FREQ[7:0];
+                    4'd11: tx_data = CLOCK_FREQ[15:8];
+                    4'd12: tx_data = CLOCK_FREQ[23:16];
+                    4'd13: tx_data = CLOCK_FREQ[31:24];
+                    4'd14: tx_data = STACK_DEPTH[7:0];
                     default: tx_data = 'x;
                 endcase
             end

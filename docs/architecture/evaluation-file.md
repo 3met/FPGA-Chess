@@ -1,6 +1,6 @@
 # Evaluation Files
 
-A `.nnue.json` file is the sole tracked source of the quantized material, piece-square, and NNUE parameters for a build. Files live under `hardware/data/evaluation/`, with `baseline.nnue.json` selected by default. FPGA engine profiles select a repository-relative `evaluation_file` alongside `search_config`. Standalone type profiles also select an `evaluation_file`.
+A `.nnue.json` file is the sole tracked source of the quantized material, piece-square, and NNUE parameters for a build. Files live under `hardware/data/evaluation/`, with `baseline.nnue.json` selected by default. Board and standalone builds select a repository-relative `evaluation_file` alongside `search_config` in their engine profiles.
 
 The file contains `metadata`, `architecture`, `weights`, `material`, and `pst`. Metadata identifies the model and may record its training run and contributing checkpoint steps. There is no version field. Architecture declares the relative piece-square input, accumulator size and activation name, linear output with inclusive piece-count bucket ranges, and evaluation units and phase endpoints. Unsupported architectures or dtypes fail validation. Hardware execution parallelism and accumulator cache capacity are build choices, separate from the model.
 
@@ -25,6 +25,6 @@ Bucket ranges partition legal piece counts without gaps or overlap. Counts below
 
 ## Build and Export
 
-`tools/evaluation_model.py` reads and validates the model without training dependencies. Every synthesis, simulation, or profiling build generates its own ROM images and `rtl_config.sv`, which contains model constants and absolute ROM paths. These generated files are build outputs. The selected model's contents participate in build identity, including when its path stays the same.
+`tools/evaluation_model.py` reads and validates the model without training dependencies. Builds that use evaluation generate `evaluation_config.sv` with model constants and absolute paths to the required images under the build directory’s `rom/` folder. These generated files are build outputs. The selected model's contents participate in build identity, including when its path stays the same.
 
 `python -m tools.tuning engine-commit --run <run>` writes `hardware/data/evaluation/<run-name>.nnue.json`. `--output <path.nnue.json>` selects another destination, and `--dry-run` validates without writing. Export quantizes the training parameters, validates the complete model, and atomically replaces the destination. Selecting the model in an FPGA configuration is a separate edit. Training checkpoints and reports remain in the run directory.

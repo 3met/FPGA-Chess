@@ -40,14 +40,13 @@ module tb_board_update_pipeline;
     ZobristKey zobrist_ep_reference[0:ZOBRIST_EP_REFERENCE_COUNT-1];
 
     FullBoard ref_board;
-    MoveRecord ref_history[0:MAX_PLY_COUNT-1];
+    MoveRecord ref_history[0:engine_config::STACK_DEPTH-1];
     PlyIndex ref_ply;
     PstEvalScore ref_pst;
     PstEvalScore ref_pst_endgame;
     ZobristKey ref_zobrist;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     board_update_pipeline dut (
         .clk(clk),
@@ -167,7 +166,7 @@ module tb_board_update_pipeline;
     // Bind the loaded reference tables at the call site.
     function automatic PstEvalScore ref_eval(input FullBoard board, input bit endgame = 1'b0);
         return calc_ref_eval(board, endgame, pst_values, pst_values_endgame,
-            PIECE_VALS_128, PIECE_VALS_ENDGAME_128);
+            evaluation_config::PIECE_VALS_128, evaluation_config::PIECE_VALS_ENDGAME_128);
     endfunction
 
     function automatic PieceCount ref_piece_count(input FullBoard board);
@@ -264,7 +263,7 @@ module tb_board_update_pipeline;
     task automatic reset_ref_model();
         init_empty_board(ref_board);
         /* verilator unroll_disable */
-        for (int ply = 0; ply < MAX_PLY_COUNT; ply++) begin
+        for (int ply = 0; ply < engine_config::STACK_DEPTH; ply++) begin
             ref_history[ply] = MoveRecord'('0);
         end
         ref_ply = PlyIndex'(0);
@@ -283,39 +282,22 @@ module tb_board_update_pipeline;
         search_ply = ref_ply;
     endtask
 
-    task automatic record_pass();
-        pass_count += 1;
-    endtask
-
-    task automatic record_fail(input string message);
-        fail_count += 1;
-        $error("[%6t] %s", $time, message);
-    endtask
-
-    task automatic expect_equal(input bit condition, input string message);
-        if (condition) begin
-            record_pass();
-        end else begin
-            record_fail(message);
-        end
-    endtask
-
     task automatic expect_state(input FullBoard expected_board, input string test_name);
         automatic PstEvalScore expected_pst = ref_eval(expected_board);
         automatic PstEvalScore expected_pst_endgame = ref_eval(expected_board, 1'b1);
         automatic ZobristKey expected_zobrist = ref_zobrist_full(expected_board);
 
-        expect_equal(board_out === expected_board,
+        check(board_out === expected_board,
             $sformatf("%s board mismatch expected=%s found=%s", test_name, board_fen(expected_board), board_fen(board_out)));
-        expect_equal(pst_eval_out.first === expected_pst
+        check(pst_eval_out.first === expected_pst
                 && pst_eval_out.endgame === expected_pst_endgame,
             $sformatf("%s PST mismatch expected=(%0d,%0d) found=(%0d,%0d)",
                 test_name, expected_pst, expected_pst_endgame,
                 pst_eval_out.first, pst_eval_out.endgame));
-        expect_equal(piece_count_out === ref_piece_count(expected_board),
+        check(piece_count_out === ref_piece_count(expected_board),
             $sformatf("%s piece-count mismatch expected=%0d found=%0d",
                 test_name, ref_piece_count(expected_board), piece_count_out));
-        expect_equal(zobrist_key_out === expected_zobrist,
+        check(zobrist_key_out === expected_zobrist,
             $sformatf("%s Zobrist mismatch expected=%h found=%h", test_name, expected_zobrist, zobrist_key_out));
     endtask
 
@@ -326,7 +308,7 @@ module tb_board_update_pipeline;
     task automatic expect_fen(input string expected_fen, input string test_name);
         automatic string found_fen = board_fen(ref_board);
 
-        expect_equal(found_fen == expected_fen,
+        check(found_fen == expected_fen,
             $sformatf("%s FEN mismatch expected=%s found=%s", test_name, expected_fen, found_fen));
     endtask
 
@@ -667,7 +649,7 @@ module tb_board_update_pipeline;
         set_en_passant(1'b0, BoardFile'(0), "setup en passant", 1'b0);
         set_halfmove_clock(HalfmoveClock'(0), "setup halfmove clock", 1'b0);
         expect_ref_state("start position setup");
-        expect_equal(ref_board.king_positions[WHITE] == Position'(4)
+        check(ref_board.king_positions[WHITE] == Position'(4)
                 && ref_board.king_positions[BLACK] == Position'(60),
             "start position tracks both king squares");
         expect_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0", "start position");
@@ -677,14 +659,14 @@ module tb_board_update_pipeline;
         setup_start_position();
 
         push_move(Position'(12), Position'(28), PROMO_QUEEN, "e2e4");
-        expect_equal(!ref_board.has_ep, "e2e4 drops uncapturable en-passant target");
+        check(!ref_board.has_ep, "e2e4 drops uncapturable en-passant target");
         expect_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0", "after e2e4");
         push_move(Position'(53), Position'(37), PROMO_QUEEN, "f7f5");
         expect_fen("rnbqkbnr/ppppp1pp/8/5p2/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0", "after f7f5");
         push_move(Position'(28), Position'(37), PROMO_QUEEN, "e4xf5");
         expect_fen("rnbqkbnr/ppppp1pp/8/5P2/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0", "after e4xf5");
         push_move(Position'(52), Position'(36), PROMO_QUEEN, "e7e5");
-        expect_equal(ref_board.has_ep && ref_board.ep_file == BoardFile'(4),
+        check(ref_board.has_ep && ref_board.ep_file == BoardFile'(4),
             "e7e5 retains capturable en-passant target");
         expect_fen("rnbqkbnr/pppp2pp/8/4pP2/8/8/PPPP1PPP/RNBQKBNR w KQkq e6 0", "after e7e5");
         push_move(Position'(37), Position'(44), PROMO_QUEEN, "f5xe6 ep");
@@ -694,7 +676,7 @@ module tb_board_update_pipeline;
         push_move(Position'(44), Position'(51), PROMO_QUEEN, "e6d7");
         expect_fen("rnbqkb1r/pppP2pp/5n2/8/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0", "after e6d7");
         push_move(Position'(60), Position'(53), PROMO_QUEEN, "e8f7");
-        expect_equal(ref_board.king_positions[BLACK] == Position'(53),
+        check(ref_board.king_positions[BLACK] == Position'(53),
             "black king move updates tracked square");
         expect_fen("rnbq1b1r/pppP1kpp/5n2/8/8/8/PPPP1PPP/RNBQKBNR w KQ - 1", "after e8f7");
         push_move(Position'(51), Position'(58), PROMO_QUEEN, "d7c8q");
@@ -710,7 +692,7 @@ module tb_board_update_pipeline;
         push_move(Position'(59), Position'(60), PROMO_QUEEN, "d8e8");
         expect_fen("1nQ1qb1r/1pp2kpp/r4n2/p7/8/5N2/PPPPBPPP/RNBQK2R w KQ - 4", "after d8e8");
         push_move(Position'(4), Position'(6), PROMO_QUEEN, "e1g1 castle");
-        expect_equal(ref_board.king_positions[WHITE] == Position'(6),
+        check(ref_board.king_positions[WHITE] == Position'(6),
             "castling updates tracked king square");
         expect_fen("1nQ1qb1r/1pp2kpp/r4n2/p7/8/5N2/PPPPBPPP/RNBQ1RK1 b - - 5", "after white kingside castle");
         push_move(Position'(53), Position'(62), PROMO_QUEEN, "f7g8");
@@ -718,7 +700,7 @@ module tb_board_update_pipeline;
 
         reverse_move("reverse f7g8");
         reverse_move("reverse e1g1 castle");
-        expect_equal(ref_board.king_positions[WHITE] == Position'(4),
+        check(ref_board.king_positions[WHITE] == Position'(4),
             "reversing castling restores tracked king square");
         reverse_move("reverse d8e8");
         reverse_move("reverse g1f3");
@@ -735,7 +717,7 @@ module tb_board_update_pipeline;
         reverse_move("reverse f7f5");
         reverse_move("reverse e2e4");
         expect_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0", "after full reverse");
-        expect_equal(ref_pst === DRAW_EVAL_SCORE, $sformatf("PST after full reverse expected=0 found=%0d", ref_pst));
+        check(ref_pst === DRAW_EVAL_SCORE, $sformatf("PST after full reverse expected=0 found=%0d", ref_pst));
     endtask
 
     task automatic test_null_move();
@@ -745,14 +727,14 @@ module tb_board_update_pipeline;
         set_en_passant(1'b1, BoardFile'(4), "null setup en passant");
         set_halfmove_clock(HalfmoveClock'(17), "null setup halfmove");
         push_null("push null");
-        expect_equal(ref_board.turn == BLACK, "null toggles turn");
-        expect_equal(!ref_board.has_ep, "null clears en passant");
-        expect_equal(ref_board.halfmove_clock == HalfmoveClock'(18), "null increments halfmove clock");
+        check(ref_board.turn == BLACK, "null toggles turn");
+        check(!ref_board.has_ep, "null clears en passant");
+        check(ref_board.halfmove_clock == HalfmoveClock'(18), "null increments halfmove clock");
         reverse_move("reverse null");
-        expect_equal(ref_board.turn == WHITE, "null reverse restores turn");
-        expect_equal(ref_board.has_ep && ref_board.ep_file == BoardFile'(4),
+        check(ref_board.turn == WHITE, "null reverse restores turn");
+        check(ref_board.has_ep && ref_board.ep_file == BoardFile'(4),
             "null reverse restores en passant");
-        expect_equal(ref_board.halfmove_clock == HalfmoveClock'(17),
+        check(ref_board.halfmove_clock == HalfmoveClock'(17),
             "null reverse restores halfmove clock");
     endtask
 
@@ -762,27 +744,27 @@ module tb_board_update_pipeline;
         setup_start_position();
         set_halfmove_clock(maximum - HalfmoveClock'(1), "clock before saturation");
         push_move(Position'(6), Position'(21), PROMO_QUEEN, "quiet move reaches saturation");
-        expect_equal(board_out.halfmove_clock == maximum, "quiet move reaches maximum clock");
+        check(board_out.halfmove_clock == maximum, "quiet move reaches maximum clock");
         push_move(Position'(62), Position'(45), PROMO_QUEEN, "quiet move at saturation");
-        expect_equal(board_out.halfmove_clock == maximum, "quiet move does not wrap expired clock");
+        check(board_out.halfmove_clock == maximum, "quiet move does not wrap expired clock");
         reverse_move("undo saturated black move");
-        expect_equal(board_out.halfmove_clock == maximum, "undo restores saturated clock");
+        check(board_out.halfmove_clock == maximum, "undo restores saturated clock");
         reverse_move("undo move reaching saturation");
-        expect_equal(board_out.halfmove_clock == maximum - HalfmoveClock'(1), "undo restores pre-saturation clock");
+        check(board_out.halfmove_clock == maximum - HalfmoveClock'(1), "undo restores pre-saturation clock");
         set_halfmove_clock(maximum, "null move at saturation");
         push_null("saturated null move");
-        expect_equal(board_out.halfmove_clock == maximum, "null move does not wrap expired clock");
+        check(board_out.halfmove_clock == maximum, "null move does not wrap expired clock");
         reverse_move("undo saturated null move");
-        expect_equal(board_out.halfmove_clock == maximum, "null undo restores saturated clock");
+        check(board_out.halfmove_clock == maximum, "null undo restores saturated clock");
         push_move(Position'(12), Position'(28), PROMO_QUEEN, "pawn resets saturated clock");
-        expect_equal(board_out.halfmove_clock == HalfmoveClock'(0), "pawn move resets saturated clock");
+        check(board_out.halfmove_clock == HalfmoveClock'(0), "pawn move resets saturated clock");
         reverse_move("undo saturated pawn move");
-        expect_equal(board_out.halfmove_clock == maximum, "pawn undo restores saturated clock");
+        check(board_out.halfmove_clock == maximum, "pawn undo restores saturated clock");
         set_tile(BLACK_KNIGHT, Position'(21), "capture target for saturated clock");
         push_move(Position'(6), Position'(21), PROMO_QUEEN, "capture resets saturated clock");
-        expect_equal(board_out.halfmove_clock == HalfmoveClock'(0), "capture resets saturated clock");
+        check(board_out.halfmove_clock == HalfmoveClock'(0), "capture resets saturated clock");
         reverse_move("undo saturated capture");
-        expect_equal(board_out.halfmove_clock == maximum, "capture undo restores saturated clock");
+        check(board_out.halfmove_clock == maximum, "capture undo restores saturated clock");
     endtask : test_halfmove_saturation
 
     task automatic test_en_passant_canonicalization();
@@ -791,19 +773,19 @@ module tb_board_update_pipeline;
         setup_start_position();
         key_without_ep = ref_zobrist;
         set_en_passant(1'b1, BoardFile'(4), "ignore uncapturable en passant");
-        expect_equal(!ref_board.has_ep, "uncapturable en-passant state is canonicalized away");
-        expect_equal(ref_zobrist == key_without_ep,
+        check(!ref_board.has_ep, "uncapturable en-passant state is canonicalized away");
+        check(ref_zobrist == key_without_ep,
             "uncapturable en-passant target does not change the key");
 
         set_tile(EMPTY_TILE, Position'(11), "canonical EP remove d2 pawn");
         set_tile(WHITE_PAWN, Position'(35), "canonical EP place d5 pawn");
         key_without_ep = ref_zobrist;
         set_en_passant(1'b1, BoardFile'(4), "retain capturable en passant");
-        expect_equal(ref_board.has_ep, "capturable en-passant state is retained");
-        expect_equal(ref_zobrist != key_without_ep,
+        check(ref_board.has_ep, "capturable en-passant state is retained");
+        check(ref_zobrist != key_without_ep,
             "capturable en-passant target changes the key");
         set_tile(EMPTY_TILE, Position'(35), "remove sole en-passant capturer");
-        expect_equal(!ref_board.has_ep,
+        check(!ref_board.has_ep,
             "removing the sole capturer clears the en-passant state and key");
     endtask
 
@@ -846,18 +828,18 @@ module tb_board_update_pipeline;
 
         set_tile(BLACK_ROOK, Position'(0), "overwrite a1 with black rook");
         expect_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/rNBQKBNR w KQkq - 0", "after overwrite black rook");
-        expect_equal(ref_pst < DRAW_EVAL_SCORE, $sformatf("overwrite score expected negative found=%0d", ref_pst));
+        check(ref_pst < DRAW_EVAL_SCORE, $sformatf("overwrite score expected negative found=%0d", ref_pst));
 
         set_tile(WHITE_ROOK, Position'(0), "restore a1 white rook");
         expect_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0", "after overwrite restore");
-        expect_equal(ref_pst === DRAW_EVAL_SCORE, $sformatf("restore score expected 0 found=%0d", ref_pst));
+        check(ref_pst === DRAW_EVAL_SCORE, $sformatf("restore score expected 0 found=%0d", ref_pst));
 
         /* verilator unroll_disable */
         for (int piece = PAWN; piece <= QUEEN; piece++) begin
             set_tile(Tile'({WHITE, PieceType'(piece)}), Position'(24), $sformatf("add white piece type %0d", piece));
-            expect_equal(ref_pst > DRAW_EVAL_SCORE, $sformatf("white piece type %0d expected positive found=%0d", piece, ref_pst));
+            check(ref_pst > DRAW_EVAL_SCORE, $sformatf("white piece type %0d expected positive found=%0d", piece, ref_pst));
             set_tile(EMPTY_TILE, Position'(24), $sformatf("remove white piece type %0d", piece));
-            expect_equal(ref_pst === DRAW_EVAL_SCORE, $sformatf("remove white piece type %0d expected 0 found=%0d", piece, ref_pst));
+            check(ref_pst === DRAW_EVAL_SCORE, $sformatf("remove white piece type %0d expected 0 found=%0d", piece, ref_pst));
         end
     endtask
 
@@ -870,7 +852,7 @@ module tb_board_update_pipeline;
         reverse_move("reverse sentinel e2e4");
         commit_move(Position'(1), Position'(18), PROMO_QUEEN, "commit b1c3 at ply 0");
 
-        expect_equal(dut.move_hist_mem.mem[0] === saved_record, "commit move must not overwrite push history slot 0");
+        check(dut.move_hist_mem.mem[0] === saved_record, "commit move must not overwrite push history slot 0");
     endtask
 
     task automatic test_thread_history_isolation();
@@ -948,12 +930,12 @@ module tb_board_update_pipeline;
             thread1_restored_pst
         );
 
-        expect_equal(thread0_restored === start_board, "thread 0 reverse restores board");
-        expect_equal(thread0_restored_zobrist === start_zobrist, "thread 0 reverse restores zobrist");
-        expect_equal(thread0_restored_pst === start_pst, "thread 0 reverse restores pst");
-        expect_equal(thread1_restored === start_board, "thread 1 reverse restores board");
-        expect_equal(thread1_restored_zobrist === start_zobrist, "thread 1 reverse restores zobrist");
-        expect_equal(thread1_restored_pst === start_pst, "thread 1 reverse restores pst");
+        check(thread0_restored === start_board, "thread 0 reverse restores board");
+        check(thread0_restored_zobrist === start_zobrist, "thread 0 reverse restores zobrist");
+        check(thread0_restored_pst === start_pst, "thread 0 reverse restores pst");
+        check(thread1_restored === start_board, "thread 1 reverse restores board");
+        check(thread1_restored_zobrist === start_zobrist, "thread 1 reverse restores zobrist");
+        check(thread1_restored_pst === start_pst, "thread 1 reverse restores pst");
 
         // Consecutive reverse requests read different history records through
         // the shared synchronous port without changing response spacing.
@@ -975,13 +957,13 @@ module tb_board_update_pipeline;
         do_clock(1);
         drive_idle();
         do_clock(BOARD_UPDATE_PIPELINE_STAGE_CNT - 2);
-        expect_equal(board_out === start_board, "consecutive reverse thread 0 restores board");
-        expect_equal(zobrist_key_out === start_zobrist, "consecutive reverse thread 0 restores hash");
-        expect_equal(pst_eval_out.first === start_pst, "consecutive reverse thread 0 restores PST");
+        check(board_out === start_board, "consecutive reverse thread 0 restores board");
+        check(zobrist_key_out === start_zobrist, "consecutive reverse thread 0 restores hash");
+        check(pst_eval_out.first === start_pst, "consecutive reverse thread 0 restores PST");
         do_clock(1);
-        expect_equal(board_out === start_board, "consecutive reverse thread 1 restores board");
-        expect_equal(zobrist_key_out === start_zobrist, "consecutive reverse thread 1 restores hash");
-        expect_equal(pst_eval_out.first === start_pst, "consecutive reverse thread 1 restores PST");
+        check(board_out === start_board, "consecutive reverse thread 1 restores board");
+        check(zobrist_key_out === start_zobrist, "consecutive reverse thread 1 restores hash");
+        check(pst_eval_out.first === start_pst, "consecutive reverse thread 1 restores PST");
     endtask
 
     task automatic test_back_to_back_independent_requests();
@@ -1049,7 +1031,7 @@ module tb_board_update_pipeline;
                         for (int attacker = 0; attacker < 2; attacker++) begin
                             expected_attack = square_attacked(probe_board, Position'(target), Color'(attacker));
                             actual_attack = dut.board_square_attacked(probe_board, Position'(target), Color'(attacker));
-                            expect_equal(actual_attack === expected_attack,
+                            check(actual_attack === expected_attack,
                                 $sformatf("attack rotation piece %0d color %0d source %0d target %0d attacker %0d",
                                     piece, color, source, target, attacker));
                         end
@@ -1074,7 +1056,7 @@ module tb_board_update_pipeline;
                 for (int attacker = 0; attacker < 2; attacker++) begin
                     expected_attack = square_attacked(probe_board, Position'(target), Color'(attacker));
                     actual_attack = dut.board_square_attacked(probe_board, Position'(target), Color'(attacker));
-                    expect_equal(actual_attack === expected_attack,
+                    check(actual_attack === expected_attack,
                         $sformatf("blocked attack rotation sample %0d target %0d attacker %0d",
                             sample, target, attacker));
                 end
@@ -1130,9 +1112,9 @@ module tb_board_update_pipeline;
 
         drive_idle();
         do_clock(BOARD_UPDATE_PIPELINE_STAGE_CNT - 2);
-        expect_equal(mover_in_check_out, "back-to-back request A exposes its king");
+        check(mover_in_check_out, "back-to-back request A exposes its king");
         do_clock(1);
-        expect_equal(!mover_in_check_out, "back-to-back request B keeps its king safe");
+        check(!mover_in_check_out, "back-to-back request B keeps its king safe");
     endtask
 
     // Fill the pipeline with different move effects, then undo every history
@@ -1233,10 +1215,10 @@ module tb_board_update_pipeline;
                 if (response >= 0) begin
                     expect_state(reverse_pass ? before_boards[response] : after_boards[response],
                         $sformatf("sustained %s request %0d", reverse_pass ? "reverse" : "push", response));
-                    expect_equal(side_in_check_out == (!reverse_pass && response == 10),
+                    check(side_in_check_out == (!reverse_pass && response == 10),
                         $sformatf("sustained request %0d side check flag is aligned", response));
                     if (!reverse_pass)
-                        expect_equal(!mover_in_check_out,
+                        check(!mover_in_check_out,
                             $sformatf("sustained request %0d mover king remains safe", response));
                 end
             end
@@ -1265,9 +1247,9 @@ module tb_board_update_pipeline;
         do_clock(1);
         drive_idle();
         do_clock(BOARD_UPDATE_PIPELINE_STAGE_CNT - 1);
-        expect_equal(pst_eval_out.first == PIECE_VALS_128[KNIGHT] + PstEvalScore'(pst_values[address]),
+        check(pst_eval_out.first == evaluation_config::PIECE_VALS_128[KNIGHT] + PstEvalScore'(pst_values[address]),
             "first PST sum uses the first table");
-        expect_equal(pst_eval_out.endgame == PIECE_VALS_ENDGAME_128[KNIGHT]
+        check(pst_eval_out.endgame == evaluation_config::PIECE_VALS_ENDGAME_128[KNIGHT]
                 + PstEvalScore'(original_value) + PstEvalScore'(7),
             "endgame PST sum uses its independent table");
         dut.gen_pst_rom[0].pst_endgame_rom.mem[address] = original_value;
@@ -1279,13 +1261,13 @@ module tb_board_update_pipeline;
         for (int address = 0; address < ZOBRIST_TILE_REFERENCE_COUNT; address++) begin
             // Empty/spare encodings and back-rank pawns are disabled entries.
             if (zobrist_tile_reference[address] != 0)
-                expect_equal(zobrist_feature_key(ZobristFeature'(address)) === zobrist_tile_reference[address],
+                check(zobrist_feature_key(ZobristFeature'(address)) === zobrist_tile_reference[address],
                     $sformatf("piece-square hash address %0d", address));
         end
         for (int file_index = 0; file_index < ZOBRIST_EP_REFERENCE_COUNT; file_index++) begin
-            expect_equal(zobrist_ep_key(BoardFile'(file_index)) === zobrist_ep_reference[file_index],
+            check(zobrist_ep_key(BoardFile'(file_index)) === zobrist_ep_reference[file_index],
                 $sformatf("en-passant hash file %0d", file_index));
-            expect_equal(zobrist_feature_key(10'(file_index)) === zobrist_ep_reference[file_index],
+            check(zobrist_feature_key(10'(file_index)) === zobrist_ep_reference[file_index],
                 $sformatf("en-passant feature domain %0d", file_index));
         end
         for (int color = 0; color < 2; color++) begin
@@ -1293,7 +1275,7 @@ module tb_board_update_pipeline;
                 automatic int base_address = ((color << 3) | int'(ROOK)) * 64 + color * 56;
                 automatic int source_file = kingside ? 7 : 0;
                 automatic int destination_file = kingside ? 5 : 3;
-                expect_equal(zobrist_castle_rook_delta(2'((color << 1) | kingside))
+                check(zobrist_castle_rook_delta(2'((color << 1) | kingside))
                         === (zobrist_tile_reference[base_address + source_file]
                             ^ zobrist_tile_reference[base_address + destination_file]),
                     $sformatf("castling rook delta color %0d kingside %0d", color, kingside));
@@ -1302,8 +1284,8 @@ module tb_board_update_pipeline;
     endtask
 
     initial begin
-        $readmemh(rtl_config::PST_VALUES_FILE, pst_values);
-        $readmemh(rtl_config::PST_VALUES_ENDGAME_FILE, pst_values_endgame);
+        $readmemh(evaluation_config::PST_VALUES_FILE, pst_values);
+        $readmemh(evaluation_config::PST_VALUES_ENDGAME_FILE, pst_values_endgame);
         $readmemh(ZOBRIST_TILE_REFERENCE_FILE, zobrist_tile_reference);
         $readmemh(ZOBRIST_EP_REFERENCE_FILE, zobrist_ep_reference);
 
@@ -1329,11 +1311,7 @@ module tb_board_update_pipeline;
         test_distinct_phase_table();
 
         $display("Testbench run complete.");
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-
-        if (fail_count != 0) $fatal(1, "board_update_pipeline testbench failed");
-        $finish;
+        finish_test();
     end
 
     // Bound all event waits so a broken pipeline fails promptly in CI.

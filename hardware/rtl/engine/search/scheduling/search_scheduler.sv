@@ -10,7 +10,7 @@ import tt_defs::*;
 import search_helpers::*;
 
 module search_scheduler #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
     input SearchControllerState state,
     input EngineControllerRequest active_req,
@@ -19,43 +19,43 @@ module search_scheduler #(
     input PstEvalPair active_pst_eval,
     input PieceCount active_piece_count,
     input logic [6:0] new_setup_index,
-    input ThreadActions actions[SEARCH_THREAD_COUNT],
-    input TTLookupResponse search_tt_response[0:SEARCH_THREAD_COUNT-1],
-    input Move search_pending_move[0:SEARCH_THREAD_COUNT-1],
-    input FullBoard search_board[0:SEARCH_THREAD_COUNT-1],
-    input logic search_board_in_check[0:SEARCH_THREAD_COUNT-1],
-    input ZobristKey search_zobrist_key[0:SEARCH_THREAD_COUNT-1],
-    input PstEvalPair search_pst_eval[0:SEARCH_THREAD_COUNT-1],
-    input PieceCount search_piece_count[0:SEARCH_THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:SEARCH_THREAD_COUNT-1],
-    input PlyIndex search_ply[0:SEARCH_THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_return_score[0:SEARCH_THREAD_COUNT-1],
+    input ThreadActions actions[THREAD_COUNT],
+    input TTLookupResponse search_tt_response[0:THREAD_COUNT-1],
+    input Move search_pending_move[0:THREAD_COUNT-1],
+    input FullBoard search_board[0:THREAD_COUNT-1],
+    input logic search_board_in_check[0:THREAD_COUNT-1],
+    input ZobristKey search_zobrist_key[0:THREAD_COUNT-1],
+    input PstEvalPair search_pst_eval[0:THREAD_COUNT-1],
+    input PieceCount search_piece_count[0:THREAD_COUNT-1],
+    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
+    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
+    input EvalScore search_return_score[0:THREAD_COUNT-1],
     input logic move_cmd_ready,
     input logic move_cmd_resp_valid,
     input ThreadID move_cmd_resp_thread,
     input logic move_cmd_resp_direct_valid,
     input Move move_cmd_resp_direct_move,
     input logic move_quiet_cmd_ready,
-    input logic move_pop_ready_vec[SEARCH_THREAD_COUNT],
-    input logic search_node_init_pending[SEARCH_THREAD_COUNT],
-    input PlyIndex move_pop_resp_ply_vec[SEARCH_THREAD_COUNT],
-    input logic move_pop_resp_valid_vec[SEARCH_THREAD_COUNT],
-    input logic move_pop_resp_found_vec[SEARCH_THREAD_COUNT],
-    input logic move_pop_resp_pending_vec[SEARCH_THREAD_COUNT],
-    input Move move_pop_resp_move_vec[SEARCH_THREAD_COUNT],
-    input MoveBucketIndex move_pop_resp_bucket_vec[SEARCH_THREAD_COUNT],
-    input logic history_update_pending[0:SEARCH_THREAD_COUNT-1],
-    input Color history_update_pending_color[0:SEARCH_THREAD_COUNT-1],
-    input Position history_update_pending_from[0:SEARCH_THREAD_COUNT-1],
-    input Position history_update_pending_to[0:SEARCH_THREAD_COUNT-1],
-    input PlyIndex history_update_pending_depth[0:SEARCH_THREAD_COUNT-1],
-    input logic [11:0] history_update_pending_failed0[0:SEARCH_THREAD_COUNT-1],
-    input logic [11:0] history_update_pending_failed1[0:SEARCH_THREAD_COUNT-1],
-    input logic [11:0] history_update_pending_failed2[0:SEARCH_THREAD_COUNT-1],
-    input logic [1:0] history_update_pending_failed_count[0:SEARCH_THREAD_COUNT-1],
+    input logic move_pop_ready_vec[THREAD_COUNT],
+    input logic search_node_init_pending[THREAD_COUNT],
+    input PlyIndex move_pop_resp_ply_vec[THREAD_COUNT],
+    input logic move_pop_resp_valid_vec[THREAD_COUNT],
+    input logic move_pop_resp_found_vec[THREAD_COUNT],
+    input logic move_pop_resp_pending_vec[THREAD_COUNT],
+    input Move move_pop_resp_move_vec[THREAD_COUNT],
+    input MoveBucketIndex move_pop_resp_bucket_vec[THREAD_COUNT],
+    input logic history_update_pending[0:THREAD_COUNT-1],
+    input Color history_update_pending_color[0:THREAD_COUNT-1],
+    input Position history_update_pending_from[0:THREAD_COUNT-1],
+    input Position history_update_pending_to[0:THREAD_COUNT-1],
+    input PlyIndex history_update_pending_depth[0:THREAD_COUNT-1],
+    input logic [11:0] history_update_pending_failed0[0:THREAD_COUNT-1],
+    input logic [11:0] history_update_pending_failed1[0:THREAD_COUNT-1],
+    input logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1],
+    input logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1],
     input logic nnue_build_busy,
-    input logic nnue_state_valid[0:SEARCH_THREAD_COUNT-1],
+    input logic nnue_state_valid[0:THREAD_COUNT-1],
     input logic tt_store_bank_valid,
     input logic tt_store_bank,
     input logic tt_lookup_req_ready,
@@ -69,7 +69,7 @@ module search_scheduler #(
     input logic clk,
     input logic req_valid,
     input EngineControllerRequest req,
-    output logic [SEARCH_THREAD_COUNT-1:0] search_terminal_no_move_mask,
+    output logic [THREAD_COUNT-1:0] search_terminal_no_move_mask,
     output BoardOp board_update_op,
     output FullBoard board_update_in,
     output ZobristKey board_update_zobrist_in,
@@ -101,12 +101,12 @@ module search_scheduler #(
     output logic move_pop_resp_found,
     output Move move_pop_resp_move,
     output MoveBucketIndex move_pop_resp_bucket,
-    output logic move_pop_valid_vec[SEARCH_THREAD_COUNT],
-    output logic move_node_init_valid[SEARCH_THREAD_COUNT],
-    output PlyIndex move_node_init_ply[SEARCH_THREAD_COUNT],
-    output logic move_bad_noisy_enable[SEARCH_THREAD_COUNT],
-    output PlyIndex move_pop_ply_vec[SEARCH_THREAD_COUNT],
-    output logic move_pop_resp_ready_vec[SEARCH_THREAD_COUNT],
+    output logic move_pop_valid_vec[THREAD_COUNT],
+    output logic move_node_init_valid[THREAD_COUNT],
+    output PlyIndex move_node_init_ply[THREAD_COUNT],
+    output logic move_bad_noisy_enable[THREAD_COUNT],
+    output PlyIndex move_pop_ply_vec[THREAD_COUNT],
+    output logic move_pop_resp_ready_vec[THREAD_COUNT],
     output logic move_history_update_valid,
     output ThreadID move_history_update_thread,
     output Color move_history_update_color,
@@ -133,27 +133,27 @@ module search_scheduler #(
     output ThreadID return_tid,
     output ThreadID terminal_tid,
     output logic terminal_no_move,
-    output ThreadAccepts accepts[SEARCH_THREAD_COUNT]
+    output ThreadAccepts accepts[THREAD_COUNT]
 );
-    logic [SEARCH_THREAD_COUNT-1:0] tt_transport_pending;
+    logic [THREAD_COUNT-1:0] tt_transport_pending;
     SearchDispatchCursors search_dispatch;
-    logic [SEARCH_THREAD_COUNT-1:0] search_store_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_board_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_move_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_quiet_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_eval_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_tt_lookup_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_return_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_tt_response_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_null_mask;
-    logic [SEARCH_THREAD_COUNT-1:0] search_terminal_mask;
+    logic [THREAD_COUNT-1:0] search_store_mask;
+    logic [THREAD_COUNT-1:0] search_board_mask;
+    logic [THREAD_COUNT-1:0] search_move_mask;
+    logic [THREAD_COUNT-1:0] search_quiet_mask;
+    logic [THREAD_COUNT-1:0] search_eval_mask;
+    logic [THREAD_COUNT-1:0] search_tt_lookup_mask;
+    logic [THREAD_COUNT-1:0] search_return_mask;
+    logic [THREAD_COUNT-1:0] search_tt_response_mask;
+    logic [THREAD_COUNT-1:0] search_null_mask;
+    logic [THREAD_COUNT-1:0] search_terminal_mask;
     ThreadID move_pop_thread;
     PlyIndex move_pop_resp_ply;
     logic move_pop_response_pending;
-    logic [SEARCH_THREAD_COUNT-1:0] move_pop_response_mask;
+    logic [THREAD_COUNT-1:0] move_pop_response_mask;
     ThreadID move_pop_response_thread;
     ThreadID move_pop_response_rr;
-    logic [SEARCH_THREAD_COUNT-1:0] tt_noncolliding_lookup_mask;
+    logic [THREAD_COUNT-1:0] tt_noncolliding_lookup_mask;
     EngineControllerRequest setup_req_comb;
     logic search_move_issue_valid;
     logic search_quiet_issue_valid;
@@ -169,7 +169,7 @@ module search_scheduler #(
     logic move_board_bypass_pending;
     ThreadID move_board_bypass_thread;
     Move move_board_bypass_move;
-    typedef logic [SEARCH_THREAD_COUNT-1:0] SearchThreadMask;
+    typedef logic [THREAD_COUNT-1:0] SearchThreadMask;
 
     // Format the selected node depth for TT requests.
     function automatic TTDepth search_remaining_depth(input ThreadID thread);
@@ -199,7 +199,7 @@ module search_scheduler #(
     always_comb begin
         move_pop_response_mask = '0;
         move_pop_resp_valid = 1'b0;
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             move_pop_response_mask[tid] = move_pop_resp_pending_vec[tid];
             move_pop_resp_valid |= move_pop_resp_valid_vec[tid];
         end
@@ -219,7 +219,7 @@ module search_scheduler #(
     // Transpose local actions into lane requests. Account for shared transport
     // ownership here so it cannot change the action chosen by a thread.
     always_comb begin
-        for (int idx = 0; idx < SEARCH_THREAD_COUNT; idx++) begin
+        for (int idx = 0; idx < THREAD_COUNT; idx++) begin
             search_store_mask[idx] = actions[idx].store;
             search_board_mask[idx] = actions[idx].board;
             search_move_mask[idx] = actions[idx].move_cmd;
@@ -299,7 +299,7 @@ module search_scheduler #(
         // keep validity out of these wide thread-selected data paths.
         // Prefer a ready probe in the bank not needed by the staged store.
         tt_noncolliding_lookup_mask = '0;
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+        for (int tid = 0; tid < THREAD_COUNT; tid++)
             tt_noncolliding_lookup_mask[tid] = search_tt_lookup_mask[tid]
                 && search_zobrist_key[tid][$bits(ZobristKey)-1] != tt_store_bank;
     end
@@ -313,14 +313,14 @@ module search_scheduler #(
     // Normal and null pushes use the same rotation. Their selection stays
     // independent of the live move response on the bypass path.
     function automatic int search_wrap_thread_index(input int index);
-        if (index >= SEARCH_THREAD_COUNT) begin
-            return index - SEARCH_THREAD_COUNT;
+        if (index >= THREAD_COUNT) begin
+            return index - THREAD_COUNT;
         end
         return index;
     endfunction : search_wrap_thread_index
 
     function automatic ThreadID search_thread_after(input ThreadID thread);
-        if (int'(thread) >= SEARCH_THREAD_COUNT - 1) begin
+        if (int'(thread) >= THREAD_COUNT - 1) begin
             return ThreadID'(0);
         end
         return ThreadID'(int'(thread) + 1);
@@ -333,7 +333,7 @@ module search_scheduler #(
         input ThreadID cursor
     );
         if (ready_mask[0]) return ThreadID'(0);
-        for (int offset = 0; offset < SEARCH_THREAD_COUNT; offset++) begin
+        for (int offset = 0; offset < THREAD_COUNT; offset++) begin
             automatic int idx = search_wrap_thread_index(int'(cursor) + offset);
             if (ready_mask[idx]) return ThreadID'(idx);
         end
@@ -350,55 +350,55 @@ module search_scheduler #(
             board_cursor <= search_thread_after(search_board_issue_thread);
     end
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) pop_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) pop_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(move_pop_response_mask),
         .valid(move_pop_resp_valid), .ready(1'b1),
         .selected(move_pop_response_thread), .cursor(move_pop_response_rr)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) move_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) move_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(search_move_mask),
         .valid(search_move_issue_valid), .ready(move_cmd_ready),
         .selected(search_move_issue_thread), .cursor(search_dispatch.move)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) quiet_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) quiet_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(search_quiet_mask),
         .valid(search_quiet_issue_valid), .ready(move_quiet_cmd_ready),
         .selected(search_quiet_issue_thread), .cursor(search_dispatch.quiet)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) eval_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) eval_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(search_eval_mask),
         .valid(search_eval_issue_valid), .ready(1'b1),
         .selected(search_eval_issue_thread), .cursor(search_dispatch.eval)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) lookup_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) lookup_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(probe_choices),
         .valid(search_tt_lookup_issue_valid), .ready(tt_lookup_req_ready),
         .selected(search_tt_lookup_issue_thread), .cursor(search_dispatch.tt_lookup)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) store_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) store_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(search_store_mask),
         .valid(search_tt_store_issue_valid), .ready(tt_store_req_ready),
         .selected(search_tt_store_issue_thread), .cursor(search_dispatch.tt_store)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) consume_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) consume_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(search_tt_response_mask),
         .valid(search_tt_consume_valid), .ready(1'b1),
         .selected(search_tt_consume_thread), .cursor(search_dispatch.tt_response)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) fold_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) fold_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(search_return_mask),
         .valid(|search_return_mask), .ready(1'b1),
         .selected(return_tid), .cursor(search_dispatch.return_result)
     );
 
-    search_arbiter #(.COUNT(SEARCH_THREAD_COUNT)) terminal_arbiter (
+    search_arbiter #(.COUNT(THREAD_COUNT)) terminal_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(terminal_choices),
         .valid(|terminal_choices), .ready(1'b1),
         .selected(terminal_tid), .cursor(search_dispatch.main)
@@ -551,7 +551,7 @@ module search_scheduler #(
         move_history_update_failed1 = 12'd0;
         move_history_update_failed2 = 12'd0;
         move_history_update_failed_count = 2'd0;
-        for (int idx = 0; idx < SEARCH_THREAD_COUNT; idx++) begin
+        for (int idx = 0; idx < THREAD_COUNT; idx++) begin
             if (!move_history_update_valid && history_update_pending[idx]) begin
                 move_history_update_valid = 1'b1;
                 move_history_update_thread = ThreadID'(idx);
@@ -582,8 +582,8 @@ module search_scheduler #(
     // Decode each local store before arbitration selects its payload, keeping
     // scheduler selection out of bound comparison and promotion-tile lookup.
     always_comb begin
-        TTStoreRequest local_stores[SEARCH_THREAD_COUNT];
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+        TTStoreRequest local_stores[THREAD_COUNT];
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             local_stores[tid] = TTStoreRequest'('0);
             local_stores[tid].zobrist_key = search_zobrist_key[tid];
             local_stores[tid].depth = search_remaining_depth(tid);
@@ -610,7 +610,7 @@ module search_scheduler #(
         // Each search thread can launch a bucket pop independently. The
         // shared controller consumes completed results one per cycle while
         // every reader retains its own result until selected here.
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++) begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             move_bad_noisy_enable[tid] = 1'b0;
             move_node_init_valid[tid] = 1'b0;
             move_node_init_ply[tid] = PlyIndex'(0);
@@ -632,7 +632,7 @@ module search_scheduler #(
 
     // Only the accepted owner advances. Generation and bucket reads are independent.
     always_comb begin
-        for (int i = 0; i < SEARCH_THREAD_COUNT; i++) begin
+        for (int i = 0; i < THREAD_COUNT; i++) begin
             accepts[i].board = search_board_issue_valid && search_board_issue_thread == ThreadID'(i);
             accepts[i].move_cmd = search_move_issue_valid && move_cmd_ready && search_move_issue_thread == ThreadID'(i);
             accepts[i].quiet = search_quiet_issue_valid && move_quiet_cmd_ready && search_quiet_issue_thread == ThreadID'(i);

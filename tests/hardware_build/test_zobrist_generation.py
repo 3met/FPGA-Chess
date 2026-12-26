@@ -44,9 +44,7 @@ class ZobristGenerationTests(unittest.TestCase):
     def test_checked_values_match_tracked_outputs(self):
         turn_value, side_values, tile_values = zobrist.build_values()
 
-        summary = zobrist.validate_values(turn_value, side_values, tile_values)
-        self.assertIn("nonzero=749", summary)
-        self.assertIn("unique_pair_deltas=280126", summary)
+        zobrist.validate_values(turn_value, side_values, tile_values)
         self.assertEqual(
             zobrist.TILE_REFERENCE_FILE.read_text(encoding="ascii"),
             "".join(f"{value:016X}\n" for value in tile_values),

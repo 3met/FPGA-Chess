@@ -1,6 +1,8 @@
 `timescale 1ns/1ps
 import chess_defs::*;
 import engine_types::*;
+import evaluation_config::NNUE_ACCUMULATOR_COUNT;
+import evaluation_config::NNUE_OUTPUT_BUCKET_COUNT;
 import nnue_defs::*;
 
 module tb_nnue_evaluator;
@@ -22,18 +24,13 @@ module tb_nnue_evaluator;
     PstEvalPair eval_pst = '0;
     NnueCorrection result;
     PstEvalScore result_pst;
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
     int reference_state[TEST_THREADS][NNUE_STATE_VALUE_COUNT];
     int expected_result[$], expected_pst[$];
     int results_seen = 0, updates_seen = 0;
     int cycle_count = 0, last_product_cycle = -1, stream_rows = 0;
     bit check_stream = 0;
-    nnue_evaluator #(.STATE_THREAD_COUNT(TEST_THREADS)) dut (.*);
-
-    task automatic check(input bit ok, input string label);
-        if (ok) pass_count++;
-        else begin fail_count++; $error("%s", label); end
-    endtask
+    nnue_evaluator #(.THREAD_COUNT(TEST_THREADS)) dut (.*);
 
     // Independent scalar reference covers all signed accumulator and weight codes.
     function automatic int activation(input int value);
@@ -351,10 +348,7 @@ module tb_nnue_evaluator;
             wait (expected_result.size() == 0);
             @(negedge clk);
         end
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count) $fatal(1,"NNUE evaluator failed");
-        $finish;
+        finish_test();
     end
     initial begin
         #2_000_000;

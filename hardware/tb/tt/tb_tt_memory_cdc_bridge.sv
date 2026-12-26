@@ -31,7 +31,7 @@ module tb_tt_memory_cdc_bridge;
     logic backend_done_valid, backend_done_ready, backend_done_error;
     logic enabled = 0, model_ready;
     logic [1:0] read_fault = 0;
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
     int accepted = 0;
     logic reservations_safe = 1, bursts_unstalled = 1;
     logic probe_streamed_early = 0, store_streamed_early = 0;
@@ -74,9 +74,6 @@ module tb_tt_memory_cdc_bridge;
         if (dut.operation_probe && probe_response_valid) probe_streamed_early = 1;
         if (!dut.operation_probe && store_response_valid) store_streamed_early = 1;
     end
-    task automatic check(input logic condition, input string label);
-        if (condition) pass_count++; else begin fail_count++; $error("[FAIL] %s", label); end
-    endtask
     // Enqueue all classes while memory is held off so priority is unambiguous.
     task automatic enqueue(input logic probe, input logic store, input logic write);
         @(negedge clk); probe_valid = probe; store_valid = store; write_valid = write;
@@ -226,8 +223,7 @@ module tb_tt_memory_cdc_bridge;
         end
         check(bursts_unstalled, "reserved responses accept every backend word without stalls");
         check(reservations_safe, "registered eligibility always reserves actual whole-response capacity");
-        $display("Pass Count: %0d", pass_count); $display("Fail Count: %0d", fail_count);
-        if (fail_count) $fatal(1, "TT transport test failed"); $finish;
+        finish_test();
     end
     initial begin #1_000_000; $fatal(1, "TT transport timeout"); end
 endmodule

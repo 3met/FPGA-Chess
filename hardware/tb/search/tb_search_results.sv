@@ -21,27 +21,18 @@ module tb_search_results;
     Move search_root_fallback_move;
     EvalScore search_root_best_score[1];
     EngineControllerResponse completed, iteration, partial, empty;
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     EngineControllerRequest active_req;
     EngineControllerResponse stopped_result;
     logic [7:0] stop_reason;
     logic allow_partial;
-    search_result_selector #(.SEARCH_THREAD_COUNT(1)) dut (.*);
+    search_result_selector #(.THREAD_COUNT(1)) dut (.*);
 
     // Use ordinary opening moves as distinct completed, iteration, and partial fixtures.
     function automatic Move make_move(input Position from_pos, input Position to_pos, input PromoType promo);
         return Move'({from_pos, to_pos, promo});
     endfunction
-
-    // Each case reports one result for its entire response, including depth and tags.
-    task automatic check(input logic condition, input string label);
-        if (condition) pass_count++;
-        else begin
-            fail_count++;
-            $error("[FAIL] %s", label);
-        end
-    endtask
 
     task automatic expect_response(
         input logic active, input logic partial_allowed, input logic [7:0] reason,
@@ -160,10 +151,7 @@ module tb_search_results;
         empty.nodes_count = NodeCountType'(0);
         expect_response(0, 1, ENGINE_END_KILLED, empty, "non-search Kill discards stale search state");
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "search result selection failed");
-        $finish;
+        finish_test();
     end
 
     // Bound even an untimed fixture in case a future helper unexpectedly blocks.

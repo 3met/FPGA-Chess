@@ -10,11 +10,8 @@ module tb_tt_cache_bank;
     logic [1:0][WAY_BITS-1:0] read_set;
     logic read_lru, lru_write_enable = 0, lru_write_value = 0;
     logic [INDEX_BITS-1:0] lru_write_index = 0;
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
     tt_cache_bank #(.WAY_BITS(WAY_BITS), .INDEX_BITS(INDEX_BITS)) dut (.*);
-    task automatic check(input logic condition, input string label);
-        if (condition) pass_count++; else begin fail_count++; $error("[FAIL] %s", label); end
-    endtask
     initial begin
         // Initialize through the real write ports; no reset is imposed on the RAMs.
         for (int set_index = 0; set_index < (1 << INDEX_BITS); set_index++) begin
@@ -68,8 +65,7 @@ module tb_tt_cache_bank;
         @(negedge clk);
         check(read_set[0] == WAY_BITS'(301) && read_set[1] == WAY_BITS'(202) && read_lru,
             "writes during a read stall are visible on the next enabled read");
-        $display("Pass Count: %0d", pass_count); $display("Fail Count: %0d", fail_count);
-        if (fail_count) $fatal(1, "TT cache bank test failed"); $finish;
+        finish_test();
     end
     initial begin #10_000; $fatal(1, "TT cache bank timeout"); end
 endmodule

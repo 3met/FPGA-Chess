@@ -8,7 +8,7 @@ import search_helpers::*;
 
 module search_thread_actions #(
     parameter int THREAD_ID = 0,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
     input SearchThreadPhase phase,
     input SearchStackEntry node,
@@ -53,7 +53,7 @@ module search_thread_actions #(
             && node.tt_checked && !node.null_attempted && node.unit_window && node.null_eligible;
         actions.evaluate = entry_ready && !fifty_move_draw
             && (actions.rfp || (!null_ready && (futility_eval_pending
-                || (actions.qsearch && !node.stand_pat_done) || int'(ply) >= SEARCH_STACK_DEPTH - 1)));
+                || (actions.qsearch && !node.stand_pat_done) || int'(ply) >= STACK_DEPTH - 1)));
 
         // Parent generation may overlap child TT and evaluation work. Deeper
         // move storage must wait until the parent has finished allocating moves.

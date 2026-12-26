@@ -2,7 +2,7 @@
 import engine_types::*;
 
 module search_arbiter #(
-    parameter int COUNT = THREAD_COUNT,
+    parameter int COUNT = engine_config::THREAD_COUNT,
     parameter bit PRIMARY_FIRST = 1'b1
 ) (
     input logic clk, clear,

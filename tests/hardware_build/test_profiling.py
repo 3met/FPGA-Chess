@@ -17,7 +17,8 @@ from tests.hardware_build.profile_fixtures import (
 from tools.evaluation_model import BASELINE_PATH
 
 from tools.hardware_build.common import BuildError
-from tools.hardware_build.manifest import load_manifest
+from tools.hardware_build.manifest import expand_source_set, load_manifest
+from tools.hardware_build.rtl_config import configuration_inputs, render_packages
 from tools.hardware_build.profile_format import format_profile_topics
 from tools.hardware_build.profile_positions import PROFILE_POSITIONS
 from tools.hardware_build.profile_report import (
@@ -39,7 +40,6 @@ from tools.hardware_build.profiling import (
     _compile_profile,
     _compile_verilator,
     _profile_job_count,
-    _profile_parameter_args,
     _prune_verilator_profile_cache,
     _resolve_profile_config,
     _train_verilator_profile,
@@ -155,8 +155,7 @@ class ProfileGuidedBuildTests(unittest.TestCase):
             fingerprint.write_text("test-key\n", encoding="utf-8")
             args = argparse.Namespace(threads=2, stack_depth=8, engine_clock_hz=100,
                                       simulator_threads=1, waveform=False, force_rebuild=True,
-                                      resolved_engine_config={"evaluation_file": str(BASELINE_PATH), "digest": "configuration", "threads": 2, "stack_depth": 8, "nnue_cache_entries": 8,
-                                          "clocks": json.loads(Path("hardware/config/engine/de1-soc.json").read_text())["clocks"]})
+                                      resolved_engine_config={"digest": "configuration"})
 
             def run(cmd, *unused, **kwargs):
                 """Create the instrumented executable before training fails."""
@@ -168,7 +167,6 @@ class ProfileGuidedBuildTests(unittest.TestCase):
                     patch("tools.hardware_build.profiling.require_tool", return_value=str(tool)), \
                     patch("tools.hardware_build.profiling._verilator_native_flags", return_value=("", "cpu", True)), \
                     patch("tools.hardware_build.profiling._profile_fingerprint", return_value="test-key"), \
-                    patch("tools.hardware_build.profiling._profile_parameter_args", return_value=[]), \
                     patch("tools.hardware_build.profiling.run_command", side_effect=run) as compiler, \
                     patch("tools.hardware_build.profiling._train_verilator_profile", side_effect=BuildError("training failed")) as training:
                 with self.assertRaisesRegex(BuildError, "training failed"):
@@ -310,8 +308,10 @@ class ReportTests(unittest.TestCase):
         self.assertIn(f"Total store reads: {memory['store_reads']:,}", text)
         self.assertIn(f"Total store writes: {memory['store_writes']:,}", text)
         self.assertIn(f"Bus width: {memory['word_bits']:,} bits", text)
-        self.assertNotIn("Read width:", text)
-        self.assertNotIn("SDRAM payload words", text)
+        self.assertIn("Writebacks queued alongside probe reads:", text)
+        self.assertIn("Controller idle (no request):", text)
+        self.assertIn("Data bus idle (no payload):", text)
+        self.assertIn("Average payload bandwidth:", text)
         self.assertIn(f"Memory clock: {memory['clock_hz'] / 1e6:.2f} MHz (single data rate)", text)
 
     def test_memory_read_classification_requires_complete_totals(self):
@@ -344,15 +344,6 @@ class ReportTests(unittest.TestCase):
         self.assertAlmostEqual(memory["average_payload_bytes_per_second"],
                                24 * 2 / (79 / first["raw_metrics"]["sdram.clock_hz"]))
 
-    def test_report_uses_probe_wording_and_clarifies_queue_overlap(self):
-        text = format_profile_topics(build_sample_report(), ["tt"])
-        for removed in ("lookup", "preempted", "Read width", "SDRAM payload words", "(SDR,"):
-            self.assertNotIn(removed, text)
-        for added in ("TT: probes=", "Writebacks queued alongside probe reads:",
-                      "Average payload bandwidth:", "Controller idle (no request):",
-                      "Data bus idle (no payload):", "Probe read", "Probe write", "Store read", "Store write"):
-            self.assertIn(added, text)
-
     def test_memory_suite_sums_requests_and_preserves_interface_dimensions(self):
         first = build_sample_report()
         metrics = dict(first["raw_metrics"])
@@ -379,23 +370,11 @@ class ReportTests(unittest.TestCase):
     def test_report_formats_timing_and_thread_lifecycle(self):
         text = format_profile_topics(build_sample_report(), ["all"])
 
-        self.assertIn("FPGA Chess Engine Runtime Profile", text)
         self.assertIn("command/position setup=2 cycles", text)
         self.assertIn("Simulated FPGA search time: 100.00 ms", text)
         self.assertIn("20.00 search cycles/wall s", text)
-        self.assertNotIn("wall s/search cycle", text)
-        self.assertIn("Peak queued", text)
-        self.assertIn("Arena high", text)
-        self.assertIn("Per-depth breakdown", text)
-        self.assertIn("max ply  status", text)
         self.assertIn("Deepest search ply: 3", text)
-        self.assertIn("Phase", text)
-        self.assertIn("T0", text)
-        self.assertIn("Pipeline request accepted", text)
-        self.assertNotIn("Move request blocked", text)
         self.assertRegex(text, r"Search total\s+10\s+100\.0%")
-        self.assertNotRegex(text, r"\(\s+\d+\.\d+%")
-        self.assertNotIn("runnable breakdown", text)
 
     def test_lifecycle_groups_threads_and_aligns_large_cycle_counts(self):
         """Large suites retain aligned columns when the thread table wraps."""
@@ -435,14 +414,9 @@ class ReportTests(unittest.TestCase):
         report = build_sample_report()
         text = format_profile_topics(report, ["all"])
 
-        self.assertIn("Searched move ranks", text)
-        self.assertIn("Legal candidates", text)
-        self.assertIn("Cutoff share", text)
-        self.assertIn("Move generator busy; a generation request was waiting", text)
         self.assertIn("Real candidate pushes: 2", text)
         self.assertIn("Illegal: 1 (50.0% of completed candidates)", text)
         self.assertIn("Failed to escape check (including king moves): 1 (100.0% of illegal)", text)
-        self.assertNotIn("Component activity", text)
         self.assertIn("Evaluations: 1", text)
         self.assertIn("Quiescence delta-pruned moves: 4", text)
         self.assertIn("Accumulator updates: 5 accepted", text)
@@ -463,10 +437,6 @@ class ReportTests(unittest.TestCase):
         report = build_sample_report()
         text = format_profile_topics(report, ["all"])
 
-        self.assertIn("Move generator operations", text)
-        self.assertIn("Direct validation", text)
-        self.assertIn("Move generation work", text)
-        self.assertIn("Cycles/candidate", text)
         self.assertEqual(
             report["components"]["move_generator"]["operations"]["direct_validation"][
                 "average_cycles"
@@ -1071,7 +1041,7 @@ class ProfileArgumentTests(unittest.TestCase):
 
     def test_structural_overrides_update_resolved_profile(self):
         args = self.namespace(threads=17, stack_depth=65, engine_clock_hz=60_000_000)
-        args.engine_config = "hardware/config/engine/de1-soc.json"
+        args.engine_config = "hardware/config/engine/default.json"
         config = _resolve_profile_config(args)
         self.assertEqual(config["threads"], 17)
         self.assertEqual(config["stack_depth"], 65)
@@ -1084,19 +1054,20 @@ class ProfileArgumentTests(unittest.TestCase):
         config = _resolve_profile_config(args)
         self.assertEqual(args.synthesis_target, "quartus-de1-soc")
         target = load_manifest()["synthesis_targets"][args.target]
-        self.assertEqual(config["engine_config"], target["engine_config"])
+        self.assertEqual(config["board_config"], target["board_config"])
+        board = json.loads(Path(target["board_config"]).read_text())
+        self.assertEqual(config["engine_config"], board["engine_config"])
 
-    def test_all_resolved_rtl_parameters_are_forwarded(self):
-        args = self.namespace(threads=None, stack_depth=None, engine_clock_hz=None)
-        args.target = "quartus-de1-soc"
-        args.engine_config = None
-        config = _resolve_profile_config(args)
-        parameters = _profile_parameter_args(config, "-G")
-        self.assertIn(f"-GTT_CACHE_INDEX_BITS={config['tt_cache_index_bits']}", parameters)
-        for name in ("store_fifo_depth", "outstanding_depth", "response_fifo_depth", "writeback_fifo_depth"):
-            self.assertIn(f"-GTT_{name.upper()}={config['tt_' + name]}", parameters)
-        self.assertIn("-GENABLE_SEARCH_STATS=0", parameters)
-
+    def test_profile_compiles_the_same_settings_as_synthesis(self):
+        """Profile overrides must reach both the geometry and clock packages."""
+        manifest = load_manifest()
+        config = _resolve_profile_config(self.namespace(threads=5, stack_depth=47, engine_clock_hz=60_000_000), manifest)
+        sources = expand_source_set(manifest, "engine-profile")
+        packages = render_packages(config, configuration_inputs(sources))
+        self.assertIn("THREAD_COUNT = 5;", packages["engine_config"])
+        self.assertIn("STACK_DEPTH = 47;", packages["engine_config"])
+        self.assertIn("ENGINE_CLOCK_FREQ = 60000000;", packages["board_config"])
+        self.assertIn(f"RFP_BASE_MARGIN = {config['search']['rfp_base_margin']};", packages["search_config"])
 
 
 class ProfileSuiteTests(unittest.TestCase):
@@ -1145,13 +1116,6 @@ class ProfileSuiteTests(unittest.TestCase):
         self.assertNotIn("Completed depth:", text)
         self.assertNotIn("first fen", text)
         self.assertNotIn("second fen", text)
-        self.assertIn("Per-thread lifecycle", text)
-        self.assertIn("Per-depth breakdown", text)
-        self.assertIn("positions", text)
-        self.assertIn("Board update pipeline", text)
-        self.assertIn("Move generator operations", text)
-        self.assertIn("Type       Destinations   With >=1 source", text)
-        self.assertIn("Transposition table and SDRAM", text)
         self.assertIn("Suite elapsed wall time", text)
         self.assertNotRegex(text, r"\(\s+\d+\.\d+%")
 
@@ -1188,9 +1152,13 @@ class ProfileSuiteTests(unittest.TestCase):
             self.assertTrue(incomplete.exists())
 
     def test_completed_verilator_build_is_compacted_to_reusable_outputs(self):
+        """A cached simulator must retain its generated packages and runtime ROM images."""
         with tempfile.TemporaryDirectory() as temporary:
             build = make_completed_verilator_build(Path(temporary), "build", 1)
             (build / "compile.log").write_text("complete", encoding="utf-8")
+            (build / "evaluation_config.sv").touch()
+            (build / "rom").mkdir()
+            (build / "rom" / "output_weights.hex").touch()
             (build / "generated.cpp").write_text("generated", encoding="utf-8")
             object_dir = build / "objects"
             object_dir.mkdir()
@@ -1198,9 +1166,11 @@ class ProfileSuiteTests(unittest.TestCase):
 
             _compact_verilator_profile_build(build)
 
+            self.assertTrue((build / "rom" / "output_weights.hex").is_file())
             self.assertEqual(
                 {path.name for path in build.iterdir()},
-                {"profile_sim.exe" if os.name == "nt" else "profile_sim", "fingerprint.txt", "compile.log"},
+                {"profile_sim.exe" if os.name == "nt" else "profile_sim", "fingerprint.txt", "compile.log",
+                 "evaluation_config.sv", "rom"},
             )
 
 

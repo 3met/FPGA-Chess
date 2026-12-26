@@ -6,7 +6,6 @@ import chess_helpers::*;
 import move_generator_defs::*;
 
 module move_generator_lane #(
-    parameter int THREAD_COUNT = 1,
     parameter MoveGenCommand GENERATION_COMMAND = MOVE_GEN_GENERATE_NOISY,
     parameter int HISTORY_ENTRY_BITS = 8,
     parameter int QUIET_THRESHOLD_1 = 0,
@@ -73,8 +72,6 @@ module move_generator_lane #(
 
 `ifndef SYNTHESIS
     initial begin
-        if (THREAD_COUNT < 1 || THREAD_COUNT > engine_types::THREAD_COUNT)
-            $fatal(1, "move_generator THREAD_COUNT exceeds ThreadID capacity");
         if (!(QUIET_THRESHOLD_1 < QUIET_THRESHOLD_2 && QUIET_THRESHOLD_2 < QUIET_THRESHOLD_3))
             $fatal(1, "quiet history thresholds must be strictly increasing");
         if (CASTLING_HISTORY_BONUS < 0
@@ -142,8 +139,6 @@ module move_generator_lane #(
     logic store_valid, store_noisy;
     Move store_move;
     MoveBucketIndex store_bucket;
-    localparam MoveBucketMask OWNED_BUCKETS = GENERATION_COMMAND == MOVE_GEN_GENERATE_NOISY
-        ? GOOD_NOISY_BUCKET_MASK | BAD_NOISY_BUCKET_MASK : QUIET_BUCKET_MASK;
     MoveBucketIndex bucket_wr_select;
 
     logic generator_history_read;

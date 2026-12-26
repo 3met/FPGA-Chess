@@ -2,7 +2,7 @@
 
 A clock search is selected when either side's remaining time is supplied. The UCI host sends the side-to-move clock, increment, `movestogo`, and `Move Overhead` to the FPGA. Missing side-to-move time or increment is treated as zero. Fixed `movetime` searches also use overhead; depth, node, and perft limits do not use time management.
 
-Time values are milliseconds using `TimeType`. Allocation policy is selected by the engine's search profile under `hardware/config/search/`.
+Host time values and deadlines use `TimeType` in milliseconds. The allocator and search controller share the wider `SearchTimeBase` for intermediate budgets. The engine's [search profile](../development/build-test-synthesis.md#select-engine-settings) selects the allocation policy.
 
 ## Initial Budgets
 

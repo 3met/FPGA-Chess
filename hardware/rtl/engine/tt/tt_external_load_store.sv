@@ -2,15 +2,14 @@
 import chess_defs::*;
 import tt_defs::*;
 module tt_external_load_store #(
-    parameter int CACHE_INDEX_BITS = 10,
-    parameter int TAG_BITS = TT_DEFAULT_TAG_BITS,
+    parameter int CACHE_INDEX_BITS = engine_config::TT_CACHE_INDEX_BITS,
+    parameter int TAG_BITS = engine_config::TT_TAG_BITS,
     parameter int ENTRY_COUNT = 2 * (TT_EXTERNAL_WORD_COUNT
         / (TT_WAYS*((TAG_BITS+TT_ENTRY_PAYLOAD_BITS+TT_WORD_BITS-1)/TT_WORD_BITS)) / 2),
-    parameter int STORE_FIFO_DEPTH = 256,
-    parameter int OUTSTANDING_DEPTH = 8,
-    parameter int RESPONSE_FIFO_DEPTH = 64,
-    parameter int WRITEBACK_FIFO_DEPTH = 8,
-    parameter int unsigned STALE_DEPTH_TOLERANCE = 4
+    parameter int STORE_FIFO_DEPTH = engine_config::TT_STORE_FIFO_DEPTH,
+    parameter int OUTSTANDING_DEPTH = engine_config::TT_OUTSTANDING_DEPTH,
+    parameter int RESPONSE_FIFO_DEPTH = engine_config::TT_RESPONSE_FIFO_DEPTH,
+    parameter int WRITEBACK_FIFO_DEPTH = engine_config::TT_WRITEBACK_FIFO_DEPTH
 ) (
     input logic clk, rst_n, memory_clk, memory_rst_n,
     input logic memory_ready, memory_error,
@@ -48,19 +47,16 @@ module tt_external_load_store #(
     localparam int BANK_SET_COUNT = 1 << BANK_INDEX_BITS;
     localparam int CACHE_SET_COUNT = 1 << CACHE_INDEX_BITS;
     localparam int CACHE_TAG_COUNT = (ENTRY_COUNT+CACHE_SET_COUNT-1)/CACHE_SET_COUNT;
-    localparam int CACHE_TAG_BITS = CACHE_TAG_COUNT <= 1 ? 1 : $clog2(CACHE_TAG_COUNT);
     localparam int ENTRY_INDEX_BITS = $clog2(ENTRY_COUNT+1);
     localparam int WAY_PAYLOAD_BITS = TAG_BITS + TT_ENTRY_PAYLOAD_BITS;
     localparam int WAY_BITS = ((WAY_PAYLOAD_BITS+TT_WORD_BITS-1)/TT_WORD_BITS)*TT_WORD_BITS;
     localparam int WAY_WORDS = WAY_BITS/TT_WORD_BITS;
     localparam int ENTRY_WORDS = TT_WAYS*WAY_WORDS;
-    localparam int ENTRY_BITS = TT_WAYS*WAY_BITS;
-    localparam int WORD_COUNT_BITS = $clog2(ENTRY_WORDS+1);
     typedef logic [ENTRY_INDEX_BITS-1:0] EntryIndex;
     typedef logic [BANK_INDEX_BITS-1:0] CacheIndex;
-    typedef logic [CACHE_TAG_BITS-1:0] CacheTag;
+    typedef logic [(CACHE_TAG_COUNT <= 1 ? 1 : $clog2(CACHE_TAG_COUNT))-1:0] CacheTag;
     typedef logic [WAY_BITS-1:0] PhysicalWay;
-    typedef logic [ENTRY_BITS-1:0] PhysicalEntry;
+    typedef logic [TT_WAYS*WAY_BITS-1:0] PhysicalEntry;
     typedef struct packed {
         TTAge age;
         TTDepth depth;
@@ -117,7 +113,7 @@ module tt_external_load_store #(
     PhysicalWay probe_way_buffer;
     MemoryWayIndex probe_memory_way;
     PhysicalEntry store_entry;
-    logic [WORD_COUNT_BITS-1:0] probe_word_count, store_word_count;
+    logic [$clog2(ENTRY_WORDS + 1)-1:0] probe_word_count, store_word_count;
     logic probe_word_valid, store_word_valid, probe_word_ready, store_word_ready;
     logic [TT_WORD_BITS-1:0] probe_word, store_word;
     logic probe_finish, store_finish;
@@ -316,7 +312,7 @@ module tt_external_load_store #(
         end
     end
 
-    tt_replacement #(.TAG_BITS(TAG_BITS), .WAY_BITS(WAY_BITS), .STALE_DEPTH_TOLERANCE(STALE_DEPTH_TOLERANCE)) replacement (
+    tt_replacement #(.TAG_BITS(TAG_BITS), .WAY_BITS(WAY_BITS)) replacement (
         .old_entry(replacement_old), .new_way(replacement_new), .position_matches(replacement_matches),
         .replace(replacement_write), .selected_way(replacement_way), .updated_way(replacement_updated));
 

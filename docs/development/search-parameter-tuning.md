@@ -49,7 +49,7 @@ python -m tools.search_tuning run --config <config-path>
 python -m tools.search_tuning status --config <config-path>
 ```
 
-Omit `--config` to use the checked-in configuration. A run repeatedly reprograms the connected FPGA; programming requires a successful build matching the candidate. The tuner writes generated policies and an engine profile under `output_root`, leaving tracked profiles unchanged.
+Omit `--config` to use the checked-in configuration. A run repeatedly reprograms the connected FPGA; programming requires a successful build matching the candidate. The tuner copies the selected board's engine profile under `output_root` and points its `search_config` at the candidate policy. Tracked profiles and board clocks stay unchanged.
 
 ## Candidate Selection and Validation
 

@@ -25,12 +25,11 @@ module tb_repetition_checker;
     logic [3:0] resp_epoch;
     logic [1:0] resp_previous_count;
     logic resp_is_draw;
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #5 clk = ~clk;
 
-    repetition_checker #(.SEARCH_THREAD_COUNT(2), .SEARCH_STACK_DEPTH(8)) dut (
+    repetition_checker #(.THREAD_COUNT(2), .STACK_DEPTH(8)) dut (
         .clk, .rst_n, .flush,
         .active_history_reset(history_reset), .active_history_write(history_write), .active_history_key(history_key),
         .init_start, .init_done,
@@ -38,15 +37,6 @@ module tb_repetition_checker;
         .req_valid, .req_thread, .req_ply, .req_start_ply, .req_epoch, .req_key,
         .resp_valid, .resp_thread, .resp_epoch, .resp_previous_count, .resp_is_draw
     );
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask
 
     // Replacing/rebuilding history cancels both pipeline stages, including a
     // request presented on the cancellation edge.
@@ -281,10 +271,7 @@ module tb_repetition_checker;
         request(0, 2, 0, 64'h7777, 1, "new history restores normal table lookup");
         for (int kind = 0; kind < 3; kind++) cancel_fast_lookup(kind);
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "repetition checker testbench failed");
-        $finish;
+        finish_test();
     end
 
     // Bound protocol waits so a missing response cannot stall the test run.

@@ -51,29 +51,19 @@ class UCICommandParsingTests(unittest.TestCase):
         )
 
     def test_clock_fields_and_move_overhead_are_encoded(self):
-        parsed = parse_go_command(
-            ["wtime", "1000", "btime", "2000", "winc", "10", "binc", "20", "movestogo", "30"],
-            True,
-            max_depth=self.MAX_DEPTH, move_overhead_ms=15,
-        )
-        self.assertEqual(
-            parsed.command,
-            bytes.fromhex("12e803000a00001e000f0000"),
-        )
-
-        black = parse_go_command(
-            ["wtime", "1000", "btime", "2000", "winc", "10", "binc", "20", "movestogo", "30"],
-            False,
-            max_depth=self.MAX_DEPTH, move_overhead_ms=15,
-        )
-        self.assertEqual(black.command, bytes.fromhex("12d007001400001e000f0000"))
+        fields = "wtime 1000 btime 2000 winc 10 binc 20 movestogo 30".split()
+        for white, expected in ((True, "12e803000a00001e000f0000"), (False, "12d007001400001e000f0000")):
+            with self.subTest(white=white):
+                parsed = parse_go_command(fields, white, self.MAX_DEPTH, move_overhead_ms=15)
+                self.assertEqual(parsed.command, bytes.fromhex(expected))
 
     def test_clock_search_accepts_one_remaining_clock(self):
-        white = parse_go_command(["wtime", "1000", "winc", "10"], True, self.MAX_DEPTH)
-        self.assertEqual(white.command, bytes.fromhex("12e803000a00000000") + DEFAULT_MOVE_OVERHEAD_MS.to_bytes(3, "little"))
-
-        black = parse_go_command(["btime", "2000", "binc", "20"], False, self.MAX_DEPTH)
-        self.assertEqual(black.command, bytes.fromhex("12d007001400000000") + DEFAULT_MOVE_OVERHEAD_MS.to_bytes(3, "little"))
+        overhead = DEFAULT_MOVE_OVERHEAD_MS.to_bytes(3, "little")
+        for white, fields, expected in ((True, "wtime 1000 winc 10", "12e803000a00000000"),
+                                        (False, "btime 2000 binc 20", "12d007001400000000")):
+            with self.subTest(white=white):
+                parsed = parse_go_command(fields.split(), white, self.MAX_DEPTH)
+                self.assertEqual(parsed.command, bytes.fromhex(expected) + overhead)
 
     def test_movetime_carries_move_overhead(self):
         parsed = parse_go_command(["movetime", "250"], True, self.MAX_DEPTH, move_overhead_ms=10)

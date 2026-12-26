@@ -25,20 +25,15 @@ module tb_move_generator_read_pipeline;
     Move write_move[2];
     MoveBucketIndex write_bucket[2];
     MoveBucketTop write_top[2];
-    int pass_count = 0, fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     move_generator_read_pipeline #(
-        .THREAD_COUNT(THREADS), .SEARCH_STACK_DEPTH(8), .MEMORY_ENTRIES(MEMORY_ENTRIES),
+        .THREAD_COUNT(THREADS), .STACK_DEPTH(8), .MEMORY_ENTRIES(MEMORY_ENTRIES),
         .BUCKET_RATIOS(BUCKET_RATIOS)
     ) dut (.*);
 
     task automatic tick(input int count = 1);
         repeat (count) begin clk = 0; #5; clk = 1; #5; end
-    endtask
-
-    task automatic check(input logic condition, input string description);
-        if (condition) pass_count++;
-        else begin fail_count++; $error("FAIL: %s", description); end
     endtask
 
     task automatic reset_inputs();
@@ -493,9 +488,6 @@ module tb_move_generator_read_pipeline;
         check(dut.cache_state[0].tops[7] > MoveBucketTop'(bucket_capacity(7)),
             "overflow does not clamp the tail");
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "move reader test failed");
-        $finish;
+        finish_test();
     end
 endmodule

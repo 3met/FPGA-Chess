@@ -5,7 +5,7 @@ import engine_types::*;
 import move_generator_defs::*;
 
 module move_generator_quiet_history #(
-    parameter int HISTORY_ENTRY_COUNT = 8192,
+    parameter int HISTORY_ENTRY_COUNT = engine_config::HISTORY_ENTRY_COUNT,
     parameter int HISTORY_ENTRY_BITS = 8,
     parameter int DEFAULT_SCORE = 0,
     parameter int REWARD_PER_DEPTH = 2,

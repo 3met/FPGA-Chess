@@ -2,7 +2,7 @@
 // Included in tb_search_controller scope.
 
     // Run the same acceptance checks with serial and concurrent dispatch.
-    localparam int SEARCH_STACK_DEPTH = 24;
+    localparam int STACK_DEPTH = 24;
 
     logic clk;
     logic rst_n;
@@ -19,8 +19,7 @@
     logic [39:0] last_move_destination_count;
     logic [39:0] last_move_candidate_count;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
     int tt_lookup_count = 0;
     int tt_hit_count = 0;
     int tt_store_count = 0;
@@ -55,7 +54,7 @@
     int early_noisy_reads = 0, early_quiet_reads = 0;
     int early_child_preparations = 0, repaired_parents = 0;
     int early_child_search_requests = 0;
-    move_generator_defs::MoveBucketIndex last_read_bucket[THREAD_COUNT][SEARCH_STACK_DEPTH];
+    move_generator_defs::MoveBucketIndex last_read_bucket[THREAD_COUNT][STACK_DEPTH];
     bit tt_response_consume_seen;
     bit tt_response_buffered_consume_seen;
     bit multi_move_inflight_seen;
@@ -151,18 +150,11 @@
 
     search #(
         .CLOCK_FREQ(1_000_000),
-        // Directed margin and reduction boundaries use an explicit fixture policy.
-        .LMR_A_Q8(192), .LMR_B_Q8(614), .LMR_MINIMUM_DEPTH(3), .LMR_MINIMUM_MOVE_NUMBER(3),
-        .NULL_MINIMUM_DEPTH(3), .NULL_DEEP_DEPTH_THRESHOLD(7),
-        .NULL_SHALLOW_REDUCTION(2), .NULL_DEEP_REDUCTION(3),
-        .RFP_BASE_MARGIN(64), .RFP_MARGIN_PER_DEPTH(128), .RFP_MAXIMUM_DEPTH(5),
-        .FUTILITY_BASE_MARGIN(192), .FUTILITY_MARGIN_PER_DEPTH(192), .FUTILITY_MAXIMUM_DEPTH(3),
-        .QDELTA_MARGIN(384),
         // Full mating searches use a larger table; the shallow acceptance
         // cases retain their tiny table to exercise replacement and misses.
         .TT_ENTRY_COUNT(1 << (MATE_ONLY ? 10 : 4)),
-        .SEARCH_THREAD_COUNT(THREAD_COUNT),
-        .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
+        .THREAD_COUNT(THREAD_COUNT),
+        .STACK_DEPTH(STACK_DEPTH),
         // The focused variant puts ordinary quiets in the highest quiet bucket without
         // seeding internal RAM, so real search must exercise early quiet reads.
         .HISTORY_DEFAULT_SCORE(16),

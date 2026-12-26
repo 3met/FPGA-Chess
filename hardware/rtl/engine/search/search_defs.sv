@@ -6,9 +6,7 @@ package search_defs;
     // Share the configured ply width across independently compiled modules.
     typedef PlyIndex SearchDepth;
     typedef logic [$bits(EvalScore)-2:0] AspirationDelta;
-    typedef logic [TIME_BITS+1:0] SearchTimeBase;
     localparam int REPETITION_EPOCH_BITS = 4;
-    localparam int SEARCH_BOARD_TAG_PIPE_LEN = board_update_pipeline_defs::BOARD_UPDATE_PIPELINE_STAGE_CNT;
 
     // Preserve explicit state widths and ordering for instrumentation.
     typedef enum logic [4:0] {

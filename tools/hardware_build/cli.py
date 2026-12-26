@@ -7,7 +7,7 @@ import sys
 from .common import BuildError, RTL_TEST_TIMEOUT_SECONDS
 from .check import command_check
 from .generated_data import command_gen_data
-from .manifest import command_list, command_validate
+from .manifest import DEFAULT_PROFILE_TARGET, command_list, command_validate
 from .programming import command_flash
 from .profiling import command_profile, command_profile_position
 from .profile_format import PROFILE_TOPICS
@@ -61,18 +61,18 @@ def build_parser() -> argparse.ArgumentParser:
         limits.add_argument("--nodes", type=int, help="Node-limited search")
         limits.add_argument("--time-ms", type=int, help="Fixed simulated search time; defaults to 50 ms")
         profile_command.add_argument(
-            "--target", default="quartus-de1-soc",
-            help="Synthesis target whose engine configuration is profiled; defaults to quartus-de1-soc",
+            "--target", default=DEFAULT_PROFILE_TARGET,
+            help="Board target to profile (default %(default)s)",
         )
         profile_command.add_argument(
             "--engine-config",
-            help="Layered FPGA engine profile overriding the synthesis target's profile",
+            help="Select an engine profile while keeping the target's board clocks",
         )
         profile_command.add_argument("--threads", type=int, help="Override the engine profile's search threads")
         profile_command.add_argument("--stack-depth", type=int, help="Override the engine profile's stack plies")
         profile_command.add_argument(
             "--engine-clock-hz", type=int,
-            help="Override the engine profile's clock frequency",
+            help="Override the board's engine clock frequency for profiling",
         )
         profile_command.add_argument(
             "--timeout", type=float,
@@ -145,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
     synth_parser.add_argument("--target", required=True, help="Synthesis target name")
     synth_parser.add_argument(
         "--engine-config",
-        help="Layered FPGA engine profile overriding the synthesis target's profile",
+        help="Select an engine profile while keeping the target's board clocks",
     )
     synth_parser.add_argument("--part", help="Xilinx part for vivado-generic")
     synth_parser.add_argument("--jobs", type=int, help="Quartus parallel processor limit; overrides automatic detection")

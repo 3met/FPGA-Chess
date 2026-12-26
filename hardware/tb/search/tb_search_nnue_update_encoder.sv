@@ -11,19 +11,9 @@ module tb_search_nnue_update_encoder;
     logic [2:0] step;
     logic req_valid;
     NnueUpdateRequest req;
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     search_nnue_update_encoder dut (.*);
-
-    // Summarize each invariant once instead of reporting every feature separately.
-    task automatic check(input logic condition, input string description);
-        if (condition) pass_count++;
-        else begin
-            fail_count++;
-            $display("FAIL: %s", description);
-        end
-    endtask
 
     // Compare physical requests against the feature difference between two boards.
     // This checks chess semantics without depending on the encoder's request order.
@@ -213,7 +203,7 @@ module tb_search_nnue_update_encoder;
     initial begin
         PieceType promotion_pieces[4] = '{QUEEN, KNIGHT, ROOK, BISHOP};
         check_bank_layout();
-        thread_id = ThreadID'(THREAD_COUNT - 1);
+        thread_id = ThreadID'(engine_config::THREAD_COUNT - 1);
         step = '0;
         for (int color = 0; color < 2; color++)
             for (int scenario = 0; scenario < 7; scenario++)
@@ -221,10 +211,7 @@ module tb_search_nnue_update_encoder;
                     if (promotion == 0 || scenario == 3 || scenario == 4)
                         check_move(Color'(color), scenario,
                             PromoType'(promotion), promotion_pieces[promotion]);
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "NNUE update encoder failed");
-        $finish;
+        finish_test();
     end
 
     // Bound every directed scenario so simulator failures cannot hang the runner.

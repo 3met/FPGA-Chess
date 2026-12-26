@@ -6,7 +6,9 @@ import re
 from pathlib import Path
 
 from .common import BuildError, MANIFEST_PATH, rel, repo_path
-from .rtl_config import load_type_config, type_config_for_target
+from .engine_config import config_for_target, load_engine_config
+
+DEFAULT_PROFILE_TARGET = "quartus-de1-soc"
 
 
 def load_manifest() -> dict:
@@ -32,6 +34,14 @@ def require_fields(item: dict, context: str, fields: set[str]) -> None:
         raise BuildError(f"{context} is missing field(s): {', '.join(missing)}")
 
 
+def validate_profile_path(profile: dict, key: str, owner: str) -> None:
+    """Check profile references without loading unrelated models for individual builds."""
+    value = profile.get(key)
+    if not isinstance(value, str) or not value:
+        raise BuildError(f"{owner} requires a nonempty {key} path")
+    ensure_existing([repo_path(value)])
+
+
 def validate_manifest(manifest: object) -> None:
     if not isinstance(manifest, dict):
         raise BuildError("Manifest root must be an object")
@@ -45,8 +55,7 @@ def validate_manifest(manifest: object) -> None:
     modelsim = simulator.get("modelsim")
     if not isinstance(modelsim, dict):
         raise BuildError("Manifest field 'simulator.modelsim' must be an object")
-    require_fields(modelsim, "ModelSim configuration", {"type_config"})
-    load_type_config(modelsim["type_config"])
+    validate_profile_path(simulator, "engine_config", "Simulator configuration")
 
     for name, items in source_sets.items():
         if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
@@ -93,11 +102,12 @@ def validate_manifest(manifest: object) -> None:
                     isinstance(macro, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", macro)
                     for macro in macros):
                 raise BuildError(f"Synthesis target '{name}' verilog_macros must be Quartus macro names")
-        if "engine_config" in target:
-            if not isinstance(target["engine_config"], str) or not target["engine_config"]:
-                raise BuildError(f"Synthesis target '{name}' engine_config must be a nonempty path")
-            ensure_existing([repo_path(target["engine_config"])])
-        type_config_for_target(target)
+        profiles = {"board_config", "engine_config"}.intersection(target)
+        if len(profiles) != 1:
+            raise BuildError(f"Synthesis target '{name}' must select exactly one board_config or engine_config")
+        if "clock_generator" in target and "board_config" not in profiles:
+            raise BuildError(f"Synthesis target '{name}' needs board_config for its clock generator")
+        validate_profile_path(target, profiles.pop(), f"Synthesis target '{name}'")
         if "seed" in target and (not isinstance(target["seed"], int) or target["seed"] < 1):
             raise BuildError(f"Synthesis target '{name}' seed must be a positive integer")
         if target["tool"] == "quartus":
@@ -124,10 +134,6 @@ def validate_manifest(manifest: object) -> None:
                     raise BuildError("reference_port must be an HDL port name")
                 if clock_generator["kind"] != "intel-pll":
                     raise BuildError(f"Synthesis target '{name}' uses unsupported clock generator '{clock_generator['kind']}'")
-                if "engine_config" not in target:
-                    raise BuildError(
-                        f"Synthesis target '{name}' clock_generator requires engine_config"
-                    )
                 ensure_existing([repo_path(clock_generator["template"])])
             message_disable = target.get("message_disable", [])
             if not isinstance(message_disable, list) or not all(
@@ -235,6 +241,9 @@ def command_list(args: argparse.Namespace) -> int:
 
 def command_validate(args: argparse.Namespace) -> int:
     manifest = load_manifest()
+    load_engine_config(manifest["simulator"]["engine_config"])
+    for target in manifest["synthesis_targets"].values():
+        config_for_target(target)
     print(
         "Manifest is valid: "
         f"{len(manifest['source_sets'])} source sets, "

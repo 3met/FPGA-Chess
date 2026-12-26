@@ -13,8 +13,7 @@ module synchronous_fifo #(
     output logic [DATA_WIDTH-1:0] pop_data,
     output logic [$clog2(DEPTH + 1)-1:0] count
 );
-    localparam int PTR_BITS = DEPTH > 1 ? $clog2(DEPTH) : 1;
-    typedef logic [PTR_BITS-1:0] FifoPtr;
+    typedef logic [(DEPTH > 1 ? $clog2(DEPTH) : 1)-1:0] FifoPtr;
     typedef logic [$clog2(DEPTH + 1)-1:0] FifoCount;
 
     (* ramstyle = "M10K, no_rw_check" *)

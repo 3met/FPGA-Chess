@@ -74,8 +74,7 @@ module tb_move_generator;
     int promotion_write_count;
     PromoType promotion_write_order[4];
 
-    int pass_count;
-    int fail_count;
+    `include "hardware/tb/checks.svh"
 
     move_generator #(
         .THREAD_COUNT(2),
@@ -183,15 +182,6 @@ module tb_move_generator;
         repeat (count) begin
             clk = 1'b0; #5;
             clk = 1'b1; #5;
-        end
-    endtask
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count++;
-        end else begin
-            fail_count++;
-            $error("FAIL: %s", label);
         end
     endtask
 
@@ -860,8 +850,6 @@ module tb_move_generator;
 
         clk = 1'b0;
         rst_n = 1'b0;
-        pass_count = 0;
-        fail_count = 0;
         monitor_promotion_writes = 1'b0;
         promotion_write_count = 0;
         idle_inputs();
@@ -1375,10 +1363,7 @@ module tb_move_generator;
             stat_bucket_high_water[2], stat_bucket_high_water[3],
             stat_bucket_high_water[4], stat_bucket_high_water[5],
             stat_bucket_high_water[6], stat_bucket_high_water[7]);
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "move generator tests failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

@@ -1,19 +1,18 @@
+
 // Capacity-dependent identifiers and counters shared by the engine subsystems.
 package engine_types;
+    import engine_config::THREAD_COUNT;
+    import engine_config::STACK_DEPTH;
 
-    // Single-thread and single-ply builds still need a one-bit index.
-    localparam int THREAD_COUNT = rtl_config::THREAD_CAPACITY;
-    localparam int THREAD_ID_BITS = (THREAD_COUNT <= 1) ? 1 : $clog2(THREAD_COUNT);
-    typedef logic [THREAD_ID_BITS-1:0] ThreadID;
-
-    localparam int MAX_PLY_COUNT = rtl_config::SEARCH_STACK_CAPACITY;
-    localparam int PLY_INDEX_BITS = (MAX_PLY_COUNT <= 1) ? 1 : $clog2(MAX_PLY_COUNT);
-    typedef logic [PLY_INDEX_BITS-1:0] PlyIndex;
+    // A single thread or ply still needs a one-bit index.
+    typedef logic [(THREAD_COUNT <= 1 ? 1 : $clog2(THREAD_COUNT))-1:0] ThreadID;
+    typedef logic [(STACK_DEPTH <= 1 ? 1 : $clog2(STACK_DEPTH))-1:0] PlyIndex;
 
     // Time in milliseconds and node counts occupy whole bytes in host commands.
-    localparam int TIME_BITS = 24;
-    localparam int NODE_COUNT_BITS = 40;
-    typedef logic [TIME_BITS-1:0] TimeType;
-    typedef logic [NODE_COUNT_BITS-1:0] NodeCountType;
+    typedef logic [23:0] TimeType;
+    typedef logic [39:0] NodeCountType;
+
+    // The clock share plus increment needs two extra bits before budget scaling.
+    typedef logic [$bits(TimeType)+1:0] SearchTimeBase;
 
 endpackage : engine_types

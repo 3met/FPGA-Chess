@@ -19,7 +19,7 @@ The [engine](../../hardware/rtl/engine/engine.sv) connects to the host transport
 | Input | `tt_memory_ready`, `tt_memory_error` | 1 each | Status of the selected TT memory backend. |
 | Request/response | `tt_mem_*` | See `tt_defs.sv` | Vendor-neutral TT memory command, write-data, read-data, and completion channels. |
 
-Engine profiles configure hardware resources, clocks, and instrumentation. Search profiles configure search and move-ordering policy. The build validates that the selected policy fits the hardware configuration.
+[Engine profiles](../development/build-test-synthesis.md#select-engine-settings) configure hardware resources and instrumentation and select the search policy and evaluation model. The board profile supplies operating clocks. The build validates that the selected policy fits the hardware configuration.
 
 ## Byte streams
 

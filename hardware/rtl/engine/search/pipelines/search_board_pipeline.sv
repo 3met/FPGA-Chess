@@ -8,32 +8,20 @@ import move_generator_defs::*;
 import nnue_defs::*;
 
 module search_board_pipeline #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT,
-    parameter int unsigned LMR_A_Q8 = 192,
-    parameter int unsigned LMR_B_Q8 = 614,
-    parameter int LMR_MINIMUM_DEPTH = 3,
-    parameter int LMR_MINIMUM_MOVE_NUMBER = 3,
-    parameter int NULL_MINIMUM_DEPTH = 3,
-    parameter int NULL_DEEP_DEPTH_THRESHOLD = 7,
-    parameter int NULL_SHALLOW_REDUCTION = 2,
-    parameter int NULL_DEEP_REDUCTION = 3,
-    parameter int FUTILITY_BASE_MARGIN = 192,
-    parameter int FUTILITY_MARGIN_PER_DEPTH = 192,
-    parameter int FUTILITY_MAXIMUM_DEPTH = 3,
-    parameter int QDELTA_MARGIN = 384
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
     input SearchControllerState state,
     input EngineControllerRequest active_req,
-    input logic search_tt_validation_pending[0:SEARCH_THREAD_COUNT-1],
-    input Move search_pending_move[0:SEARCH_THREAD_COUNT-1],
-    input MoveBucketIndex search_pending_move_bucket[0:SEARCH_THREAD_COUNT-1],
-    input FullBoard search_board[0:SEARCH_THREAD_COUNT-1],
-    input logic search_board_in_check[0:SEARCH_THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:SEARCH_THREAD_COUNT-1],
-    input PlyIndex search_ply[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_return_score[0:SEARCH_THREAD_COUNT-1],
-    input logic search_pvs_research[0:SEARCH_THREAD_COUNT-1],
+    input logic search_tt_validation_pending[0:THREAD_COUNT-1],
+    input Move search_pending_move[0:THREAD_COUNT-1],
+    input MoveBucketIndex search_pending_move_bucket[0:THREAD_COUNT-1],
+    input FullBoard search_board[0:THREAD_COUNT-1],
+    input logic search_board_in_check[0:THREAD_COUNT-1],
+    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
+    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input EvalScore search_return_score[0:THREAD_COUNT-1],
+    input logic search_pvs_research[0:THREAD_COUNT-1],
     input BoardOp board_update_op,
     input FullBoard board_update_in,
     input ZobristKey board_update_zobrist_in,
@@ -45,14 +33,14 @@ module search_board_pipeline #(
     input PlyIndex board_update_ply,
     input logic search_board_issue_valid,
     input ThreadID search_board_issue_thread,
-    input NnueSlot nnue_cached_reverses[SEARCH_THREAD_COUNT],
+    input NnueSlot nnue_cached_reverses[THREAD_COUNT],
     input logic search_running,
     input logic perft_push,
     input logic perft_reverse,
     input logic core_rst_n,
     input SearchStackEntry stack_parent,
     input logic clk,
-    output logic search_board_tag_valid_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1],
+    output logic search_board_tag_valid_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
     output FullBoard board_update_out,
     output ZobristKey board_update_zobrist_out,
     output PstEvalPair board_update_pst_out,
@@ -76,16 +64,16 @@ module search_board_pipeline #(
     output PlyIndex stack_ply,
     output SearchStackEntry stack_data
 );
-    ThreadID search_board_tag_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1];
-    BoardOp search_board_op_tag_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1];
-    PlyIndex search_board_ply_tag_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1];
+    ThreadID search_board_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
+    BoardOp search_board_op_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
+    PlyIndex search_board_ply_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
     logic parent_futility_eligible_q;
     logic parent_futility_prunes_q;
     logic parent_qdelta_prunes_q;
 
     board_update_pipeline #(
-        .MOVE_RECORD_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .MOVE_RECORD_PLY_COUNT(SEARCH_STACK_DEPTH)
+        .THREAD_COUNT(THREAD_COUNT),
+        .STACK_DEPTH(STACK_DEPTH)
     ) board_update_pipeline (
         .clk(clk),
         .board_op(board_update_op),
@@ -106,13 +94,13 @@ module search_board_pipeline #(
     );
 
     // The physical board lane never stalls. Drain all accepted tags on stop.
-    assign board_complete = search_board_tag_valid_pipe[SEARCH_BOARD_TAG_PIPE_LEN-1];
+    assign board_complete = search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
     always_ff @(posedge clk) begin
         if (!core_rst_n || !search_running) begin
-            for (int i = 0; i < SEARCH_BOARD_TAG_PIPE_LEN; i++)
+            for (int i = 0; i < BOARD_UPDATE_PIPELINE_STAGE_CNT; i++)
                 search_board_tag_valid_pipe[i] <= 1'b0;
         end else begin
-            for (int idx = SEARCH_BOARD_TAG_PIPE_LEN - 1; idx > 0; idx--) begin
+            for (int idx = BOARD_UPDATE_PIPELINE_STAGE_CNT - 1; idx > 0; idx--) begin
                 search_board_tag_pipe[idx] <= search_board_tag_pipe[idx - 1];
                 search_board_op_tag_pipe[idx] <= search_board_op_tag_pipe[idx - 1];
                 search_board_ply_tag_pipe[idx] <= search_board_ply_tag_pipe[idx - 1];
@@ -147,20 +135,8 @@ module search_board_pipeline #(
     end
 
     search_board_policy_pipeline #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
-        .LMR_A_Q8(LMR_A_Q8),
-        .LMR_B_Q8(LMR_B_Q8),
-        .LMR_MINIMUM_DEPTH(LMR_MINIMUM_DEPTH),
-        .LMR_MINIMUM_MOVE_NUMBER(LMR_MINIMUM_MOVE_NUMBER),
-        .NULL_MINIMUM_DEPTH(NULL_MINIMUM_DEPTH),
-        .NULL_DEEP_DEPTH_THRESHOLD(NULL_DEEP_DEPTH_THRESHOLD),
-        .NULL_SHALLOW_REDUCTION(NULL_SHALLOW_REDUCTION),
-        .NULL_DEEP_REDUCTION(NULL_DEEP_REDUCTION),
-        .FUTILITY_BASE_MARGIN(FUTILITY_BASE_MARGIN),
-        .FUTILITY_MARGIN_PER_DEPTH(FUTILITY_MARGIN_PER_DEPTH),
-        .FUTILITY_MAXIMUM_DEPTH(FUTILITY_MAXIMUM_DEPTH),
-        .QDELTA_MARGIN(QDELTA_MARGIN)
+        .THREAD_COUNT(THREAD_COUNT),
+        .STACK_DEPTH(STACK_DEPTH)
     ) policy (
         .state, .search_tt_validation_pending, .search_board_tag_pipe, .search_board_op_tag_pipe,
         .search_board_ply_tag_pipe, .search_board_tag_valid_pipe, .parent_futility_eligible_q,

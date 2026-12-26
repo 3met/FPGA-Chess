@@ -156,7 +156,7 @@ The canonical internal representation is two fields:
 
 ### Search Depth
 
-`PlyIndex` identifies a search ply. The generated `rtl_config` package supplies the stack capacity selected by the engine profile. `engine_types` derives the index width from that capacity.
+`PlyIndex` identifies a search ply. The generated `engine_config` package supplies the stack capacity selected by the engine profile. `engine_types` derives the index width from that capacity.
 
 ### Evaluation Scores
 
@@ -186,12 +186,13 @@ Material values are available in two forms:
 | Type | Meaning |
 | ---- | ------- |
 | `TimeType` | Unsigned time in milliseconds; wire width is defined in [binary-encoding.md](../protocols/binary-encoding.md). |
+| `SearchTimeBase` | Internal time budget with two extra bits for the clock share and increment before scaling. |
 | `NodeCountType` | Unsigned search or perft node count. |
 | `ZobristKey` | Full 64-bit position key. |
 | `ZobristFeature` | A piece and square concatenated as `{tile, pos}` for the generated hash function. |
 | `ThreadID` | Search-thread routing identity. |
 
-Engine builds derive shared thread and stack capacities from the same resolved profile that supplies module parameters. Standalone module builds select an explicit type-capacity profile. `engine_types` derives `ThreadID` and `PlyIndex` widths. TT depth uses the ply width. Modules may allocate fewer entries than these capacities for isolated instances. Identifier widths cover indices through capacity minus one, while occupancy counters must also represent the full capacity.
+The generated `engine_config::THREAD_COUNT` and `engine_config::STACK_DEPTH` set the capacities for each [engine profile](../development/build-test-synthesis.md#select-engine-settings). `engine_types` derives `ThreadID` and `PlyIndex` from those capacities, with a minimum width of one bit. TT depth uses the ply width. An instance can override `THREAD_COUNT` or `STACK_DEPTH` to allocate smaller arrays while keeping the shared types. An occupancy counter must also represent the full number of entries.
 
 ## Directions
 

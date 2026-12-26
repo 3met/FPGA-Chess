@@ -13,8 +13,7 @@ module tb_async_fifo;
     logic full;
     logic empty;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #3 wr_clk = ~wr_clk;
     always #5 rd_clk = ~rd_clk;
@@ -34,15 +33,6 @@ module tb_async_fifo;
         .rd_data(rd_data),
         .empty(empty)
     );
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
 
     task automatic reset_fifo();
         wr_rst_n = 1'b0;
@@ -159,10 +149,7 @@ module tb_async_fifo;
         write_byte(8'hc3);
         read_byte(8'hc3);
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "tb_async_fifo failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

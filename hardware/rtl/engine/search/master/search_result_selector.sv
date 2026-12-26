@@ -7,28 +7,28 @@ import search_defs::*;
 import search_helpers::*;
 
 module search_result_selector #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
     input EngineControllerRequest active_req,
-    input Move search_best_move[0:SEARCH_THREAD_COUNT-1],
-    input Move search_ponder_move[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_root_best_score[0:SEARCH_THREAD_COUNT-1],
-    input logic search_root_has_completed_move[0:SEARCH_THREAD_COUNT-1],
-    input logic search_root_best_exact[0:SEARCH_THREAD_COUNT-1],
+    input Move search_best_move[0:THREAD_COUNT-1],
+    input Move search_ponder_move[0:THREAD_COUNT-1],
+    input EvalScore search_root_best_score[0:THREAD_COUNT-1],
+    input logic search_root_has_completed_move[0:THREAD_COUNT-1],
+    input logic search_root_best_exact[0:THREAD_COUNT-1],
     input NodeCountType search_nodes,
-    input SearchDepth search_thread_target_depth[0:SEARCH_THREAD_COUNT-1],
+    input SearchDepth search_thread_target_depth[0:THREAD_COUNT-1],
     input SearchDepth search_completed_depth,
     input Move search_completed_best_move,
     input Move search_root_fallback_move,
     input Move search_completed_ponder_move,
     input EvalScore search_completed_score,
-    input EvalScore search_thread_root_alpha[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_thread_root_beta[0:SEARCH_THREAD_COUNT-1],
-    input logic search_thread_aspiration_active[0:SEARCH_THREAD_COUNT-1],
-    input Move search_thread_iteration_best_move[0:SEARCH_THREAD_COUNT-1],
-    input Move search_thread_iteration_ponder_move[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_thread_iteration_score[0:SEARCH_THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:SEARCH_THREAD_COUNT-1],
+    input EvalScore search_thread_root_alpha[0:THREAD_COUNT-1],
+    input EvalScore search_thread_root_beta[0:THREAD_COUNT-1],
+    input logic search_thread_aspiration_active[0:THREAD_COUNT-1],
+    input Move search_thread_iteration_best_move[0:THREAD_COUNT-1],
+    input Move search_thread_iteration_ponder_move[0:THREAD_COUNT-1],
+    input EvalScore search_thread_iteration_score[0:THREAD_COUNT-1],
+    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
     input logic [7:0] stop_reason,
     input logic allow_partial,
     output EngineControllerResponse stopped_result

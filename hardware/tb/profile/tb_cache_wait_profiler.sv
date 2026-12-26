@@ -4,7 +4,8 @@
 module tb_cache_wait_profiler;
     logic clk = 0, rst_n = 0, enable = 1, accept = 0, access = 0;
     longint unsigned wait_cycles, accesses;
-    int pending, checks = 0;
+    int pending;
+    `include "hardware/tb/checks.svh"
     always #5 clk = ~clk;
     cache_wait_profiler #(.QUEUE_DEPTH(2)) dut (.*);
 
@@ -16,11 +17,6 @@ module tb_cache_wait_profiler;
         @(posedge clk); #1;
     endtask
 
-    // Completion markers let the normal RTL runner verify that assertions executed.
-    task automatic check(input bit condition, input string message);
-        if (!condition) $fatal(1, "%s", message);
-        checks++;
-    endtask
     initial begin
         @(posedge clk); #1;
         rst_n = 1;
@@ -46,8 +42,7 @@ module tb_cache_wait_profiler;
         tick(0, 0);
         check(accesses == 0 && wait_cycles == 0 && pending == 0,
             "measurement reset did not clear counters");
-        $display("Pass Count: %0d", checks); $display("Fail Count: 0");
-        $finish;
+        finish_test();
     end
     initial begin #10_000; $fatal(1, "cache wait profiler timeout"); end
 endmodule

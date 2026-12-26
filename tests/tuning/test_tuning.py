@@ -1261,14 +1261,18 @@ class TuningTrainingAndReportTests(unittest.TestCase):
         """Validate defaults, then isolate each malformed setting from a known-good fixture."""
         config = load_config(None)
         self.assertTrue(Path(config["dataset"]["path"]).is_absolute())
-        self.assertIsInstance(config["filters"]["remove_captures"], bool)
-        self.assertIsInstance(config["filters"]["remove_in_check"], bool)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             baseline = json.loads(Path("tools/tuning/default_config.json").read_text(encoding="utf-8"))
             baseline["training"].update(batch_size=4, microbatch_size="auto")
             path.write_text(json.dumps(baseline), encoding="utf-8")
             load_config(path)
+            for field in ("remove_captures", "remove_in_check", "remove_checks"):
+                with self.subTest(field=field):
+                    candidate = {**baseline, "filters": {**baseline["filters"], field: "false"}}
+                    path.write_text(json.dumps(candidate), encoding="utf-8")
+                    with self.assertRaisesRegex(ConfigError, field):
+                        load_config(path)
             for field, value, message in (
                 ("batch_size", 0, "batch_size"),
                 ("microbatch_size", 5, "microbatch_size"),

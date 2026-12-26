@@ -43,8 +43,7 @@ module tb_host_link;
 
     assign engine_core_rst_n = engine_rst_n && !rx_error;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #(ENGINE_CLK_NS / 2.0) clk = ~clk;
     always #(UART_CLK_NS / 2.0) uart_clk = ~uart_clk;
@@ -78,8 +77,8 @@ module tb_host_link;
     engine_command_layer #(
         .BUILD_ID(BUILD_ID),
         .CLOCK_FREQ(ENGINE_CLOCK_FREQ),
-        .SEARCH_THREAD_COUNT(THREADS),
-        .SEARCH_STACK_DEPTH(STACK_DEPTH)
+        .THREAD_COUNT(THREADS),
+        .STACK_DEPTH(STACK_DEPTH)
     ) engine (
         .clk,
         .rst_n(engine_core_rst_n),
@@ -114,15 +113,6 @@ module tb_host_link;
             search_resp <= '0;
         end
     end
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
 
     task automatic send_uart_byte(input logic [7:0] value);
         uart_rx = 1'b0;
@@ -237,10 +227,7 @@ module tb_host_link;
         test_break_during_response();
 
         check(!engine_error && !rx_error, "recovered link ends without latched errors");
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "tb_host_link failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

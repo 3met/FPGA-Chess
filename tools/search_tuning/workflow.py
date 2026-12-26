@@ -447,6 +447,21 @@ def validate_config(config: dict) -> None:
     configured_parameters(config)
 
 
+def _target_profile_paths(target_name: str) -> tuple[Path, Path]:
+    """Use the synthesis target's board and engine for both tuning and resume checks."""
+    try:
+        target = load_manifest()["synthesis_targets"].get(target_name)
+    except BuildError as exc:
+        raise TuningError(str(exc)) from exc
+    if not target or "board_config" not in target:
+        raise TuningError(f"tuning requires a board synthesis target: {target_name}")
+    board_path = resolve_repo_path(target["board_config"])
+    board = load_json(board_path, "board profile")
+    if not isinstance(board.get("engine_config"), str) or not board["engine_config"]:
+        raise TuningError(f"missing engine_config in {board_path}")
+    return board_path, resolve_repo_path(board["engine_config"])
+
+
 def experiment_snapshot(config: dict, baseline: dict, parameters: list[Any]) -> dict:
     """Capture settings whose changes would invalidate or reinterpret observations."""
     optimizer = dict(config["optimizer"])
@@ -456,14 +471,15 @@ def experiment_snapshot(config: dict, baseline: dict, parameters: list[Any]) -> 
         "stockfish": hash_file(platform_executable(config["stockfish_binary"])),
         "opening_book": hash_file(resolve_repo_path(config["opening_book"])),
     }
-    engine_path = REPO_ROOT / "hardware/config/engine/de1-soc.json"
-    engine = load_json(engine_path, "DE1-SoC engine profile")
+    board_path, engine_path = _target_profile_paths(config["synthesis_target"])
+    engine = load_json(engine_path, "engine profile")
     implementation_hash = hash_source_tree([
         REPO_ROOT / "hardware/rtl",
         resolve_repo_path(engine["evaluation_file"]),
         REPO_ROOT / "hardware/ip",
         REPO_ROOT / "hardware/constraints",
         REPO_ROOT / "hardware/build/manifest.json",
+        board_path,
         engine_path,
         REPO_ROOT / "tools/evaluation_model.py",
         REPO_ROOT / "software/engine",
@@ -642,15 +658,6 @@ def paired_elo_difference(candidate_pgns: list[Path], baseline_pgns: list[Path])
     }
 
 
-def _engine_profile(candidate_path: Path, profile_path: Path) -> dict:
-    source = load_json(REPO_ROOT / "hardware/config/engine/de1-soc.json", "DE1-SoC engine profile")
-    source["search_config"] = relative_repo_path(candidate_path)
-    atomic_json(profile_path, source)
-    # Validate with exactly the same loader synthesis will use.
-    load_engine_config(relative_repo_path(profile_path))
-    return source
-
-
 class Runner:
     """Own one output directory and advance its durable state machine."""
 
@@ -670,6 +677,14 @@ class Runner:
         self.logs_path = self.output / "logs"
         self.parameters = configured_parameters(self.config)
         self.active_process: subprocess.Popen[str] | None = None
+
+    def _write_engine_profile(self) -> None:
+        """Apply the candidate policy to the target engine and validate it before synthesis."""
+        _, engine_path = _target_profile_paths(self.config["synthesis_target"])
+        source = load_json(engine_path, "engine profile")
+        source["search_config"] = relative_repo_path(self.candidate_path)
+        atomic_json(self.profile_path, source)
+        load_engine_config(relative_repo_path(self.profile_path))
 
     def _current_experiment(self, baseline: dict) -> tuple[dict, str]:
         snapshot = experiment_snapshot(self.config, baseline, self.parameters)
@@ -703,7 +718,7 @@ class Runner:
                 })
                 atomic_json(self.candidate_path, current_baseline)
                 atomic_json(self.best_path, current_baseline)
-                _engine_profile(self.candidate_path, self.profile_path)
+                self._write_engine_profile()
                 self.save(state)
             if state.get("experiment_digest") != current_digest:
                 raise TuningError(
@@ -742,7 +757,7 @@ class Runner:
         }
         atomic_json(self.candidate_path, baseline)
         atomic_json(self.best_path, baseline)
-        _engine_profile(self.candidate_path, self.profile_path)
+        self._write_engine_profile()
         atomic_json(self.state_path, state)
         return state
 
@@ -807,7 +822,7 @@ class Runner:
         snapshot = self.trials_path / f"{trial_id:04d}-{digest[:12]}.json"
         atomic_json(snapshot, candidate)
         atomic_json(self.candidate_path, candidate)
-        _engine_profile(self.candidate_path, self.profile_path)
+        self._write_engine_profile()
         pending = {
             "id": trial_id,
             "parameter_hash": digest,
@@ -1278,7 +1293,7 @@ class Runner:
                 continue
             context = self._validation_context(state, active)
             atomic_json(self.candidate_path, record["parameters"])
-            _engine_profile(self.candidate_path, self.profile_path)
+            self._write_engine_profile()
             label = "baseline" if record["id"] == 0 else f"trial {record['id'] + 1}"
             print(f"\nValidation block {active['block']}: {label} ({record['parameter_hash'][:12]})", flush=True)
             rejected = False
@@ -1407,7 +1422,7 @@ class Runner:
         state = self.initialize()
         if state.get("pending"):
             atomic_json(self.candidate_path, state["pending"]["parameters"])
-            _engine_profile(self.candidate_path, self.profile_path)
+            self._write_engine_profile()
         total = int(self.config["iterations"])
         print(f"Search tuning: {len(state['history'])}/{total} evaluations complete; {len(self.parameters)} parameters enabled")
         self.preflight()

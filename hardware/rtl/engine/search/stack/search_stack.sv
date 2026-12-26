@@ -4,8 +4,8 @@ import board_update_pipeline_defs::*;
 import search_defs::*;
 
 module search_stack #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
     input BoardOp board_update_op,
     input ThreadID board_update_thread_id,
@@ -18,12 +18,12 @@ module search_stack #(
     output SearchStackEntry stack_parent
 );
 
-    localparam int WORDS = SEARCH_THREAD_COUNT * SEARCH_STACK_DEPTH;
+    localparam int WORDS = THREAD_COUNT * STACK_DEPTH;
     typedef logic [(WORDS <= 1 ? 1 : $clog2(WORDS))-1:0] Address;
 
     // A constant stride also packs non-power-of-two depth configurations.
     function automatic Address address(input ThreadID tid, input PlyIndex ply);
-        return Address'(int'(tid) * SEARCH_STACK_DEPTH + int'(ply));
+        return Address'(int'(tid) * STACK_DEPTH + int'(ply));
     endfunction
 
     // The board lane serializes pushes and reversals. A reverse starts the

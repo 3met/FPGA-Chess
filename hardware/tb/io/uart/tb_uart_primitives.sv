@@ -23,8 +23,7 @@ module tb_uart_primitives;
     logic rx_error_seen;
     logic [7:0] last_rx_stream;
 
-    int pass_count = 0;
-    int fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #(CLK_NS / 2.0) clk = ~clk;
 
@@ -69,15 +68,6 @@ module tb_uart_primitives;
         .ready(tx_ready),
         .uart_tx(uart_tx)
     );
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count += 1;
-        end else begin
-            fail_count += 1;
-            $error("[FAIL] %s", label);
-        end
-    endtask : check
 
     task automatic reset_duts();
         rst_n = 1'b0;
@@ -213,10 +203,7 @@ module tb_uart_primitives;
             end
         join
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "tb_uart_primitives failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

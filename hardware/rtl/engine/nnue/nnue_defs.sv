@@ -3,13 +3,13 @@ package nnue_defs;
 
     import chess_defs::*;
     import engine_types::*;
+    import evaluation_config::NNUE_ACCUMULATOR_COUNT;
+    import evaluation_config::NNUE_OUTPUT_BUCKET_COUNT;
 
     // Accumulator cache and model dimensions
-    localparam int NNUE_CACHE_ENTRIES = rtl_config::NNUE_CACHE_ENTRIES;
-    typedef logic [$clog2(NNUE_CACHE_ENTRIES)-1:0] NnueSlot;
+    typedef logic [$clog2(engine_config::NNUE_CACHE_ENTRIES)-1:0] NnueSlot;
 
     localparam int NNUE_FEATURE_COUNT = 2 * 6 * 64;
-    localparam int NNUE_ACCUMULATOR_COUNT = rtl_config::NNUE_ACCUMULATOR_COUNT;
     localparam int NNUE_FEATURE_WEIGHT_BITS = 2;
     localparam int NNUE_FEATURE_ROW_BITS = NNUE_ACCUMULATOR_COUNT * NNUE_FEATURE_WEIGHT_BITS;
     localparam int NNUE_STATE_VALUE_COUNT = 2 * NNUE_ACCUMULATOR_COUNT;
@@ -25,17 +25,12 @@ package nnue_defs;
     typedef logic signed [$clog2(NNUE_CORRECTION_BOUND + 1):0] NnueCorrection;
     localparam int NNUE_OUTPUT_MAC_LANES = 256;
     localparam int NNUE_OUTPUT_MAC_CYCLES = (NNUE_STATE_VALUE_COUNT + NNUE_OUTPUT_MAC_LANES - 1) / NNUE_OUTPUT_MAC_LANES;
-    localparam int NNUE_OUTPUT_BUCKET_COUNT = rtl_config::NNUE_OUTPUT_BUCKET_COUNT;
     typedef logic [(NNUE_OUTPUT_BUCKET_COUNT <= 1 ? 1 : $clog2(NNUE_OUTPUT_BUCKET_COUNT))-1:0] NnueOutputBucket;
-
-    // Piece-count boundaries come from the selected model.
-    localparam int NNUE_BUCKET_MAP_BITS = (MAX_BOARD_PIECES + 1) * $bits(NnueOutputBucket);
-    localparam logic [NNUE_BUCKET_MAP_BITS-1:0] NNUE_OUTPUT_BUCKET_MAP = rtl_config::NNUE_OUTPUT_BUCKET_MAP;
 
     // Select the model output head for the remaining material.
     function automatic NnueOutputBucket nnue_output_bucket(input PieceCount piece_count);
         automatic int count = int'(piece_count) > MAX_BOARD_PIECES ? MAX_BOARD_PIECES : int'(piece_count);
-        return NnueOutputBucket'(NNUE_OUTPUT_BUCKET_MAP[count*$bits(NnueOutputBucket) +: $bits(NnueOutputBucket)]);
+        return NnueOutputBucket'(evaluation_config::NNUE_OUTPUT_BUCKET_MAP[count*$bits(NnueOutputBucket) +: $bits(NnueOutputBucket)]);
     endfunction
 
     typedef logic [$clog2(NNUE_FEATURE_COUNT)-1:0] NnueFeatureIndex;

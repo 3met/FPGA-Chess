@@ -7,8 +7,8 @@ import board_update_pipeline_defs::*;
 import zobrist_hash_pkg::*;
 
 module board_update_pipeline #(
-    parameter int MOVE_RECORD_THREAD_COUNT = THREAD_COUNT,
-    parameter int MOVE_RECORD_PLY_COUNT = MAX_PLY_COUNT
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
     input wire clk,
     input BoardOp board_op,
@@ -49,8 +49,6 @@ module board_update_pipeline #(
     typedef logic [8:0] PstAddr;
     typedef logic [2:0] PstPieceIndex;
     localparam int PST_ENTRY_COUNT = 6 * 64;
-    localparam PST_MEM_INIT_FILE = rtl_config::PST_VALUES_FILE;
-    localparam PST_ENDGAME_MEM_INIT_FILE = rtl_config::PST_VALUES_ENDGAME_FILE;
     localparam int PST_READ_PORTS = 4;
     localparam int ZOBRIST_DELTA_LANES = 4;
 
@@ -80,9 +78,8 @@ module board_update_pipeline #(
         logic is_ep;
     } MoveEffects;
 
-    localparam MOVE_RECORD_COUNT = MOVE_RECORD_THREAD_COUNT * MOVE_RECORD_PLY_COUNT;
-    localparam MOVE_RECORD_ADDR_BITS = (MOVE_RECORD_COUNT <= 1) ? 1 : $clog2(MOVE_RECORD_COUNT);
-    typedef logic [MOVE_RECORD_ADDR_BITS-1:0] MoveRecordAddr;
+    localparam MOVE_RECORD_COUNT = THREAD_COUNT * STACK_DEPTH;
+    typedef logic [(MOVE_RECORD_COUNT <= 1 ? 1 : $clog2(MOVE_RECORD_COUNT))-1:0] MoveRecordAddr;
 
     BoardUpdatePipelineCtx ctx_pipe[2];
     BoardUpdatePipelineCtx next_ctx_pipe[2];
@@ -171,7 +168,7 @@ module board_update_pipeline #(
             sync_read_dual_port_rom #(
                 .NUM_WORDS(PST_ENTRY_COUNT),
                 .WORD_SIZE($bits(PstScore)),
-                .MEM_INIT_FILE(PST_MEM_INIT_FILE)
+                .MEM_INIT_FILE(evaluation_config::PST_VALUES_FILE)
             ) pst_rom (
                 .clock(clk),
                 .address_a(pst_read_plan.address[port_pair * 2]),
@@ -184,7 +181,7 @@ module board_update_pipeline #(
             sync_read_dual_port_rom #(
                 .NUM_WORDS(PST_ENTRY_COUNT),
                 .WORD_SIZE($bits(PstScore)),
-                .MEM_INIT_FILE(PST_ENDGAME_MEM_INIT_FILE)
+                .MEM_INIT_FILE(evaluation_config::PST_VALUES_ENDGAME_FILE)
             ) pst_endgame_rom (
                 .clock(clk),
                 .address_a(pst_read_plan.address[port_pair * 2]),
@@ -198,7 +195,7 @@ module board_update_pipeline #(
     endgenerate
 
     function automatic MoveRecordAddr move_hist_addr(input ThreadID tid, input PlyIndex ply);
-        return MoveRecordAddr'(MoveRecordAddr'(tid) * MoveRecordAddr'(MOVE_RECORD_PLY_COUNT)
+        return MoveRecordAddr'(MoveRecordAddr'(tid) * MoveRecordAddr'(STACK_DEPTH)
             + MoveRecordAddr'(ply));
     endfunction : move_hist_addr
 
@@ -308,10 +305,10 @@ module board_update_pipeline #(
         for (int lane = 0; lane < PST_READ_PORTS; lane++) begin
             pst_first_delta[lane] = pst_read_enable_q[lane]
                 ? pst_lane_score(pst_lane_tile[lane], pst_lane_remove[lane],
-                    PIECE_VALS_128[pst_lane_tile[lane].piece_type], pst_read_data[lane]) : '0;
+                    evaluation_config::PIECE_VALS_128[pst_lane_tile[lane].piece_type], pst_read_data[lane]) : '0;
             pst_endgame_delta[lane] = pst_read_enable_q[lane]
                 ? pst_lane_score(pst_lane_tile[lane], pst_lane_remove[lane],
-                    PIECE_VALS_ENDGAME_128[pst_lane_tile[lane].piece_type], pst_endgame_read_data[lane]) : '0;
+                    evaluation_config::PIECE_VALS_ENDGAME_128[pst_lane_tile[lane].piece_type], pst_endgame_read_data[lane]) : '0;
         end
     end
 

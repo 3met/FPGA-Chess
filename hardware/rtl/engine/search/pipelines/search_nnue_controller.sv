@@ -1,23 +1,24 @@
 // Own the serial root scan, shared NNUE update stream and evaluation response tags.
 import chess_defs::*;
 import engine_types::*;
+import board_update_pipeline_defs::BOARD_UPDATE_PIPELINE_STAGE_CNT;
 import engine_defs::*;
 import search_defs::*;
 import nnue_defs::*;
 
 module search_nnue_controller #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
     input SearchControllerState state,
     input FullBoard active_board,
-    input logic search_board_tag_valid_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1],
-    input FullBoard search_board[0:SEARCH_THREAD_COUNT-1],
-    input PstEvalPair search_pst_eval[0:SEARCH_THREAD_COUNT-1],
-    input PieceCount search_piece_count[0:SEARCH_THREAD_COUNT-1],
-    input PlyIndex search_ply[0:SEARCH_THREAD_COUNT-1],
-    input logic nnue_plan_pending[0:SEARCH_THREAD_COUNT-1],
-    input logic nnue_plan_inflight[0:SEARCH_THREAD_COUNT-1],
-    input SearchNnuePlan nnue_plan[0:SEARCH_THREAD_COUNT-1],
+    input logic search_board_tag_valid_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input FullBoard search_board[0:THREAD_COUNT-1],
+    input PstEvalPair search_pst_eval[0:THREAD_COUNT-1],
+    input PieceCount search_piece_count[0:THREAD_COUNT-1],
+    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input logic nnue_plan_pending[0:THREAD_COUNT-1],
+    input logic nnue_plan_inflight[0:THREAD_COUNT-1],
+    input SearchNnuePlan nnue_plan[0:THREAD_COUNT-1],
     input logic kill_pending,
     input logic search_eval_issue_valid,
     input ThreadID search_eval_issue_thread,
@@ -77,19 +78,19 @@ module search_nnue_controller #(
     ThreadID nnue_plan_select_thread;
     logic nnue_plan_select_valid;
     logic [2:0] nnue_delta_step;
-    NnueSlot nnue_slot[SEARCH_THREAD_COUNT];
+    NnueSlot nnue_slot[THREAD_COUNT];
     Tile nnue_setup_old_tile;
     logic nnue_setup_same;
 
     function automatic ThreadID search_thread_after(input ThreadID thread);
-        if (int'(thread) >= SEARCH_THREAD_COUNT - 1) begin
+        if (int'(thread) >= THREAD_COUNT - 1) begin
             return ThreadID'(0);
         end
         return ThreadID'(int'(thread) + 1);
     endfunction : search_thread_after
 
     always_comb begin
-        for (int tid = 0; tid < SEARCH_THREAD_COUNT; tid++)
+        for (int tid = 0; tid < THREAD_COUNT; tid++)
             nnue_slot[tid] = NnueSlot'(search_ply[tid]);
     end
     // Start a selected or newly prepared plan without adding an issue-cycle bubble.
@@ -103,16 +104,16 @@ module search_nnue_controller #(
     // Keep NNUE scheduling separate from the engine's shared-pipeline selection.
     always_comb begin
         nnue_plan_any = 1'b0;
-        for (int idx = 0; idx < SEARCH_THREAD_COUNT; idx++)
+        for (int idx = 0; idx < THREAD_COUNT; idx++)
             nnue_plan_any |= nnue_plan_pending[idx];
         // Rotate child-plan priority and exclude the plan currently being
         // emitted so its final request can hand directly to another thread.
         nnue_plan_select_valid = 1'b0;
         nnue_plan_select_thread = ThreadID'(0);
-        for (int offset = 0; offset < SEARCH_THREAD_COUNT; offset++) begin
+        for (int offset = 0; offset < THREAD_COUNT; offset++) begin
             automatic int candidate = int'(nnue_plan_rr_ptr) + offset;
-            if (candidate >= SEARCH_THREAD_COUNT)
-                candidate -= SEARCH_THREAD_COUNT;
+            if (candidate >= THREAD_COUNT)
+                candidate -= THREAD_COUNT;
             if (!nnue_plan_select_valid
                     && nnue_plan_pending[candidate]
                     && !nnue_plan_inflight[candidate]
@@ -177,7 +178,7 @@ module search_nnue_controller #(
         if (nnue_root_init_pos != Position'(63)) begin
             nnue_root_init_pos <= nnue_root_init_pos + Position'(1);
         end else begin
-            if (int'(nnue_root_init_thread) == SEARCH_THREAD_COUNT-1) begin
+            if (int'(nnue_root_init_thread) == THREAD_COUNT-1) begin
                 nnue_roots_initialized <= 1'b1;
             end else begin
                 nnue_root_init_thread <= nnue_root_init_thread + ThreadID'(1);
@@ -189,7 +190,7 @@ module search_nnue_controller #(
         end
     endtask
     nnue_evaluator #(
-        .STATE_THREAD_COUNT(SEARCH_THREAD_COUNT)
+        .THREAD_COUNT(THREAD_COUNT)
     ) nnue_evaluator (
         .clk(clk),
         .rst_n(core_rst_n),
@@ -220,7 +221,7 @@ module search_nnue_controller #(
     always_comb begin
         nnue_quiescent = nnue_update_idle && nnue_eval_ready && nnue_eval_tag_count == 0
             && !nnue_delta_busy && !nnue_build_busy && !nnue_plan_any;
-        for (int stage = 0; stage < SEARCH_BOARD_TAG_PIPE_LEN; stage++)
+        for (int stage = 0; stage < BOARD_UPDATE_PIPELINE_STAGE_CNT; stage++)
             nnue_quiescent &= !search_board_tag_valid_pipe[stage];
     end
 
@@ -229,7 +230,7 @@ module search_nnue_controller #(
         && ((nnue_setup_step == SETUP_REMOVE && nnue_setup_same)
             || (nnue_setup_step == SETUP_WAIT && nnue_update_done_valid && !nnue_setup_copy_pending));
     assign root_setup_complete = root_setup_advance && nnue_root_init_pos == Position'(63)
-        && int'(nnue_root_init_thread) == SEARCH_THREAD_COUNT - 1;
+        && int'(nnue_root_init_thread) == THREAD_COUNT - 1;
     assign eval_tid = nnue_eval_tag[nnue_eval_tag_read_ptr].thread_id;
 
     // Drain issued evaluations and updates before releasing ownership on reset.

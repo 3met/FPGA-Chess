@@ -216,38 +216,23 @@ class SearchSpaceTests(unittest.TestCase):
         self.assertTrue(tested.isdisjoint(tuple(point) for point in proposals))
         self.assertEqual(vector_from_json(candidate, self.parameters), max(proposals, key=sum))
 
-    def test_rejected_startup_challenger_is_replaced_without_starting_gp(self):
-        """A failed build is excluded without counting as the second observation."""
+    def test_unusable_challengers_do_not_complete_startup(self):
+        """A failed build or invalid observation must lead to a fresh startup candidate."""
         settings = dict(self.config["optimizer"], candidate_pool_size=250)
         history = [completed_record(0, self.baseline, 0.0, 20.0)]
         first, _ = suggest(self.baseline, self.parameters, history, settings, seed=3, radius=0.2)
-
-        with mock.patch("tools.search_tuning.optimizer.GaussianProcess") as model:
-            replacement, details = suggest(
-                self.baseline, self.parameters, history, settings, seed=3, radius=0.2,
-                excluded_hashes={parameter_hash(first)},
-            )
-
-        model.assert_not_called()
-        self.assertNotEqual(parameter_hash(replacement), parameter_hash(first))
-        self.assertEqual(details["method"], "random startup challenger")
-
-    def test_runtime_invalid_challenger_does_not_complete_startup(self):
-        """The GP waits for a challenger with a usable strength measurement."""
-        invalid = copy.deepcopy(self.baseline)
-        invalid["aspiration"]["starting_delta"] += 32
-        history = [
-            completed_record(0, self.baseline, 0.0, 20.0),
-            dict(completed_record(1, invalid, 500.0, 1.0), runtime_invalid=True),
-        ]
-        with mock.patch("tools.search_tuning.optimizer.GaussianProcess") as model:
-            replacement, details = suggest(
-                self.baseline, self.parameters, history, self.config["optimizer"], seed=3, radius=0.2,
-            )
-
-        model.assert_not_called()
-        self.assertNotIn(parameter_hash(replacement), {record["parameter_hash"] for record in history})
-        self.assertEqual(details["method"], "random startup challenger")
+        invalid = dict(completed_record(1, first, 500.0, 1.0), runtime_invalid=True)
+        for reason, observations, excluded in (
+            ("build failed", history, {parameter_hash(first)}),
+            ("runtime invalid", [*history, invalid], set()),
+        ):
+            with self.subTest(reason=reason):
+                replacement, details = suggest(
+                    self.baseline, self.parameters, observations, settings, seed=3, radius=0.2,
+                    excluded_hashes=excluded,
+                )
+                self.assertNotIn(parameter_hash(replacement), {parameter_hash(first), parameter_hash(self.baseline)})
+                self.assertEqual(details["method"], "random startup challenger")
 
 
 class StatisticalTests(unittest.TestCase):
@@ -348,6 +333,22 @@ class WorkflowTests(unittest.TestCase):
         directory.mkdir(parents=True, exist_ok=True)
         config_path.write_text(json.dumps(config), encoding="utf-8")
         return Runner(config_path)
+
+    def test_candidate_uses_engine_selected_by_board(self):
+        """An alternate target supplies the hardware settings while the tuner selects policy."""
+        with tempfile.TemporaryDirectory(dir=ROOT / "work") as temp:
+            directory = Path(temp)
+            runner = self.make_runner(directory, synthesis_target="test-board")
+            engine_path = "hardware/config/simulation/standalone.json"
+            expected = json.loads((ROOT / engine_path).read_text(encoding="utf-8"))
+            board = directory / "board.json"
+            board.write_text(json.dumps({"engine_config": engine_path}), encoding="utf-8")
+            manifest = {"synthesis_targets": {"test-board": {"board_config": str(board)}}}
+            runner.candidate_path.write_bytes((ROOT / expected["search_config"]).read_bytes())
+            with mock.patch("tools.search_tuning.workflow.load_manifest", return_value=manifest):
+                runner._write_engine_profile()
+            expected["search_config"] = runner.candidate_path.relative_to(ROOT).as_posix()
+            self.assertEqual(json.loads(runner.profile_path.read_text(encoding="utf-8")), expected)
 
     def test_rejects_limited_strength_stockfish_settings(self):
         """Old Elo controls must not silently change the shared benchmark semantics."""

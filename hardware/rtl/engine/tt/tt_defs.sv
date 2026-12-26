@@ -6,16 +6,14 @@ package tt_defs;
     import engine_types::*;
 
     // Entry fields and frontend state
-    localparam int TT_DEFAULT_TAG_BITS = 32;
     localparam int TT_HASH_BITS = 32;
     localparam int TT_WAYS = 3;
-    localparam int TT_DEPTH_BITS = $bits(PlyIndex);
     localparam int TT_AGE_BITS = 5;
 
     // Shared FSM type keeps profiler decoding tied to the implementation.
     typedef enum logic [1:0] { TT_FRONTEND_IDLE, TT_FRONTEND_DRAIN, TT_FRONTEND_CLEAR_WAIT, TT_FRONTEND_CACHE_CLEAR } TTFrontendState;
 
-    typedef logic [TT_DEPTH_BITS-1:0] TTDepth;
+    typedef PlyIndex TTDepth;
     typedef logic [TT_AGE_BITS-1:0] TTAge;
     // Equal source/destination encodes no move; decoded promotions are queens.
     typedef logic [2*$bits(Position)-1:0] TTMoveBits;
@@ -30,7 +28,7 @@ package tt_defs;
     // Physical entry layout and external memory addressing
     localparam int TT_ENTRY_PAYLOAD_BITS = $bits(TTMoveBits) + $bits(EvalScore)
         + $bits(TTDepth) + $bits(TTBoundType) + $bits(TTAge);
-    localparam int TT_COMPACT_ENTRY_BITS = TT_DEFAULT_TAG_BITS + TT_ENTRY_PAYLOAD_BITS;
+    localparam int TT_COMPACT_ENTRY_BITS = engine_config::TT_TAG_BITS + TT_ENTRY_PAYLOAD_BITS;
     localparam int TT_WORD_BITS = 16;
     localparam int TT_PHYSICAL_ENTRY_BITS =
         ((TT_COMPACT_ENTRY_BITS + TT_WORD_BITS - 1) / TT_WORD_BITS) * TT_WORD_BITS;

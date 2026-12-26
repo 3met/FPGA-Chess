@@ -25,7 +25,7 @@
 
         // Wide operands must cancel before clipping into the finite score band.
         for (int base_index = 0; base_index < 5; base_index++) begin
-            automatic int base = (base_index-2) * (PST_EVAL_BOUND / 2);
+            automatic int base = (base_index-2) * (evaluation_config::PST_EVAL_BOUND / 2);
             for (int correction_index = 0; correction_index < 5; correction_index++) begin
                 automatic int correction = (correction_index-2) * (NNUE_CORRECTION_BOUND / 2);
                 automatic int expected = base + correction;

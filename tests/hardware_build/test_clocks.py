@@ -2,16 +2,16 @@
 
 import argparse
 import copy
+import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from tools.hardware_build.clocks import clock_rtl_parameters, resolve_clocks
-from tools.hardware_build.common import BuildError
-from tools.hardware_build.engine_config import engine_config_digest, load_engine_config
+from tools.hardware_build.common import BuildError, REPO_ROOT, rel
+from tools.hardware_build.engine_config import engine_config_digest, load_board_config
 from tools.hardware_build.manifest import load_manifest
-from tools.hardware_build.profiling import _profile_clock_parameter_args, _resolve_profile_config
+from tools.hardware_build.profiling import _resolve_profile_config
 from tools.hardware_build.synthesis import deterministic_build_id, materialize_intel_pll, write_quartus_project
 
 
@@ -52,22 +52,22 @@ class ClockTests(unittest.TestCase):
             clocks["engine"]["frequency_hz"] = hz
             self.assertEqual(clock_rtl_parameters(resolve_clocks(clocks))["ENGINE_CLOCK_FREQ"], hz)
 
-    def test_alternate_engine_profile_drives_profiler_and_all_pll_outputs(self):
+    def test_alternate_board_profile_drives_profiler_and_all_pll_outputs(self):
         manifest = load_manifest()
         target = manifest["synthesis_targets"]["quartus-de1-soc"]
-        profile = load_engine_config(target["engine_config"])
-        profile["clocks"] = fixture_clocks()
-        profile["digest"] = engine_config_digest(profile)
-        args = argparse.Namespace(target="quartus-de1-soc", engine_config="alternate.json",
-                                  threads=None, stack_depth=None, engine_clock_hz=None)
-        with patch("tools.hardware_build.profiling.load_engine_config", return_value=copy.deepcopy(profile)):
-            args.resolved_engine_config = _resolve_profile_config(args, manifest)
-        self.assertEqual(args.resolved_engine_config["clocks"], profile["clocks"])
-        parameters = _profile_clock_parameter_args(args, "-G")
-        for name, value in clock_rtl_parameters(profile["clocks"], profiling=True).items():
-            self.assertIn(f"-G{name}={value}", parameters)
-        with tempfile.TemporaryDirectory() as temporary:
-            build = Path(temporary)
+        clocks = fixture_clocks()
+        engine = manifest["simulator"]["engine_config"]
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT) as directory:
+            build = Path(directory)
+            board_path = build / "board.json"
+            board_path.write_text(json.dumps({"clocks": clocks, "engine_config": engine}), encoding="utf-8")
+            target["board_config"] = rel(board_path)
+            args = argparse.Namespace(target="quartus-de1-soc", engine_config=None,
+                                      threads=None, stack_depth=None, engine_clock_hz=None)
+            profile = _resolve_profile_config(args, manifest)
+            self.assertEqual(profile["clocks"], clocks)
+            self.assertEqual(args.engine_clock_hz, clocks["engine"]["frequency_hz"])
+            self.assertEqual(profile["engine_config"], engine)
             project = write_quartus_project(manifest, target, build, 1, 123, profile)
             pll = (build / "clock_generator/pll_ip/pll_ip_0002.sv").read_text()
             blocks = pll.split("    altera_pll #(\n")[1:]
@@ -79,9 +79,13 @@ class ClockTests(unittest.TestCase):
                 self.assertIn(f'.duty_cycle0({clock["duty_percent"]})', block)
             self.assertIn('.phase_shift1("-1050 ps")', blocks[1])
             self.assertIn('.output_clock_frequency1("100.000000 MHz")', blocks[1])
-            text = (build / "engine_build_config.svh").read_text()
-            for name, value in clock_rtl_parameters(profile["clocks"]).items():
-                self.assertIn(f"localparam int {name} = {value};", text)
+            text = (build / "board_config.sv").read_text()
+            for role in ("engine", "memory", "communication"):
+                for field, suffix in (("frequency_hz", "CLOCK_FREQ"), ("phase_ps", "PHASE_PS"),
+                                      ("duty_percent", "DUTY_PERCENT")):
+                    self.assertIn(f"{role.upper()}_{suffix} = {clocks[role][field]};", text)
+            self.assertIn("MEMORY_OUTPUT_PHASE_PS = -1250;", text)
+            self.assertIn("MEMORY_OUTPUT_DUTY_PERCENT = 40;", text)
             qsf = project.with_suffix(".qsf").read_text()
             self.assertLess(qsf.index("reference_clock.sdc"), qsf.index(target["sdc"]))
             reference = (build / "reference_clock.sdc").read_text()
@@ -92,7 +96,7 @@ class ClockTests(unittest.TestCase):
     def test_every_clock_setting_invalidates_digest_and_build_id(self):
         manifest = load_manifest()
         target = manifest["synthesis_targets"]["quartus-de1-soc"]
-        profile = load_engine_config(target["engine_config"])
+        profile = load_board_config(target["board_config"])
         first = deterministic_build_id(manifest, target, profile)
         for role, clock in profile["clocks"].items():
             for setting in clock:

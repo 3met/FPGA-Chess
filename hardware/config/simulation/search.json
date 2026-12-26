@@ -1,0 +1,58 @@
+{
+  "aspiration": {
+    "starting_delta": 15,
+    "delta_multiplier": 1.5
+  },
+  "lmr": {
+    "base": 0.75,
+    "divisor": 2.3984375,
+    "minimum_depth": 3,
+    "minimum_move_number": 3
+  },
+  "null_move": {
+    "minimum_depth": 3,
+    "deep_depth_threshold": 7,
+    "shallow_reduction": 2,
+    "deep_reduction": 3
+  },
+  "rfp": {
+    "base_margin": 64,
+    "margin_per_depth": 128,
+    "maximum_depth": 5
+  },
+  "futility": {
+    "base_margin": 192,
+    "margin_per_depth": 192,
+    "maximum_depth": 3
+  },
+  "qsearch_delta_pruning": {
+    "margin": 384
+  },
+  "time_management": {
+    "moves_to_go_buffer": 2,
+    "default_moves_divisor": 20,
+    "increment_fraction": [4, 5],
+    "hard_base_multiplier": 4,
+    "hard_time_fraction": [4, 5],
+    "soft_factor_default": 4,
+    "soft_factor_minimum": 2,
+    "soft_factor_maximum": 8,
+    "stable_depth_threshold": 3,
+    "score_drop_evalscore": 64,
+    "next_depth_fraction": [3, 5],
+    "single_legal_move_ms": 10
+  },
+  "history": {
+    "default_score": 0,
+    "reward_per_depth": 2,
+    "maximum_reward": 31,
+    "malus_divisor": 2,
+    "quiet_bucket_thresholds": [0, 16, 64],
+    "castling_bonus": 8
+  },
+  "transposition_table": {
+    "history_validation_minimum_depth": 8,
+    "history_validation_bypass_halfmoves": 4,
+    "stale_entry_depth_tolerance": 4
+  }
+}

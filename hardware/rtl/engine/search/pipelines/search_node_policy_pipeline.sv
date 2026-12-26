@@ -3,34 +3,26 @@ import chess_defs::*;
 import engine_types::*;
 import chess_helpers::*;
 import search_defs::*;
+import search_config::*;
 import nnue_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
 module search_node_policy_pipeline #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int NULL_MINIMUM_DEPTH = 3,
-    parameter int NULL_DEEP_DEPTH_THRESHOLD = 7,
-    parameter int NULL_SHALLOW_REDUCTION = 2,
-    parameter int NULL_DEEP_REDUCTION = 3,
-    parameter int RFP_BASE_MARGIN = 64,
-    parameter int RFP_MARGIN_PER_DEPTH = 128,
-    parameter int RFP_MAXIMUM_DEPTH = 5,
-    parameter int TT_VALIDATE_MINIMUM_DEPTH = 8,
-    parameter int TT_VALIDATE_BYPASS_HALFMOVES = 4
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
-    input logic search_repetition_seen_before[0:SEARCH_THREAD_COUNT-1],
-    input logic search_tt_validation_passed[0:SEARCH_THREAD_COUNT-1],
-    input logic search_tt_validation_forced[0:SEARCH_THREAD_COUNT-1],
-    input logic search_tt_history_required[0:SEARCH_THREAD_COUNT-1],
-    input FullBoard search_board[0:SEARCH_THREAD_COUNT-1],
-    input logic search_board_in_check[0:SEARCH_THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:SEARCH_THREAD_COUNT-1],
-    input PlyIndex search_ply[0:SEARCH_THREAD_COUNT-1],
-    input logic [SEARCH_THREAD_COUNT-1:0] search_terminal_no_move_mask,
-    input logic search_eval_is_stand_pat[0:SEARCH_THREAD_COUNT-1],
-    input logic search_eval_is_rfp[0:SEARCH_THREAD_COUNT-1],
-    input logic search_eval_is_futility[0:SEARCH_THREAD_COUNT-1],
+    input logic search_repetition_seen_before[0:THREAD_COUNT-1],
+    input logic search_tt_validation_passed[0:THREAD_COUNT-1],
+    input logic search_tt_validation_forced[0:THREAD_COUNT-1],
+    input logic search_tt_history_required[0:THREAD_COUNT-1],
+    input FullBoard search_board[0:THREAD_COUNT-1],
+    input logic search_board_in_check[0:THREAD_COUNT-1],
+    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
+    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input logic [THREAD_COUNT-1:0] search_terminal_no_move_mask,
+    input logic search_eval_is_stand_pat[0:THREAD_COUNT-1],
+    input logic search_eval_is_rfp[0:THREAD_COUNT-1],
+    input logic search_eval_is_futility[0:THREAD_COUNT-1],
     input NnueCorrection nnue_result,
     input PstEvalScore nnue_result_pst,
     input logic search_tt_consume_valid,

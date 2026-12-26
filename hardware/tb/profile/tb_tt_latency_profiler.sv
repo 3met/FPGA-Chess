@@ -9,7 +9,7 @@ module tb_tt_latency_profiler;
     logic store_cache_hit = 0, store_enqueue = 0;
     logic replacement_valid = 0, replacement_cache = 0, replacement_write = 0;
     logic commit_valid = 0, commit_ready = 1, memory_write_done = 0;
-    int checks = 0;
+    `include "hardware/tb/checks.svh"
     int metrics_fd;
     string metrics_file;
     longint unsigned hit_started, miss_started, elapsed;
@@ -25,12 +25,6 @@ module tb_tt_latency_profiler;
         @(posedge clk); #1;
         {store_drop, commit_valid, replacement_valid, store_classify, store_issue,
             store_accept, probe_complete, probe_classify, probe_accept} = '0;
-    endtask
-
-    // Check each meaningful invariant without relying on engine configuration.
-    task automatic check(input bit condition, input string message);
-        if (!condition) $fatal(1, "%s", message);
-        checks++;
     endtask
 
     // Retire a write on the memory clock and inspect its exact cross-clock duration.
@@ -86,9 +80,7 @@ module tb_tt_latency_profiler;
         rst_n = 0; tick(0);
         check(dut.samples[0][0] == 0 && dut.samples[1][1] == 0
             && dut.histogram[1][0].num() == 0, "reset retained latency measurements");
-        $display("Pass Count: %0d", checks);
-        $display("Fail Count: 0");
-        $finish;
+        finish_test();
     end
     // A broken cross-clock completion must fail instead of hanging the suite.
     initial begin #100_000; $fatal(1, "TT latency profiler timeout"); end

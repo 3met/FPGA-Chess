@@ -9,78 +9,18 @@ import move_generator_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
 
+// Standalone benches can instantiate smaller pools and exercise alternate move ordering.
 module search #(
     parameter int CLOCK_FREQ = 100_000_000,
-    parameter int TT_TAG_BITS = TT_DEFAULT_TAG_BITS,
-    parameter int TT_ENTRY_COUNT = 2 * (TT_EXTERNAL_WORD_COUNT
-        / (TT_WAYS*((TT_TAG_BITS+TT_ENTRY_PAYLOAD_BITS+TT_WORD_BITS-1)/TT_WORD_BITS)) / 2),
-    // Queue storage is selected by the device profile.
-    parameter int TT_CACHE_INDEX_BITS = 10,
-    parameter int TT_STORE_FIFO_DEPTH = 256,
-    parameter int TT_OUTSTANDING_DEPTH = 8,
-    parameter int TT_RESPONSE_FIFO_DEPTH = 64,
-    parameter int TT_WRITEBACK_FIFO_DEPTH = 8,
+    parameter int TT_ENTRY_COUNT = TT_EXTERNAL_ENTRY_COUNT,
     parameter int ACTIVE_REPETITION_DEPTH = 100,
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT,
-    parameter int unsigned LMR_A_Q8 = 192,
-    parameter int unsigned LMR_B_Q8 = 614,
-    parameter int ASPIRATION_STARTING_DELTA = 15,
-    parameter int unsigned ASPIRATION_DELTA_MULTIPLIER_Q3 = 12,
-    parameter int LMR_MINIMUM_DEPTH = 3,
-    parameter int LMR_MINIMUM_MOVE_NUMBER = 3,
-    parameter int NULL_MINIMUM_DEPTH = 3,
-    parameter int NULL_DEEP_DEPTH_THRESHOLD = 7,
-    parameter int NULL_SHALLOW_REDUCTION = 2,
-    parameter int NULL_DEEP_REDUCTION = 3,
-    parameter int RFP_BASE_MARGIN = 64,
-    parameter int RFP_MARGIN_PER_DEPTH = 128,
-    parameter int RFP_MAXIMUM_DEPTH = 5,
-    // Scores use 1/128-pawn units, so 192 is a 150-centipawn margin.
-    parameter int FUTILITY_BASE_MARGIN = 192,
-    parameter int FUTILITY_MARGIN_PER_DEPTH = 192,
-    parameter int FUTILITY_MAXIMUM_DEPTH = 3,
-    // Scores use 1/128-pawn units, so 384 is a 300-centipawn margin.
-    parameter int QDELTA_MARGIN = 384,
-    parameter int MOVES_TO_GO_BUFFER = 2,
-    parameter int DEFAULT_MOVES_DIVISOR = 20,
-    parameter int INCREMENT_NUMERATOR = 4,
-    parameter int INCREMENT_DENOMINATOR = 5,
-    parameter int HARD_BASE_MULTIPLIER = 4,
-    parameter int HARD_TIME_NUMERATOR = 4,
-    parameter int HARD_TIME_DENOMINATOR = 5,
-    parameter int SOFT_FACTOR_DEFAULT = 4,
-    parameter int SOFT_FACTOR_MINIMUM = 2,
-    parameter int SOFT_FACTOR_MAXIMUM = 8,
-    parameter int STABLE_DEPTH_THRESHOLD = 3,
-    // Scores use 1/128-pawn units, so 64 is a 50-centipawn drop.
-    parameter int SCORE_DROP_THRESHOLD = 64,
-    parameter int NEXT_DEPTH_NUMERATOR = 3,
-    parameter int NEXT_DEPTH_DENOMINATOR = 5,
-    parameter int SINGLE_LEGAL_MOVE_MS = 10,
-    parameter int MOVE_MEMORY_ENTRIES = 2048,
-    parameter int MOVE_BUCKET_0_RATIO = 64,
-    parameter int MOVE_BUCKET_1_RATIO = 48,
-    parameter int MOVE_BUCKET_2_RATIO = 16,
-    parameter int MOVE_BUCKET_3_RATIO = 112,
-    parameter int MOVE_BUCKET_4_RATIO = 112,
-    parameter int MOVE_BUCKET_5_RATIO = 64,
-    parameter int MOVE_BUCKET_6_RATIO = 64,
-    parameter int MOVE_BUCKET_7_RATIO = 32,
-    parameter int HISTORY_ENTRY_COUNT = 8192,
-    parameter int HISTORY_ENTRY_BITS = 8,
-    parameter int HISTORY_DEFAULT_SCORE = 0,
-    parameter int HISTORY_REWARD_PER_DEPTH = 2,
-    parameter int HISTORY_MAXIMUM_REWARD = 31,
-    parameter int HISTORY_MALUS_DIVISOR = 2,
-    parameter int QUIET_THRESHOLD_1 = 0,
-    parameter int QUIET_THRESHOLD_2 = 16,
-    parameter int QUIET_THRESHOLD_3 = 64,
-    parameter int CASTLING_HISTORY_BONUS = 8,
-    parameter int TT_VALIDATE_MINIMUM_DEPTH = 8,
-    parameter int TT_VALIDATE_BYPASS_HALFMOVES = 4,
-    parameter int TT_STALE_DEPTH_TOLERANCE = 4,
-    parameter bit ENABLE_SEARCH_STATS = 1'b0
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH,
+    parameter int HISTORY_DEFAULT_SCORE = search_config::HISTORY_DEFAULT_SCORE,
+    parameter int QUIET_THRESHOLD_1 = search_config::QUIET_THRESHOLD_1,
+    parameter int QUIET_THRESHOLD_2 = search_config::QUIET_THRESHOLD_2,
+    parameter int QUIET_THRESHOLD_3 = search_config::QUIET_THRESHOLD_3,
+    parameter bit ENABLE_SEARCH_STATS = engine_config::ENABLE_SEARCH_STATS
 ) (
     input logic clk,
     input logic tt_memory_clk,
@@ -114,47 +54,21 @@ module search #(
     input logic tt_mem_done_error
 );
 
-    localparam int THREAD_COUNT_BITS = (SEARCH_THREAD_COUNT <= 1) ? 1 : $clog2(SEARCH_THREAD_COUNT + 1);
-    localparam int MAX_ASPIRATION_THREAD_OFFSET = (SEARCH_THREAD_COUNT < 8)
-        ? SEARCH_THREAD_COUNT - 1 : 7;
-
 `ifndef SYNTHESIS
     initial begin
-        if (SEARCH_BOARD_TAG_PIPE_LEN != 3)
+        if (BOARD_UPDATE_PIPELINE_STAGE_CNT != 3)
             $fatal(1, "board policy and parent read require three board stages");
-        if (SEARCH_THREAD_COUNT < 1 || SEARCH_THREAD_COUNT > THREAD_COUNT)
-            $fatal(1, "SEARCH_THREAD_COUNT must fit the global ThreadID width");
-        if (SEARCH_STACK_DEPTH < 1 || SEARCH_STACK_DEPTH > MAX_PLY_COUNT)
-            $fatal(1, "SEARCH_STACK_DEPTH must fit the global PlyIndex width");
-        if (ASPIRATION_STARTING_DELTA < 1
-                || ASPIRATION_STARTING_DELTA > int'(MAX_EVAL_SCORE) - MAX_ASPIRATION_THREAD_OFFSET)
-            $fatal(1, "ASPIRATION_STARTING_DELTA plus the thread offset must fit the positive score range");
-        if (ASPIRATION_DELTA_MULTIPLIER_Q3 <= 8 || ASPIRATION_DELTA_MULTIPLIER_Q3 > 64)
-            $fatal(1, "ASPIRATION_DELTA_MULTIPLIER_Q3 must represent a value in (1, 8]");
-        if (LMR_MINIMUM_DEPTH < 1 || LMR_MINIMUM_MOVE_NUMBER < 1)
-            $fatal(1, "LMR eligibility values must be positive");
-        if (NULL_MINIMUM_DEPTH < 1 || NULL_DEEP_DEPTH_THRESHOLD < NULL_MINIMUM_DEPTH)
-            $fatal(1, "null-move depth thresholds are inconsistent");
-        if (NULL_SHALLOW_REDUCTION >= NULL_MINIMUM_DEPTH
-                || NULL_DEEP_REDUCTION >= NULL_DEEP_DEPTH_THRESHOLD)
-            $fatal(1, "null-move reductions must leave a nonnegative child depth");
-        if (RFP_BASE_MARGIN < 0 || RFP_BASE_MARGIN > int'(MAX_EVAL_SCORE)
-                || RFP_MARGIN_PER_DEPTH < 0 || RFP_MARGIN_PER_DEPTH > int'(MAX_EVAL_SCORE)
-                || RFP_MAXIMUM_DEPTH < 1 || RFP_MAXIMUM_DEPTH > MAX_PLY_COUNT)
-            $fatal(1, "RFP parameters must fit the score range at a positive supported depth");
-        if (FUTILITY_BASE_MARGIN < 0 || FUTILITY_BASE_MARGIN > int'(MAX_EVAL_SCORE)
-                || FUTILITY_MARGIN_PER_DEPTH < 0
-                || FUTILITY_MARGIN_PER_DEPTH > int'(MAX_EVAL_SCORE)
-                || FUTILITY_MAXIMUM_DEPTH < 1
-                || FUTILITY_MAXIMUM_DEPTH >= SEARCH_STACK_DEPTH)
-            $fatal(1, "futility parameters must fit the score range and supported child depth");
-        if (QDELTA_MARGIN < 0 || QDELTA_MARGIN > int'(MAX_EVAL_SCORE))
-            $fatal(1, "QDELTA_MARGIN must fit the positive score range");
+        if (THREAD_COUNT < 1 || THREAD_COUNT > engine_config::THREAD_COUNT)
+            $fatal(1, "THREAD_COUNT must fit the global ThreadID width");
+        if (STACK_DEPTH < 1 || STACK_DEPTH > engine_config::STACK_DEPTH)
+            $fatal(1, "STACK_DEPTH must fit the global PlyIndex width");
+        if (search_config::FUTILITY_MAXIMUM_DEPTH >= STACK_DEPTH)
+            $fatal(1, "futility depth must fit the instantiated search stack");
     end
 `endif
 
-    typedef logic [THREAD_COUNT_BITS-1:0] ThreadCount;
-    typedef logic [SEARCH_THREAD_COUNT-1:0] SearchThreadMask;
+    typedef logic [$clog2(THREAD_COUNT + 1)-1:0] ThreadCount;
+    typedef logic [THREAD_COUNT-1:0] SearchThreadMask;
     // Controller-level request, response, and active-position state.
     SearchControllerState state;
     EngineControllerRequest active_req;
@@ -169,39 +83,39 @@ module search #(
     // Perft borrows search context zero and tracks whether each ply starts a node.
 
     // Per-thread search context and shared-pipeline bookkeeping.
-    (* maxfan = 12, max_fanout = 12 *) Move search_best_move[0:SEARCH_THREAD_COUNT-1];
-    Move search_ponder_move[0:SEARCH_THREAD_COUNT-1];
-    EvalScore search_root_best_score[0:SEARCH_THREAD_COUNT-1];
+    (* maxfan = 12, max_fanout = 12 *) Move search_best_move[0:THREAD_COUNT-1];
+    Move search_ponder_move[0:THREAD_COUNT-1];
+    EvalScore search_root_best_score[0:THREAD_COUNT-1];
     // A completed root child provides a legal fallback if the first iteration
     // is interrupted before it can produce an atomic completed result.
-    logic search_root_has_completed_move[0:SEARCH_THREAD_COUNT-1];
+    logic search_root_has_completed_move[0:THREAD_COUNT-1];
     // Root candidates are folded only after PVS/LMR recovery, so one bit is
     // enough to retain whether the current best lies strictly inside the
     // iteration's aspiration window rather than being only a score bound.
-    logic search_root_best_exact[0:SEARCH_THREAD_COUNT-1];
+    logic search_root_best_exact[0:THREAD_COUNT-1];
     NodeCountType search_nodes;
-    NodeCountType search_thread_nodes[0:SEARCH_THREAD_COUNT-1];
-    logic search_board_inflight[0:SEARCH_THREAD_COUNT-1];
-    logic search_move_inflight[0:SEARCH_THREAD_COUNT-1];
+    NodeCountType search_thread_nodes[0:THREAD_COUNT-1];
+    logic search_board_inflight[0:THREAD_COUNT-1];
+    logic search_move_inflight[0:THREAD_COUNT-1];
     // Generation owns parent storage until its final tops have been published.
     // Reads and speculative child preparation can proceed independently.
-    logic search_generation_inflight[0:SEARCH_THREAD_COUNT-1];
-    PlyIndex search_generation_ply[0:SEARCH_THREAD_COUNT-1];
-    logic search_tt_lookup_inflight[0:SEARCH_THREAD_COUNT-1];
-    logic search_tt_response_pending[0:SEARCH_THREAD_COUNT-1];
-    logic search_repetition_pending[0:SEARCH_THREAD_COUNT-1];
-    logic search_repetition_done[0:SEARCH_THREAD_COUNT-1];
-    logic search_repetition_draw[0:SEARCH_THREAD_COUNT-1];
+    logic search_generation_inflight[0:THREAD_COUNT-1];
+    PlyIndex search_generation_ply[0:THREAD_COUNT-1];
+    logic search_tt_lookup_inflight[0:THREAD_COUNT-1];
+    logic search_tt_response_pending[0:THREAD_COUNT-1];
+    logic search_repetition_pending[0:THREAD_COUNT-1];
+    logic search_repetition_done[0:THREAD_COUNT-1];
+    logic search_repetition_draw[0:THREAD_COUNT-1];
     // A node probes TT once before descending, so its history flag needs no
     // stack copy when a child temporarily replaces the thread's live state.
-    logic search_repetition_seen_before[0:SEARCH_THREAD_COUNT-1];
-    logic search_tt_validation_pending[0:SEARCH_THREAD_COUNT-1];
-    logic search_tt_validation_passed[0:SEARCH_THREAD_COUNT-1];
-    logic search_tt_validation_forced[0:SEARCH_THREAD_COUNT-1];
-    logic search_tt_history_required[0:SEARCH_THREAD_COUNT-1];
-    TTLookupResponse search_tt_response[0:SEARCH_THREAD_COUNT-1];
+    logic search_repetition_seen_before[0:THREAD_COUNT-1];
+    logic search_tt_validation_pending[0:THREAD_COUNT-1];
+    logic search_tt_validation_passed[0:THREAD_COUNT-1];
+    logic search_tt_validation_forced[0:THREAD_COUNT-1];
+    logic search_tt_history_required[0:THREAD_COUNT-1];
+    TTLookupResponse search_tt_response[0:THREAD_COUNT-1];
 
-    logic search_board_tag_valid_pipe[0:SEARCH_BOARD_TAG_PIPE_LEN-1];
+    logic search_board_tag_valid_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
 
 `ifndef SYNTHESIS
     ThreadID search_board_result_thread_id;
@@ -213,53 +127,53 @@ module search #(
 `endif
 
     // Position and stack state owned by each search context.
-    Move search_pending_move[0:SEARCH_THREAD_COUNT-1];
+    Move search_pending_move[0:THREAD_COUNT-1];
     // Preserve ordering evidence when a popped move waits for board issue.
-    MoveBucketIndex search_pending_move_bucket[0:SEARCH_THREAD_COUNT-1];
-    FullBoard search_board[0:SEARCH_THREAD_COUNT-1];
+    MoveBucketIndex search_pending_move_bucket[0:THREAD_COUNT-1];
+    FullBoard search_board[0:THREAD_COUNT-1];
     // Cache the side-to-move check status with each board so move dispatch does
     // not put the round-robin board mux in front of the full attack scan.
-    logic search_board_in_check[0:SEARCH_THREAD_COUNT-1];
-    ZobristKey search_zobrist_key[0:SEARCH_THREAD_COUNT-1];
-    PstEvalPair search_pst_eval[0:SEARCH_THREAD_COUNT-1];
-    PieceCount search_piece_count[0:SEARCH_THREAD_COUNT-1];
-    SearchStackEntry search_stack_top[0:SEARCH_THREAD_COUNT-1];
+    logic search_board_in_check[0:THREAD_COUNT-1];
+    ZobristKey search_zobrist_key[0:THREAD_COUNT-1];
+    PstEvalPair search_pst_eval[0:THREAD_COUNT-1];
+    PieceCount search_piece_count[0:THREAD_COUNT-1];
+    SearchStackEntry search_stack_top[0:THREAD_COUNT-1];
 
-    Move search_return_move[0:SEARCH_THREAD_COUNT-1];
-    Move search_return_ponder_move[0:SEARCH_THREAD_COUNT-1];
-    PlyIndex search_ply[0:SEARCH_THREAD_COUNT-1];
-    SearchDepth search_thread_target_depth[0:SEARCH_THREAD_COUNT-1];
+    Move search_return_move[0:THREAD_COUNT-1];
+    Move search_return_ponder_move[0:THREAD_COUNT-1];
+    PlyIndex search_ply[0:THREAD_COUNT-1];
+    SearchDepth search_thread_target_depth[0:THREAD_COUNT-1];
     SearchDepth search_max_depth;
     SearchDepth search_completed_depth;
     Move search_completed_best_move;
     Move search_root_fallback_move;
     Move search_completed_ponder_move;
     EvalScore search_completed_score;
-    EvalScore search_thread_root_alpha[0:SEARCH_THREAD_COUNT-1];
-    EvalScore search_thread_root_beta[0:SEARCH_THREAD_COUNT-1];
-    AspirationDelta search_thread_aspiration_delta[0:SEARCH_THREAD_COUNT-1];
-    logic search_thread_aspiration_active[0:SEARCH_THREAD_COUNT-1];
-    Move search_thread_iteration_best_move[0:SEARCH_THREAD_COUNT-1];
-    Move search_thread_iteration_ponder_move[0:SEARCH_THREAD_COUNT-1];
-    EvalScore search_thread_iteration_score[0:SEARCH_THREAD_COUNT-1];
+    EvalScore search_thread_root_alpha[0:THREAD_COUNT-1];
+    EvalScore search_thread_root_beta[0:THREAD_COUNT-1];
+    AspirationDelta search_thread_aspiration_delta[0:THREAD_COUNT-1];
+    logic search_thread_aspiration_active[0:THREAD_COUNT-1];
+    Move search_thread_iteration_best_move[0:THREAD_COUNT-1];
+    Move search_thread_iteration_ponder_move[0:THREAD_COUNT-1];
+    EvalScore search_thread_iteration_score[0:THREAD_COUNT-1];
 
-    logic [7:0] search_thread_completed_depth[0:SEARCH_THREAD_COUNT-1];
-    Move search_thread_completed_best_move[0:SEARCH_THREAD_COUNT-1];
+    logic [7:0] search_thread_completed_depth[0:THREAD_COUNT-1];
+    Move search_thread_completed_best_move[0:THREAD_COUNT-1];
 
     SearchThreadMask search_terminal_no_move_mask;
-    SearchThreadPhase search_thread_phase[0:SEARCH_THREAD_COUNT-1];
+    SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1];
     ThreadCount search_active_thread_count;
-    EvalScore search_return_score[0:SEARCH_THREAD_COUNT-1];
-    logic search_return_valid[0:SEARCH_THREAD_COUNT-1];
-    logic search_return_was_scout[0:SEARCH_THREAD_COUNT-1];
-    logic search_return_was_reduced[0:SEARCH_THREAD_COUNT-1];
-    logic search_return_was_null[0:SEARCH_THREAD_COUNT-1];
-    logic search_pvs_research[0:SEARCH_THREAD_COUNT-1];
+    EvalScore search_return_score[0:THREAD_COUNT-1];
+    logic search_return_valid[0:THREAD_COUNT-1];
+    logic search_return_was_scout[0:THREAD_COUNT-1];
+    logic search_return_was_reduced[0:THREAD_COUNT-1];
+    logic search_return_was_null[0:THREAD_COUNT-1];
+    logic search_pvs_research[0:THREAD_COUNT-1];
 
-    logic search_eval_is_stand_pat[0:SEARCH_THREAD_COUNT-1];
-    logic search_eval_is_rfp[0:SEARCH_THREAD_COUNT-1];
-    logic search_eval_is_futility[0:SEARCH_THREAD_COUNT-1];
-    logic search_futility_eval_pending[0:SEARCH_THREAD_COUNT-1];
+    logic search_eval_is_stand_pat[0:THREAD_COUNT-1];
+    logic search_eval_is_rfp[0:THREAD_COUNT-1];
+    logic search_eval_is_futility[0:THREAD_COUNT-1];
+    logic search_futility_eval_pending[0:THREAD_COUNT-1];
     logic terminal_result_valid_pipe;
     ThreadID terminal_result_thread_pipe;
     EvalScore terminal_result_score_pipe;
@@ -330,19 +244,19 @@ module search #(
     logic move_pop_resp_found;
     Move move_pop_resp_move;
     MoveBucketIndex move_pop_resp_bucket;
-    logic move_pop_valid_vec[SEARCH_THREAD_COUNT], move_pop_ready_vec[SEARCH_THREAD_COUNT];
-    logic move_node_init_valid[SEARCH_THREAD_COUNT];
-    logic move_node_init_ready[SEARCH_THREAD_COUNT];
-    PlyIndex move_node_init_ply[SEARCH_THREAD_COUNT];
-    logic search_node_init_pending[SEARCH_THREAD_COUNT];
-    logic search_node_init_done[SEARCH_THREAD_COUNT];
-    logic move_bad_noisy_enable[SEARCH_THREAD_COUNT];
-    PlyIndex move_pop_ply_vec[SEARCH_THREAD_COUNT], move_pop_resp_ply_vec[SEARCH_THREAD_COUNT];
-    logic move_pop_resp_valid_vec[SEARCH_THREAD_COUNT], move_pop_resp_ready_vec[SEARCH_THREAD_COUNT];
-    logic move_pop_resp_found_vec[SEARCH_THREAD_COUNT];
-    logic move_pop_resp_pending_vec[SEARCH_THREAD_COUNT];
-    Move move_pop_resp_move_vec[SEARCH_THREAD_COUNT];
-    MoveBucketIndex move_pop_resp_bucket_vec[SEARCH_THREAD_COUNT];
+    logic move_pop_valid_vec[THREAD_COUNT], move_pop_ready_vec[THREAD_COUNT];
+    logic move_node_init_valid[THREAD_COUNT];
+    logic move_node_init_ready[THREAD_COUNT];
+    PlyIndex move_node_init_ply[THREAD_COUNT];
+    logic search_node_init_pending[THREAD_COUNT];
+    logic search_node_init_done[THREAD_COUNT];
+    logic move_bad_noisy_enable[THREAD_COUNT];
+    PlyIndex move_pop_ply_vec[THREAD_COUNT], move_pop_resp_ply_vec[THREAD_COUNT];
+    logic move_pop_resp_valid_vec[THREAD_COUNT], move_pop_resp_ready_vec[THREAD_COUNT];
+    logic move_pop_resp_found_vec[THREAD_COUNT];
+    logic move_pop_resp_pending_vec[THREAD_COUNT];
+    Move move_pop_resp_move_vec[THREAD_COUNT];
+    MoveBucketIndex move_pop_resp_bucket_vec[THREAD_COUNT];
     logic move_history_update_valid;
     logic move_history_update_ready;
     ThreadID move_history_update_thread;
@@ -364,15 +278,15 @@ module search #(
     logic [39:0] move_stat_generation_cycles;
     logic [39:0] move_stat_bucket_count[MOVE_BUCKET_COUNT];
     MoveBucketTop move_stat_bucket_high_water[MOVE_BUCKET_COUNT];
-    logic history_update_pending[0:SEARCH_THREAD_COUNT-1];
-    Color history_update_pending_color[0:SEARCH_THREAD_COUNT-1];
-    Position history_update_pending_from[0:SEARCH_THREAD_COUNT-1];
-    Position history_update_pending_to[0:SEARCH_THREAD_COUNT-1];
-    PlyIndex history_update_pending_depth[0:SEARCH_THREAD_COUNT-1];
-    logic [11:0] history_update_pending_failed0[0:SEARCH_THREAD_COUNT-1];
-    logic [11:0] history_update_pending_failed1[0:SEARCH_THREAD_COUNT-1];
-    logic [11:0] history_update_pending_failed2[0:SEARCH_THREAD_COUNT-1];
-    logic [1:0] history_update_pending_failed_count[0:SEARCH_THREAD_COUNT-1];
+    logic history_update_pending[0:THREAD_COUNT-1];
+    Color history_update_pending_color[0:THREAD_COUNT-1];
+    Position history_update_pending_from[0:THREAD_COUNT-1];
+    Position history_update_pending_to[0:THREAD_COUNT-1];
+    PlyIndex history_update_pending_depth[0:THREAD_COUNT-1];
+    logic [11:0] history_update_pending_failed0[0:THREAD_COUNT-1];
+    logic [11:0] history_update_pending_failed1[0:THREAD_COUNT-1];
+    logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1];
+    logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1];
 
     logic nnue_build_busy;
     logic nnue_roots_initialized, nnue_setup_copy_pending;
@@ -387,10 +301,10 @@ module search #(
     logic nnue_result_valid;
     NnueCorrection nnue_result;
     PstEvalScore nnue_result_pst;
-    logic nnue_state_valid[0:SEARCH_THREAD_COUNT-1];
-    logic nnue_plan_pending[0:SEARCH_THREAD_COUNT-1];
-    logic nnue_plan_inflight[0:SEARCH_THREAD_COUNT-1];
-    SearchNnuePlan nnue_plan[0:SEARCH_THREAD_COUNT-1];
+    logic nnue_state_valid[0:THREAD_COUNT-1];
+    logic nnue_plan_pending[0:THREAD_COUNT-1];
+    logic nnue_plan_inflight[0:THREAD_COUNT-1];
+    SearchNnuePlan nnue_plan[0:THREAD_COUNT-1];
     logic nnue_delta_busy;
     ThreadID nnue_delta_thread;
 
@@ -467,14 +381,14 @@ module search #(
     logic [1:0] repetition_resp_count;
 
     // One saturating counter per thread; slot selection reuses the existing ply.
-    NnueSlot nnue_cached_reverses[SEARCH_THREAD_COUNT];
+    NnueSlot nnue_cached_reverses[THREAD_COUNT];
     NnueSetupStep nnue_setup_step;
     Tile nnue_setup_new_tile;
     logic nnue_quiescent, nnue_draining;
 
     BoardPolicyResult board_result;
     ReturnPolicy return_decision;
-    ReturnPolicy saved_return[SEARCH_THREAD_COUNT];
+    ReturnPolicy saved_return[THREAD_COUNT];
     NodePolicyResult tt_policy, eval_policy;
     ThreadID eval_tid, return_tid, terminal_tid;
     logic terminal_no_move;
@@ -484,8 +398,8 @@ module search #(
     logic initialize_search;
     logic tt_rfp_eligible, tt_null_eligible, tt_history_required;
     IterationResult iteration;
-    ThreadActions actions[SEARCH_THREAD_COUNT];
-    ThreadAccepts accepts[SEARCH_THREAD_COUNT];
+    ThreadActions actions[THREAD_COUNT];
+    ThreadAccepts accepts[THREAD_COUNT];
     EngineControllerResponse stopped_result;
     logic [7:0] stop_reason;
     logic allow_partial;
@@ -496,10 +410,10 @@ module search #(
     ThreadID stack_tid;
     PlyIndex stack_ply;
     SearchStackEntry stack_data;
-    logic [SEARCH_THREAD_COUNT-1:0] done_mask;
+    logic [THREAD_COUNT-1:0] done_mask;
 
     search_statistics #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
+        .THREAD_COUNT(THREAD_COUNT),
         .ENABLE_SEARCH_STATS(ENABLE_SEARCH_STATS)
     ) statistics (
         .state, .active_pst_eval, .search_tt_lookup_inflight, .search_thread_phase,
@@ -511,7 +425,7 @@ module search #(
     );
 
     search_result_selector #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT)
+        .THREAD_COUNT(THREAD_COUNT)
     ) result_selector (
         .active_req, .search_best_move, .search_ponder_move, .search_root_best_score,
         .search_root_has_completed_move, .search_root_best_exact, .search_nodes,
@@ -524,22 +438,15 @@ module search #(
     );
 
     search_stack #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH)
+        .THREAD_COUNT(THREAD_COUNT),
+        .STACK_DEPTH(STACK_DEPTH)
     ) stack (
         .board_update_op, .board_update_thread_id, .board_update_ply, .stack_parent, .stack_write,
         .stack_tid, .stack_ply, .stack_data, .clk
     );
 
     search_iteration_controller #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .ASPIRATION_STARTING_DELTA(ASPIRATION_STARTING_DELTA),
-        .ASPIRATION_DELTA_MULTIPLIER_Q3(ASPIRATION_DELTA_MULTIPLIER_Q3),
-        .SOFT_FACTOR_DEFAULT(SOFT_FACTOR_DEFAULT),
-        .SOFT_FACTOR_MINIMUM(SOFT_FACTOR_MINIMUM),
-        .SOFT_FACTOR_MAXIMUM(SOFT_FACTOR_MAXIMUM),
-        .STABLE_DEPTH_THRESHOLD(STABLE_DEPTH_THRESHOLD),
-        .SCORE_DROP_THRESHOLD(SCORE_DROP_THRESHOLD)
+        .THREAD_COUNT(THREAD_COUNT)
     ) iterations (
         .active_req, .search_thread_target_depth, .search_max_depth, .search_completed_depth,
         .search_thread_root_alpha, .search_thread_root_beta, .search_thread_aspiration_delta,
@@ -551,9 +458,8 @@ module search #(
     );
 
     search_master_fsm #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
-        .SOFT_FACTOR_DEFAULT(SOFT_FACTOR_DEFAULT)
+        .THREAD_COUNT(THREAD_COUNT),
+        .STACK_DEPTH(STACK_DEPTH)
     ) master (
         .state, .active_req, .active_board, .active_board_in_check,
         .active_zobrist_key, .active_pst_eval, .active_piece_count, .new_setup_index,
@@ -584,7 +490,7 @@ module search #(
     );
 
     search_nnue_controller #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT)
+        .THREAD_COUNT(THREAD_COUNT)
     ) nnue_control (
         .state, .active_board, .search_board_tag_valid_pipe, .search_board, .search_pst_eval,
         .search_piece_count, .search_ply, .nnue_build_busy, .nnue_roots_initialized, .nnue_setup_copy_pending, .nnue_root_init_thread,
@@ -598,16 +504,7 @@ module search #(
     );
 
     search_node_policy_pipeline #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .NULL_MINIMUM_DEPTH(NULL_MINIMUM_DEPTH),
-        .NULL_DEEP_DEPTH_THRESHOLD(NULL_DEEP_DEPTH_THRESHOLD),
-        .NULL_SHALLOW_REDUCTION(NULL_SHALLOW_REDUCTION),
-        .NULL_DEEP_REDUCTION(NULL_DEEP_REDUCTION),
-        .RFP_BASE_MARGIN(RFP_BASE_MARGIN),
-        .RFP_MARGIN_PER_DEPTH(RFP_MARGIN_PER_DEPTH),
-        .RFP_MAXIMUM_DEPTH(RFP_MAXIMUM_DEPTH),
-        .TT_VALIDATE_MINIMUM_DEPTH(TT_VALIDATE_MINIMUM_DEPTH),
-        .TT_VALIDATE_BYPASS_HALFMOVES(TT_VALIDATE_BYPASS_HALFMOVES)
+        .THREAD_COUNT(THREAD_COUNT)
     ) node_policy (
         .search_repetition_seen_before, .search_tt_validation_passed, .search_tt_validation_forced,
         .search_tt_history_required, .search_board, .search_board_in_check, .search_stack_top,
@@ -621,20 +518,8 @@ module search #(
     );
 
     search_board_pipeline #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
-        .LMR_A_Q8(LMR_A_Q8),
-        .LMR_B_Q8(LMR_B_Q8),
-        .LMR_MINIMUM_DEPTH(LMR_MINIMUM_DEPTH),
-        .LMR_MINIMUM_MOVE_NUMBER(LMR_MINIMUM_MOVE_NUMBER),
-        .NULL_MINIMUM_DEPTH(NULL_MINIMUM_DEPTH),
-        .NULL_DEEP_DEPTH_THRESHOLD(NULL_DEEP_DEPTH_THRESHOLD),
-        .NULL_SHALLOW_REDUCTION(NULL_SHALLOW_REDUCTION),
-        .NULL_DEEP_REDUCTION(NULL_DEEP_REDUCTION),
-        .FUTILITY_BASE_MARGIN(FUTILITY_BASE_MARGIN),
-        .FUTILITY_MARGIN_PER_DEPTH(FUTILITY_MARGIN_PER_DEPTH),
-        .FUTILITY_MAXIMUM_DEPTH(FUTILITY_MAXIMUM_DEPTH),
-        .QDELTA_MARGIN(QDELTA_MARGIN)
+        .THREAD_COUNT(THREAD_COUNT),
+        .STACK_DEPTH(STACK_DEPTH)
     ) board_lane (
         .state, .active_req, .search_tt_validation_pending, .search_board_tag_valid_pipe,
         .search_pending_move, .search_pending_move_bucket, .search_board, .search_board_in_check,
@@ -653,7 +538,7 @@ module search #(
     );
 
     search_scheduler #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT)
+        .THREAD_COUNT(THREAD_COUNT)
     ) scheduler (
         .state, .active_req, .active_board, .active_zobrist_key, .active_pst_eval,
         .active_piece_count, .new_setup_index, .actions,
@@ -691,10 +576,10 @@ module search #(
 
     genvar t;
     generate
-    for (t = 0; t < SEARCH_THREAD_COUNT; t++) begin : gen_thread
+    for (t = 0; t < THREAD_COUNT; t++) begin : gen_thread
         // Decode requested work from registered state before shared arbitration.
         search_thread_actions #(
-            .THREAD_ID(t), .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH)
+            .THREAD_ID(t), .STACK_DEPTH(STACK_DEPTH)
         ) decode (
             .phase(search_thread_phase[t]), .node(search_stack_top[t]), .ply(search_ply[t]),
             .halfmove_clock(search_board[t].halfmove_clock), .in_check(search_board_in_check[t]),
@@ -709,7 +594,6 @@ module search #(
         );
 
         search_thread #(
-            .ASPIRATION_STARTING_DELTA(ASPIRATION_STARTING_DELTA),
             .THREAD_ID(t)
         ) context_regs (
             .state, .active_req, .active_board, .active_board_in_check, .active_zobrist_key,
@@ -804,7 +688,7 @@ module search #(
     endgenerate
 
     repetition_checker #(
-        .SEARCH_THREAD_COUNT(SEARCH_THREAD_COUNT), .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
+        .THREAD_COUNT(THREAD_COUNT), .STACK_DEPTH(STACK_DEPTH),
         .ACTIVE_HISTORY_DEPTH(ACTIVE_REPETITION_DEPTH), .EPOCH_BITS(REPETITION_EPOCH_BITS)
     ) repetition_checker_inst (
         .clk(clk), .rst_n(core_rst_n), .flush(state == CTRL_FLUSH_RESPOND),
@@ -822,27 +706,12 @@ module search #(
     );
 
     move_generator #(
-        .THREAD_COUNT(SEARCH_THREAD_COUNT),
-        .SEARCH_STACK_DEPTH(SEARCH_STACK_DEPTH),
-        .MOVE_MEMORY_ENTRIES(MOVE_MEMORY_ENTRIES),
-        .MOVE_BUCKET_0_RATIO(MOVE_BUCKET_0_RATIO),
-        .MOVE_BUCKET_1_RATIO(MOVE_BUCKET_1_RATIO),
-        .MOVE_BUCKET_2_RATIO(MOVE_BUCKET_2_RATIO),
-        .MOVE_BUCKET_3_RATIO(MOVE_BUCKET_3_RATIO),
-        .MOVE_BUCKET_4_RATIO(MOVE_BUCKET_4_RATIO),
-        .MOVE_BUCKET_5_RATIO(MOVE_BUCKET_5_RATIO),
-        .MOVE_BUCKET_6_RATIO(MOVE_BUCKET_6_RATIO),
-        .MOVE_BUCKET_7_RATIO(MOVE_BUCKET_7_RATIO),
-        .HISTORY_ENTRY_COUNT(HISTORY_ENTRY_COUNT),
-        .HISTORY_ENTRY_BITS(HISTORY_ENTRY_BITS),
+        .THREAD_COUNT(THREAD_COUNT),
+        .STACK_DEPTH(STACK_DEPTH),
         .HISTORY_DEFAULT_SCORE(HISTORY_DEFAULT_SCORE),
-        .HISTORY_REWARD_PER_DEPTH(HISTORY_REWARD_PER_DEPTH),
-        .HISTORY_MAXIMUM_REWARD(HISTORY_MAXIMUM_REWARD),
-        .HISTORY_MALUS_DIVISOR(HISTORY_MALUS_DIVISOR),
         .QUIET_THRESHOLD_1(QUIET_THRESHOLD_1),
         .QUIET_THRESHOLD_2(QUIET_THRESHOLD_2),
         .QUIET_THRESHOLD_3(QUIET_THRESHOLD_3),
-        .CASTLING_HISTORY_BONUS(CASTLING_HISTORY_BONUS),
         .EXCLUSIVE_THREAD_ISSUE(1'b1),
         .ENABLE_STATS(ENABLE_SEARCH_STATS)
     ) move_generator (
@@ -899,14 +768,7 @@ module search #(
     // TT transport resets with its external memory domain; NNUE draining
     // delays only controller ownership and position-dependent pipelines.
     tt_external_load_store #(
-        .CACHE_INDEX_BITS(TT_CACHE_INDEX_BITS),
-        .STORE_FIFO_DEPTH(TT_STORE_FIFO_DEPTH),
-        .OUTSTANDING_DEPTH(TT_OUTSTANDING_DEPTH),
-        .RESPONSE_FIFO_DEPTH(TT_RESPONSE_FIFO_DEPTH),
-        .WRITEBACK_FIFO_DEPTH(TT_WRITEBACK_FIFO_DEPTH),
-        .ENTRY_COUNT(TT_ENTRY_COUNT),
-        .TAG_BITS(TT_TAG_BITS),
-        .STALE_DEPTH_TOLERANCE(TT_STALE_DEPTH_TOLERANCE)
+        .ENTRY_COUNT(TT_ENTRY_COUNT)
     ) tt_frontend (
         .clk(clk), .rst_n(rst_n), .memory_clk(tt_memory_clk), .memory_rst_n(tt_memory_rst_n), .memory_ready(tt_memory_ready), .memory_error(tt_memory_error),
         .clear(tt_clear), .clear_busy(tt_clear_busy),
@@ -940,19 +802,7 @@ module search #(
     );
 
     // The master sequences all budget requests and samples the results on done.
-    search_time_allocator #(
-        .MOVES_TO_GO_BUFFER(MOVES_TO_GO_BUFFER),
-        .DEFAULT_MOVES_DIVISOR(DEFAULT_MOVES_DIVISOR),
-        .INCREMENT_NUMERATOR(INCREMENT_NUMERATOR),
-        .INCREMENT_DENOMINATOR(INCREMENT_DENOMINATOR),
-        .HARD_BASE_MULTIPLIER(HARD_BASE_MULTIPLIER),
-        .HARD_TIME_NUMERATOR(HARD_TIME_NUMERATOR),
-        .HARD_TIME_DENOMINATOR(HARD_TIME_DENOMINATOR),
-        .SOFT_FACTOR_DEFAULT(SOFT_FACTOR_DEFAULT),
-        .NEXT_DEPTH_NUMERATOR(NEXT_DEPTH_NUMERATOR),
-        .NEXT_DEPTH_DENOMINATOR(NEXT_DEPTH_DENOMINATOR),
-        .SINGLE_LEGAL_MOVE_MS(SINGLE_LEGAL_MOVE_MS)
-    ) time_allocator (
+    search_time_allocator time_allocator (
         .clk(clk),
         .rst_n(core_rst_n),
         .cancel(time_management_cancel),
@@ -989,7 +839,7 @@ module search #(
 
     always_comb begin
         search_active_thread_count = '0;
-        for (int i = 0; i < SEARCH_THREAD_COUNT; i++) begin
+        for (int i = 0; i < THREAD_COUNT; i++) begin
             if (search_thread_phase[i] != SEARCH_PHASE_DONE)
                 search_active_thread_count += ThreadCount'(1);
         end

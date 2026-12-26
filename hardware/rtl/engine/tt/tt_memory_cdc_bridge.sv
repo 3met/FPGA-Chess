@@ -49,10 +49,8 @@ module tt_memory_cdc_bridge #(
 );
     localparam int WAY_WORDS = WAY_BITS / TT_WORD_BITS;
     localparam int ENTRY_WORDS = TT_WAYS * WAY_WORDS;
-    localparam int COUNT_BITS = $clog2(ENTRY_WORDS + 1);
-    localparam int WAY_INDEX_BITS = $clog2(TT_WAYS);
     typedef logic [ENTRY_INDEX_BITS-1:0] EntryIndex;
-    typedef logic [WAY_INDEX_BITS-1:0] WayIndex;
+    typedef logic [$clog2(TT_WAYS)-1:0] WayIndex;
     typedef struct packed { EntryIndex entry_index; WayIndex way_index; logic [WAY_BITS-1:0] data; } WayWrite;
     typedef enum logic [3:0] {
         S_IDLE, S_READ, S_READ_DONE, S_READ_PAD, S_WRITE, S_WRITE_DONE,
@@ -74,7 +72,7 @@ module tt_memory_cdc_bridge #(
     TTWordAddress request_address;
     logic [TT_WORD_BITS-1:0] response_word;
     logic [WAY_BITS-1:0] active_way;
-    logic [COUNT_BITS-1:0] word_count;
+    logic [$clog2(ENTRY_WORDS + 1)-1:0] word_count;
     TTWordAddress clear_address;
     logic clear_done_toggle;
     (* ASYNC_REG = "TRUE", altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *)

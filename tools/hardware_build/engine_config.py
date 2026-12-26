@@ -37,16 +37,12 @@ def engine_config_digest(config: dict) -> str:
     return hashlib.sha256(canonical).hexdigest()
 
 
-def engine_rtl_parameter_values(config: dict) -> dict[str, int]:
+def engine_rtl_parameter_values(config: dict) -> dict[str, int | list[int]]:
     """Translate one resolved engine profile into the shared RTL parameters."""
-    search = config["search"]
-    thresholds = search["quiet_bucket_thresholds"]
-    increment = search["increment_fraction"]
-    hard_time = search["hard_time_fraction"]
-    next_depth = search["next_depth_fraction"]
     return {
-        "SEARCH_THREAD_COUNT": config["threads"],
-        "SEARCH_STACK_DEPTH": config["stack_depth"],
+        "THREAD_COUNT": config["threads"],
+        "STACK_DEPTH": config["stack_depth"],
+        "NNUE_CACHE_ENTRIES": config["nnue_cache_entries"],
         "TT_TAG_BITS": config["tt_tag_bits"],
         "TT_CACHE_INDEX_BITS": config["tt_cache_index_bits"],
         "TT_STORE_FIFO_DEPTH": config["tt_store_fifo_depth"],
@@ -54,11 +50,22 @@ def engine_rtl_parameter_values(config: dict) -> dict[str, int]:
         "TT_RESPONSE_FIFO_DEPTH": config["tt_response_fifo_depth"],
         "TT_WRITEBACK_FIFO_DEPTH": config["tt_writeback_fifo_depth"],
         "MOVE_MEMORY_ENTRIES": config["move_memory_entries"],
-        **{f"MOVE_BUCKET_{7-index}_RATIO": ratio
-           for index, ratio in enumerate(config["move_bucket_ratios_descending"])},
+        # Profiles list high priority first. RTL arrays start with bucket zero.
+        "MOVE_BUCKET_RATIOS": config["move_bucket_ratios_descending"][::-1],
         "HISTORY_ENTRY_COUNT": config["history_entry_count"],
         "HISTORY_ENTRY_BITS": config["history_entry_bits"],
         "ENABLE_SEARCH_STATS": int(config["search_statistics"]),
+    }
+
+
+def search_rtl_parameter_values(config: dict) -> dict[str, int]:
+    """Convert search policy into the constants consumed by the search pipelines."""
+    search = config["search"]
+    thresholds = search["quiet_bucket_thresholds"]
+    increment = search["increment_fraction"]
+    hard_time = search["hard_time_fraction"]
+    next_depth = search["next_depth_fraction"]
+    return {
         "ASPIRATION_STARTING_DELTA": search["aspiration_starting_delta"],
         "ASPIRATION_DELTA_MULTIPLIER_Q3": search["aspiration_delta_multiplier_q3"],
         "LMR_A_Q8": search["lmr_a_q8"],
@@ -366,13 +373,15 @@ def validate_search_capacity(config: dict) -> None:
         raise BuildError("Futility maximum predicted depth must be smaller than the engine stack depth")
 
 
-def load_engine_config(value: str) -> dict:
-    """Resolve one FPGA engine profile and its referenced search policy."""
+def load_engine_config(value: str, *, include_evaluation: bool = True) -> dict:
+    """Resolve an engine profile, skipping model I/O for isolated RTL without evaluation."""
+    if not isinstance(value, str) or not value:
+        raise BuildError("engine_config must be a nonempty repository path")
     engine_path = repo_path(value)
     engine_profile = _load_object(engine_path, "engine configuration")
     _require_keys(
         engine_profile,
-        {"evaluation_file", "search_config", "engine", "transposition_table", "history_heuristic", "move_memory", "instrumentation", "clocks"},
+        {"evaluation_file", "search_config", "engine", "transposition_table", "history_heuristic", "move_memory", "instrumentation"},
         rel(engine_path),
     )
     search_value = engine_profile.get("search_config")
@@ -402,7 +411,7 @@ def load_engine_config(value: str) -> dict:
         raise BuildError("move_memory bucket capacities must fit the 11-bit bucket pointers")
 
     resolved = {
-        **evaluation_config(engine_profile),
+        **(evaluation_config(engine_profile) if include_evaluation else {}),
         "move_memory_entries": entries,
         "move_bucket_ratios_descending": ratios,
         "engine_config": rel(engine_path),
@@ -410,7 +419,6 @@ def load_engine_config(value: str) -> dict:
         "threads": _integer(engine, "threads", f"{rel(engine_path)}.engine", 1),
         "stack_depth": _integer(engine, "stack_depth", f"{rel(engine_path)}.engine", 1),
         "nnue_cache_entries": _integer(engine, "nnue_cache_entries", f"{rel(engine_path)}.engine", 2),
-        "clocks": resolve_clocks(engine_profile.get("clocks")),
         "tt_tag_bits": _integer(tt, "tag_bits", f"{rel(engine_path)}.transposition_table", 1, 63),
         "tt_cache_index_bits": _integer(tt, "cache_index_bits", f"{rel(engine_path)}.transposition_table", 1),
         "tt_store_fifo_depth": _integer(tt, "store_fifo_depth", f"{rel(engine_path)}.transposition_table", 2),
@@ -454,10 +462,22 @@ def load_engine_config(value: str) -> dict:
     return resolved
 
 
-def engine_config_for_target(target: dict) -> dict | None:
-    value = target.get("engine_config")
-    if value is None:
-        return None
+def load_board_config(value: str, engine_override: str | None = None) -> dict:
+    """Bind an engine to the board clocks, honoring an explicit engine selection."""
     if not isinstance(value, str) or not value:
-        raise BuildError("Synthesis target engine_config must be a nonempty repository path")
-    return load_engine_config(value)
+        raise BuildError("board_config must be a nonempty repository path")
+    board_path = repo_path(value)
+    board = _load_object(board_path, "board configuration")
+    _require_keys(board, {"engine_config", "clocks"}, rel(board_path))
+    resolved = load_engine_config(board["engine_config"] if engine_override is None else engine_override)
+    resolved["board_config"] = rel(board_path)
+    resolved["clocks"] = resolve_clocks(board["clocks"])
+    resolved["digest"] = engine_config_digest(resolved)
+    return resolved
+
+
+def config_for_target(target: dict) -> dict:
+    """Resolve an FPGA board or an isolated module synthesis target."""
+    if "board_config" in target:
+        return load_board_config(target["board_config"], target.get("engine_config"))
+    return load_engine_config(target.get("engine_config"))

@@ -19,8 +19,6 @@ from software.engine.protocol import (
     encode_fen,
 )
 
-from tools.evaluation_model import ROM_FILES
-
 from .common import (
     BUILD_ROOT,
     RTL_COMPILE_TIMEOUT_SECONDS,
@@ -34,14 +32,13 @@ from .common import (
     run_command,
     tool_workers,
 )
-from .clocks import clock_rtl_parameters, resolve_clocks
+from .clocks import resolve_clocks
 from .engine_config import (
     engine_config_digest,
-    engine_rtl_parameter_values,
-    load_engine_config,
+    load_board_config,
     validate_search_capacity,
 )
-from .manifest import expand_source_set, load_manifest
+from .manifest import DEFAULT_PROFILE_TARGET, expand_source_set, load_manifest
 from .profile_format import format_profile_topics
 from .profile_runs import (
     complete_profile_run, prepare_profile_run, profile_output_dir, write_profile_reports,
@@ -52,19 +49,20 @@ from .profile_report import (
     build_profile_suite_report,
     parse_metric_records,
 )
-from .rtl_config import rtl_config_source, write_rtl_config
+from .rtl_config import PACKAGES, configuration_inputs, configured_sources, render_packages
 from .simulation import has_sim_errors
 
 
 VERILATOR_PROFILE_CACHE_LIMIT = 10
-DEFAULT_PROFILE_TARGET = "quartus-de1-soc"
 VERILATOR_TRAINING_NODES = 3000
 VERILATOR_TRAINING_FENS = (STARTPOS_FEN, *(
     case.fen for case in PROFILE_POSITIONS
     if case.name in {"high-branching-castling-tactical", "pure-pawn-endgame"}
 ))
 
+
 def _profile_fingerprint(sources: list[Path], extra: str = "") -> str:
+    """Include generated package contents and all transitive RTL inputs in the cache key."""
     digest = hashlib.sha256()
     digest.update(b"engine-profile-v2")
     digest.update(extra.encode())
@@ -72,18 +70,6 @@ def _profile_fingerprint(sources: list[Path], extra: str = "") -> str:
         digest.update(source.as_posix().encode())
         digest.update(source.read_bytes())
     return digest.hexdigest()
-
-
-def _profile_parameter_args(config: dict, prefix: str) -> list[str]:
-    """Translate the same resolved RTL parameters used by synthesis."""
-    values = engine_rtl_parameter_values(config)
-    return [f"{prefix}{name}={value}" for name, value in values.items()]
-
-
-def _profile_clock_parameter_args(args: argparse.Namespace, prefix: str) -> list[str]:
-    """Use the resolved engine profile for every simulated clock setting."""
-    values = clock_rtl_parameters(args.resolved_engine_config["clocks"], profiling=True)
-    return [f"{prefix}{name}={value}" for name, value in values.items()]
 
 
 def _resolve_profile_config(args: argparse.Namespace, manifest: dict | None = None) -> dict:
@@ -94,11 +80,11 @@ def _resolve_profile_config(args: argparse.Namespace, manifest: dict | None = No
     targets = manifest["synthesis_targets"]
     if target_name not in targets:
         raise BuildError(f"Unknown synthesis target '{target_name}'")
-    engine_config = getattr(args, "engine_config", None) or targets[target_name].get("engine_config")
-    if engine_config is None:
-        raise BuildError(f"Synthesis target '{target_name}' has no engine configuration")
+    board = targets[target_name].get("board_config")
+    if board is None:
+        raise BuildError(f"Synthesis target '{target_name}' has no board configuration")
     args.synthesis_target = target_name
-    config = load_engine_config(engine_config)
+    config = load_board_config(board, getattr(args, "engine_config", None))
     if args.threads is None:
         args.threads = config["threads"]
     if args.stack_depth is None:
@@ -116,7 +102,8 @@ def _resolve_profile_config(args: argparse.Namespace, manifest: dict | None = No
 
 def _compact_verilator_profile_build(build_dir: Path) -> None:
     """Keep only reusable outputs after Verilator has linked the simulator."""
-    keep = {"profile_sim.exe" if os.name == "nt" else "profile_sim", "fingerprint.txt", "compile.log", "rtl_config.sv", *ROM_FILES}
+    keep = {"profile_sim.exe" if os.name == "nt" else "profile_sim", "fingerprint.txt", "compile.log",
+            "rom", *(f"{name}.sv" for name in PACKAGES)}
     for path in build_dir.iterdir():
         if path.name in keep:
             continue
@@ -207,15 +194,15 @@ def _compile_verilator(sources: list[Path], args: argparse.Namespace) -> Path:
     native_flags, native_target, profile_guided = _verilator_native_flags(verilator)
     build_key = (
         f"threads={args.threads};stack={args.stack_depth};clock={args.engine_clock_hz};"
-        f"clocks={_profile_clock_parameter_args(args, '')};sim_threads={args.simulator_threads};trace={int(args.waveform)};"
+        f"sim_threads={args.simulator_threads};trace={int(args.waveform)};"
         f"verilator={verilator_path}:{verilator_stat.st_size}:{verilator_stat.st_mtime_ns};"
         f"config={args.resolved_engine_config['digest']};native_opt=o3-lto{native_flags};native_target={native_target}"
         f";assertions=enabled;localize=0;pgo={int(profile_guided)};training={VERILATOR_TRAINING_NODES}:{VERILATOR_TRAINING_FENS if profile_guided else ()}"
     )
-    build_key += rtl_config_source(args.resolved_engine_config)
+    build_key += "".join(render_packages(args.resolved_engine_config, configuration_inputs(sources)).values())
     fingerprint = _profile_fingerprint(sources, build_key)
     build_dir = BUILD_ROOT / "profile" / "compile" / "verilator" / fingerprint[:16]
-    config_source = write_rtl_config(build_dir, args.resolved_engine_config)
+    sources = configured_sources(build_dir, sources, args.resolved_engine_config)
     executable = build_dir / ("profile_sim.exe" if os.name == "nt" else "profile_sim")
     fingerprint_path = build_dir / "fingerprint.txt"
     if (
@@ -266,12 +253,10 @@ def _compile_verilator(sources: list[Path], args: argparse.Namespace) -> Path:
         str(build_dir),
         "-o",
         executable.name,
-        *_profile_parameter_args(args.resolved_engine_config, "-G"),
-        *_profile_clock_parameter_args(args, "-G"),
     ]
     if args.waveform:
         cmd.append("--trace-fst")
-    cmd.extend(str(path) for path in [config_source, *sources])
+    cmd.extend(str(path) for path in sources)
     if profile_guided:
         instrumented_cmd = cmd.copy()
         instrumented_cmd[instrumented_cmd.index("-CFLAGS") + 1] += " -fprofile-generate"
@@ -307,10 +292,10 @@ def _compile_profile(manifest: dict, sources: list[Path], args: argparse.Namespa
     capacity_key = f"threads={args.threads};stack={args.stack_depth};config={args.resolved_engine_config['digest']}"
     capacity_key += repr((str(tool), tool_stat.st_size, tool_stat.st_mtime_ns,
                           manifest["simulator"]["modelsim"].get("vlog_args", ["-sv"])))
-    capacity_key += rtl_config_source(args.resolved_engine_config)
+    capacity_key += "".join(render_packages(args.resolved_engine_config, configuration_inputs(sources)).values())
     fingerprint = _profile_fingerprint(sources, capacity_key)
     library_dir = BUILD_ROOT / "profile" / "compile" / "modelsim" / fingerprint[:16]
-    config_source = write_rtl_config(library_dir, args.resolved_engine_config)
+    sources = configured_sources(library_dir, sources, args.resolved_engine_config)
     work_dir = library_dir / "modelsim_work"
     fingerprint_path = library_dir / "fingerprint.txt"
     if not args.force_rebuild and work_dir.exists() and fingerprint_path.exists():
@@ -331,7 +316,7 @@ def _compile_profile(manifest: dict, sources: list[Path], args: argparse.Namespa
         "+define+FPGA_CHESS_PROFILE",
         "-work",
         str(work_dir),
-        *[str(path) for path in [config_source, *sources]],
+        *[str(path) for path in sources],
     ]
     code, output, _ = run_command(cmd, REPO_ROOT, library_dir / "compile.log",
                                   timeout_seconds=RTL_COMPILE_TIMEOUT_SECONDS)
@@ -434,8 +419,6 @@ def _run_profile_position(
             *manifest["simulator"]["modelsim"].get("vsim_args", ["-batch", "-t", "ns"]),
             "-lib",
             str(library),
-            *_profile_parameter_args(args.resolved_engine_config, "-g"),
-            *_profile_clock_parameter_args(args, "-g"),
             *plusargs,
         ]
         if not args.waveform:

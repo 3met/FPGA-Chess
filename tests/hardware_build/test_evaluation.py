@@ -12,7 +12,7 @@ from tools.evaluation_model import (
 )
 from tools.hardware_build.common import BuildError
 from tools.hardware_build.engine_config import evaluation_config
-from tools.hardware_build.rtl_config import write_rtl_config
+from tools.hardware_build.rtl_config import configured_sources
 
 
 class EvaluationModelTests(unittest.TestCase):
@@ -81,17 +81,19 @@ class EvaluationModelTests(unittest.TestCase):
             root = Path(temporary)
             selected = root / "selected.nnue.json"
             selected.write_text(json.dumps(document))
+            source = root / "reader.sv"
+            source.write_text("import evaluation_config::OUTPUT_WEIGHTS_FILE;")
             configs = []
             for name, path in (("first", BASELINE_PATH), ("second", selected)):
                 config = {"threads": 1, "stack_depth": 2, "nnue_cache_entries": 2,
                           **evaluation_config({"evaluation_file": str(path)})}
                 configs.append(config)
-                write_rtl_config(root / name, config)
+                configured_sources(root / name, [source], config)
             self.assertNotEqual(configs[0]["evaluation_digest"], configs[1]["evaluation_digest"])
             for name, config in zip(("first", "second"), configs):
-                self.assertEqual((root / name / "output_weights.hex").read_text(),
+                self.assertEqual((root / name / "rom/output_weights.hex").read_text(),
                                  rom_images(load_model(config["evaluation_file"]))["output_weights.hex"])
-                self.assertIn((root / name / "output_weights.hex").as_posix(),
-                              (root / name / "rtl_config.sv").read_text())
+                self.assertIn((root / name / "rom/output_weights.hex").as_posix(),
+                              (root / name / "evaluation_config.sv").read_text())
         with self.assertRaises(BuildError):
             evaluation_config({})

@@ -5,25 +5,25 @@ import chess_helpers::*;
 import board_update_pipeline_defs::*;
 import engine_defs::*;
 import search_defs::*;
+import search_config::*;
 import move_generator_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
 module search_master_fsm #(
-    parameter int SEARCH_THREAD_COUNT = THREAD_COUNT,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT,
-    parameter int SOFT_FACTOR_DEFAULT = 4
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
-    input Move search_pending_move[0:SEARCH_THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:SEARCH_THREAD_COUNT-1],
-    input PlyIndex search_ply[0:SEARCH_THREAD_COUNT-1],
-    input SearchDepth search_thread_target_depth[0:SEARCH_THREAD_COUNT-1],
-    input Move search_thread_iteration_best_move[0:SEARCH_THREAD_COUNT-1],
-    input Move search_thread_iteration_ponder_move[0:SEARCH_THREAD_COUNT-1],
-    input EvalScore search_thread_iteration_score[0:SEARCH_THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:SEARCH_THREAD_COUNT-1],
-    input logic search_return_was_null[0:SEARCH_THREAD_COUNT-1],
-    input logic search_pvs_research[0:SEARCH_THREAD_COUNT-1],
+    input Move search_pending_move[0:THREAD_COUNT-1],
+    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
+    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input SearchDepth search_thread_target_depth[0:THREAD_COUNT-1],
+    input Move search_thread_iteration_best_move[0:THREAD_COUNT-1],
+    input Move search_thread_iteration_ponder_move[0:THREAD_COUNT-1],
+    input EvalScore search_thread_iteration_score[0:THREAD_COUNT-1],
+    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
+    input logic search_return_was_null[0:THREAD_COUNT-1],
+    input logic search_pvs_research[0:THREAD_COUNT-1],
     input FullBoard board_update_out,
     input ZobristKey board_update_zobrist_out,
     input PstEvalPair board_update_pst_out,
@@ -55,10 +55,10 @@ module search_master_fsm #(
     input logic nnue_quiescent,
     input logic nnue_draining,
     input BoardPolicyResult board_result,
-    input ReturnPolicy saved_return[SEARCH_THREAD_COUNT],
+    input ReturnPolicy saved_return[THREAD_COUNT],
     input logic root_setup_complete,
     input IterationResult iteration,
-    input ThreadAccepts accepts[SEARCH_THREAD_COUNT],
+    input ThreadAccepts accepts[THREAD_COUNT],
     input EngineControllerResponse stopped_result,
     input logic board_complete,
     input logic clk,
@@ -119,7 +119,7 @@ module search_master_fsm #(
 );
 
     // The countdown includes the full board pipeline latency and zero.
-    typedef logic [$clog2(SEARCH_BOARD_TAG_PIPE_LEN+1)-1:0] BoardWaitCount;
+    typedef logic [$clog2(BOARD_UPDATE_PIPELINE_STAGE_CNT+1)-1:0] BoardWaitCount;
 
     EngineControllerResponse resp_reg;
     BoardWaitCount board_wait_count;
@@ -183,7 +183,7 @@ module search_master_fsm #(
         if (request.operation == ENGINE_CTRL_SEARCH_DEPTH) begin
             return request.depth_limit;
         end
-        return 8'(SEARCH_STACK_DEPTH - 1);
+        return 8'(STACK_DEPTH - 1);
     endfunction : requested_search_depth
 
     // Operation timers depend only on the controller lifecycle state.
@@ -207,7 +207,7 @@ module search_master_fsm #(
     assign search_running = state == CTRL_SEARCH_RUN || state == CTRL_SEARCH_DRAIN;
     assign search_live = state == CTRL_SEARCH_RUN && !nnue_draining && !search_stopping;
     assign initialize_search = state == CTRL_IDLE && req_valid && is_search_operation(req.operation)
-        && requested_search_depth(req) < 8'(SEARCH_STACK_DEPTH);
+        && requested_search_depth(req) < 8'(STACK_DEPTH);
     assign stop_reason = req_valid && req.operation == ENGINE_CTRL_KILL ? ENGINE_END_KILLED
         : search_node_stop_q ? ENGINE_END_NODE_LIMIT : ENGINE_END_TIME_LIMIT;
     assign allow_partial = stop_reason != ENGINE_END_TIME_LIMIT;
@@ -290,7 +290,7 @@ module search_master_fsm #(
                             end
 
                             ENGINE_CTRL_PERFT: begin
-                                if (req.depth_limit >= 8'(SEARCH_STACK_DEPTH)) begin
+                                if (req.depth_limit >= 8'(STACK_DEPTH)) begin
                                     resp_reg <= EngineControllerResponse'('0);
                                     resp_reg.error <= 1'b1;
                                     resp_reg.end_reason <= ENGINE_END_ERROR;
@@ -316,7 +316,7 @@ module search_master_fsm #(
                             ENGINE_CTRL_SEARCH_FIXED_TIME,
                             ENGINE_CTRL_SEARCH_ON_CLOCK,
                             ENGINE_CTRL_SEARCH_NODES: begin
-                                if (requested_search_depth(req) >= 8'(SEARCH_STACK_DEPTH)) begin
+                                if (requested_search_depth(req) >= 8'(STACK_DEPTH)) begin
                                     resp_reg <= EngineControllerResponse'('0);
                                     resp_reg.error <= 1'b1;
                                     resp_reg.end_reason <= ENGINE_END_ERROR;

@@ -29,12 +29,15 @@ Ptnml(0-2): [0, 1, 0, 0, 0], WL/DD Ratio: inf
 class BenchmarkTests(unittest.TestCase):
     """Verify result handling and run-directory safety without FPGA hardware."""
 
-    def test_command_uses_full_strength_and_configured_hash(self) -> None:
-        config = benchmark.BenchmarkConfig(stockfish_hash_mb=64, opening_seed=73)
+    def test_command_applies_engine_and_opening_settings(self) -> None:
+        config = benchmark.BenchmarkConfig(stockfish_hash_mb=64, stockfish_threads=3,
+                                           stockfish_nodes=1234, opening_seed=73)
         with patch.object(benchmark, "_executable", side_effect=lambda value: value):
             command = benchmark._fresh_command(config, Path("results"), "test")
         self.assertIn("option.UCI_LimitStrength=false", command)
-        self.assertIn("option.Hash=64", command)
+        self.assertIn(f"option.Hash={config.stockfish_hash_mb}", command)
+        self.assertIn(f"option.Threads={config.stockfish_threads}", command)
+        self.assertIn(f"nodes={config.stockfish_nodes}", command)
         self.assertIn("order=random", command)
         self.assertEqual(command[command.index("-srand") + 1], str(config.opening_seed))
         self.assertFalse(any("UCI_Elo" in value or "Skill Level" in value for value in command))

@@ -4,10 +4,10 @@ import engine_types::*;
 import move_generator_defs::*;
 
 module move_generator_read_pipeline #(
-    parameter int THREAD_COUNT = 1,
-    parameter int SEARCH_STACK_DEPTH = MAX_PLY_COUNT,
-    parameter int MEMORY_ENTRIES = 2048,
-    parameter int BUCKET_RATIOS[MOVE_BUCKET_COUNT] = '{64,48,16,112,112,64,64,32}
+    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
+    parameter int STACK_DEPTH = engine_config::STACK_DEPTH,
+    parameter int MEMORY_ENTRIES = engine_config::MOVE_MEMORY_ENTRIES,
+    parameter int BUCKET_RATIOS[MOVE_BUCKET_COUNT] = engine_config::MOVE_BUCKET_RATIOS
 ) (
     input logic clk, rst_n, clear, flush,
     input logic pop_valid[THREAD_COUNT], output logic pop_ready[THREAD_COUNT],
@@ -36,9 +36,8 @@ module move_generator_read_pipeline #(
     localparam int CAPACITIES[MOVE_BUCKET_COUNT] = '{BUCKET_RATIOS[0]*SCALE,BUCKET_RATIOS[1]*SCALE,
         BUCKET_RATIOS[2]*SCALE,BUCKET_RATIOS[3]*SCALE,BUCKET_RATIOS[4]*SCALE,
         BUCKET_RATIOS[5]*SCALE,BUCKET_RATIOS[6]*SCALE,BUCKET_RATIOS[7]*SCALE};
-    localparam int POINTER_ADDR_BITS = SEARCH_STACK_DEPTH <= 1 ? 1 : $clog2(SEARCH_STACK_DEPTH);
 
-    typedef logic [POINTER_ADDR_BITS-1:0] PointerAddress;
+    typedef logic [(STACK_DEPTH <= 1 ? 1 : $clog2(STACK_DEPTH))-1:0] PointerAddress;
     typedef struct packed {
         MoveBucketTops tops;
         // Absolute FIFO heads avoid a second parent-stack read on every pop.
@@ -87,7 +86,7 @@ module move_generator_read_pipeline #(
                 || MEMORY_ENTRIES % (TOTAL_RATIO > 0 ? TOTAL_RATIO : 1) != 0) begin : gen_invalid_size
             MOVE_MEMORY_SIZE_MUST_BE_A_MULTIPLE_OF_BUCKET_RATIO_SUM invalid_configuration();
         end
-        if (SEARCH_STACK_DEPTH < 1 || SEARCH_STACK_DEPTH > MAX_PLY_COUNT) begin : gen_invalid_depth
+        if (STACK_DEPTH < 1 || STACK_DEPTH > engine_config::STACK_DEPTH) begin : gen_invalid_depth
             MOVE_POINTER_STACK_DEPTH_MUST_FIT_PLY invalid_configuration();
         end
         for (bucket_index=0;bucket_index<MOVE_BUCKET_COUNT;bucket_index++) begin : gen_validate_bucket
@@ -467,7 +466,7 @@ module move_generator_read_pipeline #(
             );
 
             sync_read_simple_dual_port_ram #(
-                .NUM_WORDS(SEARCH_STACK_DEPTH), .WORD_SIZE($bits(PackedMovePointerState))
+                .NUM_WORDS(STACK_DEPTH), .WORD_SIZE($bits(PackedMovePointerState))
             ) pointer_stack (
                 .clock(clk), .data(cache_state_bits[thread_index]),
                 .rdaddress(pointer_read_address[thread_index]),

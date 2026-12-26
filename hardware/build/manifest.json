@@ -1,7 +1,7 @@
 {
   "simulator": {
+    "engine_config": "hardware/config/simulation/standalone.json",
     "modelsim": {
-      "type_config": "hardware/config/types/standalone.json",
       "vlog_args": [
         "-sv"
       ],
@@ -185,7 +185,7 @@
       "hardware/rtl/boards/de1_soc/de1_soc.sv"
     ],
     "vivado-generic": [
-      "@engine"
+      "@board-update-pipeline"
     ],
     "vivado-nnue": [
       "@nnue"
@@ -431,7 +431,7 @@
         "FPGA_CHESS_CYCLONE_V"
       ],
       "device": "5CSEMA5F31C6",
-      "engine_config": "hardware/config/engine/de1-soc.json",
+      "board_config": "hardware/config/boards/de1-soc.json",
       "clock_generator": {
         "kind": "intel-pll",
         "template": "hardware/ip/pll",
@@ -466,7 +466,7 @@
     },
     "vivado-generic": {
       "tool": "vivado",
-      "type_config": "hardware/config/types/standalone.json",
+      "engine_config": "hardware/config/simulation/standalone.json",
       "top": "board_update_pipeline",
       "source_set": "vivado-generic",
       "seed": 1,
@@ -475,7 +475,7 @@
     },
     "vivado-nnue": {
       "tool": "vivado",
-      "type_config": "hardware/config/types/standalone.json",
+      "engine_config": "hardware/config/simulation/standalone.json",
       "top": "nnue_evaluator",
       "source_set": "vivado-nnue",
       "seed": 1,

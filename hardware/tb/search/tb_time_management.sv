@@ -22,16 +22,15 @@ module tb_time_management;
     TimeType clock_increment = TimeType'(0);
     logic [15:0] moves_to_go = 16'd0;
     logic adaptive_start = 1'b0;
-    logic [TIME_BITS+1:0] adaptive_base_ms = '0;
+    SearchTimeBase adaptive_base_ms = '0;
     TimeType adaptive_hard_ms = TimeType'(0);
     logic [3:0] adaptive_factor = 4'd4;
     logic adaptive_single_legal_move = 1'b0;
     logic done;
-    logic [TIME_BITS+1:0] base_ms;
+    SearchTimeBase base_ms;
     TimeType next_depth_ms;
     TimeType hard_ms;
-    integer pass_count = 0;
-    integer fail_count = 0;
+    `include "hardware/tb/checks.svh"
 
     always #5 clk = ~clk;
 
@@ -49,15 +48,6 @@ module tb_time_management;
         .SOFT_FACTOR_DEFAULT(4), .NEXT_DEPTH_NUMERATOR(3), .NEXT_DEPTH_DENOMINATOR(5),
         .SINGLE_LEGAL_MOVE_MS(10)
     ) dut (.*);
-
-    task automatic check(input logic condition, input string label);
-        if (condition) begin
-            pass_count++;
-        end else begin
-            fail_count++;
-            $display("FAIL: %s", label);
-        end
-    endtask : check
 
     task automatic pulse_setup;
         @(negedge clk);
@@ -179,10 +169,7 @@ module tb_time_management;
         pulse_setup();
         check(base_ms == 50 && hard_ms == 50, "new allocation succeeds after cancellation");
 
-        $display("Pass Count: %0d", pass_count);
-        $display("Fail Count: %0d", fail_count);
-        if (fail_count != 0) $fatal(1, "time-management checks failed");
-        $finish;
+        finish_test();
     end
 
     initial begin

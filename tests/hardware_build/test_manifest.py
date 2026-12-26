@@ -24,6 +24,20 @@ class SourceSetTests(unittest.TestCase):
                     if source.is_relative_to(rtl):
                         self.assertIn(source.relative_to(rtl).parts[0], allowed, str(source))
 
+    def test_profile_selection_is_unambiguous(self):
+        """A board owns its engine choice and module targets choose their own engine."""
+        manifest = load_manifest()
+        target = manifest["synthesis_targets"]["quartus-de1-soc"]
+        target["engine_config"] = manifest["simulator"]["engine_config"]
+        with self.assertRaisesRegex(BuildError, "exactly one"):
+            validate_manifest(manifest)
+        del target["board_config"]
+        with self.assertRaisesRegex(BuildError, "clock generator"):
+            validate_manifest(manifest)
+        manifest["simulator"]["engine_config"] = None
+        with self.assertRaisesRegex(BuildError, "nonempty engine_config"):
+            validate_manifest(manifest)
+
     def test_shared_references_preserve_first_seen_order(self):
         """Shared dependencies appear once at their earliest reference."""
         with tempfile.TemporaryDirectory() as temporary:
