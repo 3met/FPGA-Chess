@@ -6,9 +6,9 @@ The pipeline shares one evaluator across search threads. The evaluator keeps a c
 
 [nnue_pipeline](../../../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) owns root setup, feature sequencing, and evaluation response routing. It uses [nnue_update_encoder](../../../../hardware/rtl/engine/pipelines/nnue/nnue_update_encoder.sv) to turn each selected plan into feature requests for one shared [nnue_evaluator](../../../../hardware/rtl/engine/pipelines/nnue/nnue_evaluator.sv).
 
-The [search scheduler](../search/README.md) rotates among pending plans and can forward a fresh board completion to an idle encoder when no older plan or evaluation is pending. It holds the selected plan through the final accepted feature. On that edge, `nnue_plan_issued` marks the plan in flight and the scheduler can select the next waiting owner. The thread waits for `nnue_update_done_valid` with its thread ID before using the updated accumulator.
+The [search scheduler](../search/README.md) rotates among pending plans and can forward a fresh board completion to an idle encoder when no older plan or evaluation is pending. The scheduler holds `update_req_valid`, `update_req` and `update_req_tid` stable while the encoder streams features. The pipeline asserts `update_req_ready` when the evaluator accepts the final feature. The scheduler can switch threads on the edge where `update_req_valid && update_req_ready` is true. The issuing thread waits for `update_resp_valid` with a matching `update_resp_tid` before using the updated accumulator.
 
-The scheduler registers the evaluation owner and selects its slot, turn, piece count, and PST data until the pipeline accepts the request. The pipeline queues the thread ID to route the in-order score back to search.
+The scheduler registers the evaluation owner and selects its slot, turn, piece count, and PST data until the pipeline accepts the request. When `eval_req_valid` and `eval_req_ready` are both high, the pipeline queues the thread ID from `eval_req`. Each `eval_resp_valid` returns the corresponding `eval_resp_tid` and `eval_resp_score` in request order.
 
 ## Model and Parameters
 

@@ -22,29 +22,40 @@ module tb_perft;
     string label;
 
     move_generation_pipeline #(.THREAD_COUNT(1)) generator (
-        .clk, .rst_n, .clear(1'b0), .flush(1'b0), .init_busy, .overflow_sticky,
-        .noisy_cmd_valid(noisy_valid), .noisy_cmd_ready(noisy_ready),
-        .noisy_cmd(MOVE_GEN_GENERATE_NOISY), .noisy_cmd_thread('0), .noisy_cmd_ply(ply),
-        .noisy_cmd_board(board), .noisy_cmd_in_check(in_check),
-        .noisy_cmd_suppress_valid(1'b0), .noisy_cmd_suppress_move(NULL_MOVE),
-        .noisy_resp_valid(noisy_done), .noisy_resp_thread(), .noisy_resp_ply(),
-        .noisy_resp_direct_valid(), .noisy_resp_direct_move(),
-        .quiet_cmd_valid(quiet_valid), .quiet_cmd_ready(quiet_ready),
-        .quiet_cmd_thread('0), .quiet_cmd_ply(ply), .quiet_cmd_board(board),
-        .quiet_cmd_in_check(in_check), .quiet_cmd_suppress_valid(1'b0),
-        .quiet_cmd_suppress_move(NULL_MOVE), .quiet_resp_valid(quiet_done),
-        .quiet_resp_thread(), .quiet_resp_ply(),
+        .clk, .rst_n, .clear_start(1'b0), .flush(1'b0), .init_busy,
+
+        .noisy_req_valid(noisy_valid), .noisy_req_ready(noisy_ready),
+        .noisy_req_cmd(MOVE_GEN_GENERATE_NOISY), .noisy_req_tid('0), .noisy_req_ply(ply),
+        .noisy_req_board(board), .noisy_req_in_check(in_check), .noisy_req_suppress_valid(1'b0),
+        .noisy_req_suppress_move(NULL_MOVE),
+
+        .noisy_resp_valid(noisy_done), .noisy_resp_tid(), .noisy_resp_ply(), .noisy_resp_direct_valid(),
+        .noisy_resp_direct_move(),
+
+        .quiet_req_valid(quiet_valid), .quiet_req_ready(quiet_ready), .quiet_req_tid('0),
+        .quiet_req_ply(ply), .quiet_req_board(board), .quiet_req_in_check(in_check),
+        .quiet_req_suppress_valid(1'b0), .quiet_req_suppress_move(NULL_MOVE),
+
+        .quiet_resp_valid(quiet_done), .quiet_resp_tid(), .quiet_resp_ply(),
+
         .node_init_valid(init_valid), .node_init_ready(init_ready), .node_init_ply('{ply}),
-        .pop_valid, .pop_ready, .pop_ply('{ply}), .bad_noisy_enable('{1'b0}),
+        .bad_noisy_enable('{1'b0}),
+
+        .pop_req_valid(pop_valid), .pop_req_ready(pop_ready), .pop_req_ply('{ply}),
+
         .pop_resp_pending(), .pop_resp_valid(pop_done), .pop_resp_ready('{1'b1}),
-        .pop_resp_ply(), .pop_resp_found(found), .pop_resp_move(candidate), .pop_resp_bucket(),
-        .history_update_valid(1'b0), .history_update_ready(), .history_update_thread('0),
+        .pop_resp_found(found), .pop_resp_move(candidate), .pop_resp_bucket(),
+
+        .history_update_valid(1'b0), .history_update_ready(), .history_update_tid('0),
         .history_update_color(WHITE), .history_update_from('0), .history_update_to('0),
         .history_update_depth('0), .history_update_failed0('0), .history_update_failed1('0),
         .history_update_failed2('0), .history_update_failed_count('0),
-        .stat_noisy_count(), .stat_quiet_count(), .stat_destination_count(),
-        .stat_candidate_count(), .stat_history_lookup_count(), .stat_generation_cycles(),
-        .stat_bucket_count(), .stat_bucket_high_water()
+
+        .overflow_sticky,
+
+        .stat_noisy_count(), .stat_quiet_count(), .stat_destination_count(), .stat_candidate_count(),
+        .stat_history_lookup_count(), .stat_generation_cycles(), .stat_bucket_count(),
+        .stat_bucket_high_water()
     );
 
     board_update #(.THREAD_COUNT(1)) update (

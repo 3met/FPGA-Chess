@@ -38,7 +38,6 @@ module tb_move_generation_pipeline;
     PlyIndex pop_ply;
     logic pop_resp_valid;
     ThreadID pop_resp_thread;
-    PlyIndex pop_resp_ply;
     logic pop_resp_found;
     Move pop_resp_move;
     MoveBucketIndex pop_resp_bucket;
@@ -47,7 +46,7 @@ module tb_move_generation_pipeline;
     logic node_init_valid_vec[2];
     logic node_init_ready_vec[2];
     PlyIndex node_init_ply_vec[2];
-    PlyIndex pop_ply_vec[2], pop_resp_ply_vec[2];
+    PlyIndex pop_ply_vec[2];
     logic pop_resp_found_vec[2]; Move pop_resp_move_vec[2];
     MoveBucketIndex pop_resp_bucket_vec[2];
     logic history_update_valid;
@@ -87,43 +86,41 @@ module tb_move_generation_pipeline;
         .MOVE_MEMORY_ENTRIES(512),
         .ENABLE_STATS(1'b1)
     ) dut (
-        .clk, .rst_n, .clear, .flush, .init_busy,
-        .noisy_cmd_valid(cmd_valid && cmd != MOVE_GEN_GENERATE_QUIET),
-        .noisy_cmd_ready, .noisy_cmd(cmd),
-        .noisy_cmd_thread(cmd_thread), .noisy_cmd_ply(cmd_ply),
-        .noisy_cmd_board(cmd_board), .noisy_cmd_in_check(cmd_in_check),
-        .noisy_cmd_suppress_valid(cmd_suppress_valid),
-        .noisy_cmd_suppress_move(cmd_suppress_move),
-        .noisy_resp_valid(cmd_resp_valid), .noisy_resp_thread(cmd_resp_thread),
-        .noisy_resp_ply(cmd_resp_ply),
-        .noisy_resp_direct_valid(cmd_resp_direct_valid),
-        .noisy_resp_direct_move(cmd_resp_direct_move),
-        .quiet_cmd_valid(cmd_valid && cmd == MOVE_GEN_GENERATE_QUIET),
-        .quiet_cmd_ready,
-        .quiet_cmd_thread(cmd_thread), .quiet_cmd_ply(cmd_ply),
-        .quiet_cmd_board(cmd_board), .quiet_cmd_in_check(cmd_in_check),
-        .quiet_cmd_suppress_valid(cmd_suppress_valid),
-        .quiet_cmd_suppress_move(cmd_suppress_move),
-        .quiet_resp_valid, .quiet_resp_thread, .quiet_resp_ply,
-        .pop_valid(pop_valid_vec), .pop_ready(pop_ready_vec), .pop_ply(pop_ply_vec),
+        .clk, .rst_n, .clear_start(clear), .flush, .init_busy,
+
+        .noisy_req_valid(cmd_valid && cmd != MOVE_GEN_GENERATE_QUIET), .noisy_req_ready(noisy_cmd_ready),
+        .noisy_req_cmd(cmd), .noisy_req_tid(cmd_thread), .noisy_req_ply(cmd_ply),
+        .noisy_req_board(cmd_board), .noisy_req_in_check(cmd_in_check),
+        .noisy_req_suppress_valid(cmd_suppress_valid), .noisy_req_suppress_move(cmd_suppress_move),
+
+        .noisy_resp_valid(cmd_resp_valid), .noisy_resp_tid(cmd_resp_thread), .noisy_resp_ply(cmd_resp_ply),
+        .noisy_resp_direct_valid(cmd_resp_direct_valid), .noisy_resp_direct_move(cmd_resp_direct_move),
+
+        .quiet_req_valid(cmd_valid && cmd == MOVE_GEN_GENERATE_QUIET), .quiet_req_ready(quiet_cmd_ready),
+        .quiet_req_tid(cmd_thread), .quiet_req_ply(cmd_ply), .quiet_req_board(cmd_board),
+        .quiet_req_in_check(cmd_in_check), .quiet_req_suppress_valid(cmd_suppress_valid),
+        .quiet_req_suppress_move(cmd_suppress_move),
+
+        .quiet_resp_valid, .quiet_resp_tid(quiet_resp_thread), .quiet_resp_ply,
+
         .node_init_valid(node_init_valid_vec), .node_init_ready(node_init_ready_vec),
-        .node_init_ply(node_init_ply_vec),
-        .bad_noisy_enable(bad_noisy_enable_vec),
-        .pop_resp_pending(),
-        .pop_resp_valid(pop_resp_valid_vec),
-        .pop_resp_ready(pop_resp_ready_vec), .pop_resp_ply(pop_resp_ply_vec),
+        .node_init_ply(node_init_ply_vec), .bad_noisy_enable(bad_noisy_enable_vec),
+
+        .pop_req_valid(pop_valid_vec), .pop_req_ready(pop_ready_vec), .pop_req_ply(pop_ply_vec),
+
+        .pop_resp_pending(), .pop_resp_valid(pop_resp_valid_vec), .pop_resp_ready(pop_resp_ready_vec),
         .pop_resp_found(pop_resp_found_vec),
         .pop_resp_move(pop_resp_move_vec), .pop_resp_bucket(pop_resp_bucket_vec),
-        .history_update_valid, .history_update_ready,
-        .history_update_thread,
-        .history_update_color, .history_update_from, .history_update_to,
-        .history_update_depth,
+
+        .history_update_valid, .history_update_ready, .history_update_tid(history_update_thread),
+        .history_update_color, .history_update_from, .history_update_to, .history_update_depth,
         .history_update_failed0, .history_update_failed1, .history_update_failed2,
         .history_update_failed_count,
+
         .overflow_sticky,
-        .stat_noisy_count, .stat_quiet_count, .stat_destination_count,
-        .stat_candidate_count, .stat_history_lookup_count, .stat_generation_cycles,
-        .stat_bucket_count, .stat_bucket_high_water
+
+        .stat_noisy_count, .stat_quiet_count, .stat_destination_count, .stat_candidate_count,
+        .stat_history_lookup_count, .stat_generation_cycles, .stat_bucket_count, .stat_bucket_high_water
     );
 
     // Capture the noisy lane's actual store order independently of readback.
@@ -152,7 +149,6 @@ module tb_move_generation_pipeline;
         pop_ready = pop_ready_vec[pop_thread];
         pop_resp_valid = pop_resp_valid_vec[pop_thread];
         pop_resp_thread = pop_thread;
-        pop_resp_ply = pop_resp_ply_vec[pop_thread];
         pop_resp_found = pop_resp_found_vec[pop_thread];
         pop_resp_move = pop_resp_move_vec[pop_thread];
         pop_resp_bucket = pop_resp_bucket_vec[pop_thread];
@@ -593,16 +589,16 @@ module tb_move_generation_pipeline;
                             legal_moves[14'(make_move(Position'(src), Position'(dst)))] = 1'b1;
                 check(legal_moves != '0, "checked fixture has legal quiet evasions");
                 tops = '0;
-                before_cycles = dut.quiet_stat_generation_cycles;
+                before_cycles = dut.quiet_lane.stat_generation_cycles;
                 run_command(MOVE_GEN_GENERATE_QUIET, mirrored, 1'b0, NULL_MOVE,
                     tops, direct_valid, direct_move, tops, 1'b0);
-                unfiltered_cycles = dut.quiet_stat_generation_cycles - before_cycles;
+                unfiltered_cycles = dut.quiet_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), unfiltered_count, unfiltered);
                 tops = '0;
-                before_cycles = dut.quiet_stat_generation_cycles;
+                before_cycles = dut.quiet_lane.stat_generation_cycles;
                 run_command(MOVE_GEN_GENERATE_QUIET, mirrored, 1'b0, NULL_MOVE,
                     tops, direct_valid, direct_move, tops, 1'b1);
-                filtered_cycles = dut.quiet_stat_generation_cycles - before_cycles;
+                filtered_cycles = dut.quiet_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), count, filtered);
                 check((filtered & legal_moves) == legal_moves,
                     "quiet filter preserves every legal evasion");
@@ -669,16 +665,16 @@ module tb_move_generation_pipeline;
                     end
                 end
                 tops = '0;
-                before_cycles = dut.noisy_stat_generation_cycles;
+                before_cycles = dut.noisy_lane.stat_generation_cycles;
                 run_command(MOVE_GEN_GENERATE_NOISY, mirrored, 1'b0, NULL_MOVE,
                     tops, direct_valid, direct_move, tops, 1'b0);
-                unfiltered_cycles = dut.noisy_stat_generation_cycles - before_cycles;
+                unfiltered_cycles = dut.noisy_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), unfiltered_count, unfiltered);
                 tops = '0;
-                before_cycles = dut.noisy_stat_generation_cycles;
+                before_cycles = dut.noisy_lane.stat_generation_cycles;
                 run_command(MOVE_GEN_GENERATE_NOISY, mirrored, 1'b0, NULL_MOVE,
                     tops, direct_valid, direct_move, tops, 1'b1);
-                filtered_cycles = dut.noisy_stat_generation_cycles - before_cycles;
+                filtered_cycles = dut.noisy_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), count, filtered);
                 begin
                     automatic Move kept = color == 0 ? evasion

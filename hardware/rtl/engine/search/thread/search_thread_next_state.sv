@@ -24,7 +24,7 @@ module search_thread_next_state #(
     input logic nnue_plan_pending,
     input SearchNnuePlan nnue_plan,
     input logic repetition_resp_is_draw,
-    input logic [1:0] repetition_resp_count,
+    input logic [1:0] repetition_resp_previous_count,
     input BoardPolicyResult board_result,
     input ReturnPolicy saved_return,
     input NodePolicyResult tt_policy,
@@ -64,7 +64,7 @@ module search_thread_next_state #(
     always_comb begin
         phase_d = search_thread_phase;
         if (on_repetition && search_tt_validation_pending)
-            phase_d = repetition_resp_count != 0 ? SEARCH_PHASE_READY : SEARCH_PHASE_TT_WAIT;
+            phase_d = repetition_resp_previous_count != 0 ? SEARCH_PHASE_READY : SEARCH_PHASE_TT_WAIT;
         if (search_running) begin
             if (on_update && !nnue_plan.real_move)
                 phase_d = nnue_plan.reverse ? SEARCH_PHASE_MOVE_WAIT : SEARCH_PHASE_READY;

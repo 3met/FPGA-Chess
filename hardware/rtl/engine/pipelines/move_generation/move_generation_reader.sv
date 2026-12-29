@@ -18,7 +18,6 @@ module move_generation_reader #(
     // Registered occupancy selects payloads; valid additionally qualifies cancellation.
     output logic pop_resp_pending[THREAD_COUNT],
     output logic pop_resp_valid[THREAD_COUNT], input logic pop_resp_ready[THREAD_COUNT],
-    output PlyIndex pop_resp_ply[THREAD_COUNT],
     output logic pop_resp_found[THREAD_COUNT],
     output Move pop_resp_move[THREAD_COUNT], output MoveBucketIndex pop_resp_bucket[THREAD_COUNT],
     input logic generation_request_valid[2], input logic generation_start_valid[2],
@@ -97,7 +96,11 @@ module move_generation_reader #(
     endgenerate
 
     logic stage_valid[THREAD_COUNT], result_valid[THREAD_COUNT];
-    PlyIndex stage_ply[THREAD_COUNT], result_ply[THREAD_COUNT];
+    PlyIndex stage_ply[THREAD_COUNT];
+`ifndef SYNTHESIS
+    // Preserve the response ply for ordering checks and profiling.
+    PlyIndex result_ply[THREAD_COUNT];
+`endif
     logic result_found[THREAD_COUNT], result_bypass[THREAD_COUNT];
     MoveBucketIndex result_bucket[THREAD_COUNT];
     Move result_forward[THREAD_COUNT], ram_move[THREAD_COUNT];
@@ -381,7 +384,6 @@ module move_generation_reader #(
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             pop_resp_pending[tid] = result_valid[tid];
             pop_resp_valid[tid] = result_valid[tid] && rst_n && !clear && !flush;
-            pop_resp_ply[tid] = result_ply[tid];
             pop_resp_found[tid] = result_found[tid];
             pop_resp_bucket[tid] = result_bucket[tid];
             pop_resp_move[tid] = result_found[tid]
@@ -499,7 +501,9 @@ module move_generation_reader #(
                     if (service[thread_index]) begin
                         stage_valid[thread_index] <= 1'b0;
                         result_valid[thread_index] <= 1'b1;
+`ifndef SYNTHESIS
                         result_ply[thread_index] <= stage_ply[thread_index];
+`endif
                         result_found[thread_index] <= found[thread_index];
                         result_bucket[thread_index] <= selected[thread_index];
                         result_bypass[thread_index] <= bypass[thread_index];

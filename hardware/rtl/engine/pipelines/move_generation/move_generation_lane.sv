@@ -115,7 +115,6 @@ module move_generation_lane #(
 
     Move candidate_move;
     Tile candidate_victim;
-    logic candidate_is_capture;
     logic candidate_is_ep;
     logic candidate_is_promotion;
     logic candidate_is_castle;
@@ -996,7 +995,6 @@ module move_generation_lane #(
                             if (source_valid) begin
                                 candidate_move <= source_move;
                                 candidate_victim <= source_victim;
-                                candidate_is_capture <= source_is_capture;
                                 candidate_is_ep <= source_is_ep;
                                 candidate_is_promotion <= source_is_promotion;
                                 candidate_is_castle <= 1'b0;
@@ -1082,7 +1080,6 @@ module move_generation_lane #(
                         end else if (castle_candidate_pseudo_legal) begin
                             candidate_move <= castle_candidate_move;
                             candidate_victim <= EMPTY_TILE;
-                            candidate_is_capture <= 1'b0;
                             candidate_is_ep <= 1'b0;
                             candidate_is_promotion <= 1'b0;
                             candidate_is_castle <= 1'b1;

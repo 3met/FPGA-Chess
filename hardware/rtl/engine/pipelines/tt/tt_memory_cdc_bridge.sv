@@ -9,216 +9,264 @@ module tt_memory_cdc_bridge #(
     parameter int WRITE_FIFO_DEPTH = 8,
     parameter int RESPONSE_FIFO_DEPTH = 64
 ) (
-    input logic req_clk, req_rst_n, mem_clk, mem_rst_n,
-    input logic clear_toggle,
-    output logic clear_ack,
+    // Clock domains and independent resets
+    input logic engine_clk,
+    input logic engine_rst_n,
+    input logic mem_clk,
+    input logic mem_rst_n,
+
+    // Engine-domain clear handshake and drain status
+    input logic clear_req_toggle,
+    output logic clear_ack_toggle,
     output logic idle,
-    input logic probe_valid,
-    output logic probe_ready,
-    input logic [ENTRY_INDEX_BITS-1:0] probe_entry_index,
-    output logic probe_response_valid,
-    input logic probe_response_ready,
-    output logic [TT_WORD_BITS-1:0] probe_response_data,
-    input logic store_valid,
-    output logic store_ready,
-    input logic [ENTRY_INDEX_BITS-1:0] store_entry_index,
-    output logic store_response_valid,
-    input logic store_response_ready,
-    output logic [TT_WORD_BITS-1:0] store_response_data,
-    input logic write_valid,
-    output logic write_ready,
-    input logic [ENTRY_INDEX_BITS-1:0] write_entry_index,
-    input logic [$clog2(TT_WAYS)-1:0] write_way_index,
-    input logic [WAY_BITS-1:0] write_way,
-    output logic backend_req_valid,
-    input logic backend_req_ready,
-    output logic backend_req_write,
-    output TTWordAddress backend_req_address,
-    output TTBurstLength backend_req_length,
-    output logic backend_write_valid,
-    input logic backend_write_ready,
-    output logic [TT_WORD_BITS-1:0] backend_write_data,
-    output logic backend_write_last,
-    input logic backend_read_valid,
-    output logic backend_read_ready,
-    input logic [TT_WORD_BITS-1:0] backend_read_data,
-    input logic backend_read_last,
-    input logic backend_done_valid,
-    output logic backend_done_ready,
-    input logic backend_done_error
+
+    // Engine probe reads and returning words
+    input logic probe_req_valid,
+    output logic probe_req_ready,
+    input logic [ENTRY_INDEX_BITS-1:0] probe_req_entry_index,
+    output logic probe_resp_valid,
+    input logic probe_resp_ready,
+    output logic [TT_WORD_BITS-1:0] probe_resp_data,
+
+    // Engine store reads for replacement and returning words
+    input logic store_req_valid,
+    output logic store_req_ready,
+    input logic [ENTRY_INDEX_BITS-1:0] store_req_entry_index,
+    output logic store_resp_valid,
+    input logic store_resp_ready,
+    output logic [TT_WORD_BITS-1:0] store_resp_data,
+
+    // Engine writeback of one selected way
+    input logic writeback_valid,
+    output logic writeback_ready,
+    input logic [ENTRY_INDEX_BITS-1:0] writeback_entry_index,
+    input logic [$clog2(TT_WAYS)-1:0] writeback_way_index,
+    input logic [WAY_BITS-1:0] writeback_way,
+
+    // Memory-domain burst request
+    output logic mem_req_valid,
+    input logic mem_req_ready,
+    output logic mem_req_write,
+    output TTWordAddress mem_req_address,
+    output TTBurstLength mem_req_length,
+
+    // Write data
+    output logic mem_write_valid,
+    input logic mem_write_ready,
+    output logic [TT_WORD_BITS-1:0] mem_write_data,
+    output logic mem_write_last,
+
+    // Read data
+    input logic mem_read_valid,
+    output logic mem_read_ready,
+    input logic [TT_WORD_BITS-1:0] mem_read_data,
+    input logic mem_read_last,
+
+    // Burst completion
+    input logic mem_done_valid,
+    output logic mem_done_ready,
+    input logic mem_done_error
 );
+
     localparam int WAY_WORDS = WAY_BITS / TT_WORD_BITS;
     localparam int ENTRY_WORDS = TT_WAYS * WAY_WORDS;
     typedef logic [ENTRY_INDEX_BITS-1:0] EntryIndex;
     typedef logic [$clog2(TT_WAYS)-1:0] WayIndex;
-    typedef struct packed { EntryIndex entry_index; WayIndex way_index; logic [WAY_BITS-1:0] data; } WayWrite;
+    typedef struct packed {
+        EntryIndex entry_index;
+        WayIndex way_index;
+        logic [WAY_BITS-1:0] data;
+    } Writeback;
+
     typedef enum logic [3:0] {
         S_IDLE, S_READ, S_READ_DONE, S_READ_PAD, S_WRITE, S_WRITE_DONE,
         S_CLEAR_REQ, S_CLEAR_DATA, S_CLEAR_DONE, S_REQUEST
-    } State;
-    State state;
-    logic probe_full, probe_empty, probe_pop;
-    logic store_full, store_empty, store_pop;
-    logic write_full, write_empty, write_pop;
-    EntryIndex probe_head, store_head, selected_entry_index;
+    } MemState;
+
+    // Engine side of the request and writeback FIFOs
+    logic probe_req_full, store_req_full, writeback_full;
+    logic probe_req_wr_empty, store_req_wr_empty, writeback_wr_empty;
+
+    // Memory side of the same FIFOs
+    logic probe_req_empty, probe_req_pop;
+    logic store_req_empty, store_req_pop;
+    logic writeback_empty, writeback_pop;
+    EntryIndex probe_req_head, store_req_head;
+    Writeback writeback_head;
+
+    // Response words flow from memory to the engine.
+    logic [TT_WORD_BITS-1:0] resp_word;
+    logic probe_resp_full, probe_resp_push, probe_resp_empty;
+    logic store_resp_full, store_resp_push, store_resp_empty;
+    logic [$clog2(RESPONSE_FIFO_DEPTH):0] probe_resp_free, store_resp_free;
+    logic probe_resp_has_space, store_resp_has_space;
+
+    // Memory-domain arbitration and address selection
+    logic selected_probe, selected_store, selected_writeback;
+    EntryIndex selected_entry_index;
     WayIndex selected_way_index;
-    WayWrite write_head;
-    logic probe_response_full, probe_response_empty, probe_response_push;
-    logic store_response_full, store_response_empty, store_response_push;
-    logic [$clog2(RESPONSE_FIFO_DEPTH):0] probe_free, store_free;
-    logic selected_probe, selected_store, selected_write;
-    logic probe_space_available, store_space_available;
-    logic operation_probe, operation_write;
-    TTWordAddress request_address;
-    logic [TT_WORD_BITS-1:0] response_word;
-    logic [WAY_BITS-1:0] active_way;
-    logic [$clog2(ENTRY_WORDS + 1)-1:0] word_count;
+
+    // Registered burst in progress
+    MemState state;
+    logic active_is_probe, active_is_writeback;
+    TTWordAddress active_address;
+    logic [WAY_BITS-1:0] active_write_data;
+    logic [$clog2(ENTRY_WORDS + 1)-1:0] burst_word_index;
+
+    // Clear request crosses to memory. Acknowledgement and idle return to the engine.
     TTWordAddress clear_address;
-    logic clear_done_toggle;
+    logic clear_done_toggle, mem_idle;
     (* ASYNC_REG = "TRUE", altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED" *)
-    logic clear_meta, clear_sync, ack_meta, idle_meta;
-    logic memory_idle, idle_sync;
-    logic probe_write_empty, store_write_empty, way_write_empty;
+    logic clear_req_meta, clear_req_sync, clear_ack_meta, mem_idle_meta;
+    logic mem_idle_sync;
 
     // Requests carry logical indices; physical word addresses are formed after CDC.
     async_fifo #(.DATA_WIDTH(ENTRY_INDEX_BITS), .DEPTH(READ_FIFO_DEPTH)) probe_read_fifo (
-        .wr_clk(req_clk), .wr_rst_n(req_rst_n), .wr_en(probe_valid && probe_ready),
-        .wr_data(probe_entry_index), .full(probe_full), .wr_empty(probe_write_empty), .wr_free(),
-        .rd_clk(mem_clk), .rd_rst_n(mem_rst_n), .rd_en(probe_pop), .rd_data(probe_head), .empty(probe_empty));
+        .wr_clk(engine_clk), .wr_rst_n(engine_rst_n), .wr_en(probe_req_valid && probe_req_ready),
+        .wr_data(probe_req_entry_index), .full(probe_req_full), .wr_empty(probe_req_wr_empty), .wr_free(),
+        .rd_clk(mem_clk), .rd_rst_n(mem_rst_n), .rd_en(probe_req_pop), .rd_data(probe_req_head), .empty(probe_req_empty));
     async_fifo #(.DATA_WIDTH(ENTRY_INDEX_BITS), .DEPTH(READ_FIFO_DEPTH)) store_read_fifo (
-        .wr_clk(req_clk), .wr_rst_n(req_rst_n), .wr_en(store_valid && store_ready),
-        .wr_data(store_entry_index), .full(store_full), .wr_empty(store_write_empty), .wr_free(),
-        .rd_clk(mem_clk), .rd_rst_n(mem_rst_n), .rd_en(store_pop), .rd_data(store_head), .empty(store_empty));
-    async_fifo #(.DATA_WIDTH($bits(WayWrite)), .DEPTH(WRITE_FIFO_DEPTH)) way_write_fifo (
-        .wr_clk(req_clk), .wr_rst_n(req_rst_n), .wr_en(write_valid && write_ready),
-        .wr_data({write_entry_index, write_way_index, write_way}), .full(write_full), .wr_empty(way_write_empty), .wr_free(),
-        .rd_clk(mem_clk), .rd_rst_n(mem_rst_n), .rd_en(write_pop), .rd_data(write_head), .empty(write_empty));
+        .wr_clk(engine_clk), .wr_rst_n(engine_rst_n), .wr_en(store_req_valid && store_req_ready),
+        .wr_data(store_req_entry_index), .full(store_req_full), .wr_empty(store_req_wr_empty), .wr_free(),
+        .rd_clk(mem_clk), .rd_rst_n(mem_rst_n), .rd_en(store_req_pop), .rd_data(store_req_head), .empty(store_req_empty));
+    async_fifo #(.DATA_WIDTH($bits(Writeback)), .DEPTH(WRITE_FIFO_DEPTH)) way_write_fifo (
+        .wr_clk(engine_clk), .wr_rst_n(engine_rst_n), .wr_en(writeback_valid && writeback_ready),
+        .wr_data({writeback_entry_index, writeback_way_index, writeback_way}), .full(writeback_full), .wr_empty(writeback_wr_empty), .wr_free(),
+        .rd_clk(mem_clk), .rd_rst_n(mem_rst_n), .rd_en(writeback_pop), .rd_data(writeback_head), .empty(writeback_empty));
+
     // These two FIFOs contain exactly one external memory word per transfer.
     async_fifo #(.DATA_WIDTH(TT_WORD_BITS), .DEPTH(RESPONSE_FIFO_DEPTH)) probe_response_fifo (
-        .wr_clk(mem_clk), .wr_rst_n(mem_rst_n), .wr_en(probe_response_push),
-        .wr_data(response_word), .full(probe_response_full), .wr_free(probe_free),
-        .rd_clk(req_clk), .rd_rst_n(req_rst_n), .rd_en(probe_response_valid && probe_response_ready),
-        .rd_data(probe_response_data), .empty(probe_response_empty));
+        .wr_clk(mem_clk), .wr_rst_n(mem_rst_n), .wr_en(probe_resp_push),
+        .wr_data(resp_word), .full(probe_resp_full), .wr_empty(), .wr_free(probe_resp_free),
+        .rd_clk(engine_clk), .rd_rst_n(engine_rst_n), .rd_en(probe_resp_valid && probe_resp_ready),
+        .rd_data(probe_resp_data), .empty(probe_resp_empty));
     async_fifo #(.DATA_WIDTH(TT_WORD_BITS), .DEPTH(RESPONSE_FIFO_DEPTH)) store_response_fifo (
-        .wr_clk(mem_clk), .wr_rst_n(mem_rst_n), .wr_en(store_response_push),
-        .wr_data(response_word), .full(store_response_full), .wr_free(store_free),
-        .rd_clk(req_clk), .rd_rst_n(req_rst_n), .rd_en(store_response_valid && store_response_ready),
-        .rd_data(store_response_data), .empty(store_response_empty));
+        .wr_clk(mem_clk), .wr_rst_n(mem_rst_n), .wr_en(store_resp_push),
+        .wr_data(resp_word), .full(store_resp_full), .wr_empty(), .wr_free(store_resp_free),
+        .rd_clk(engine_clk), .rd_rst_n(engine_rst_n), .rd_en(store_resp_valid && store_resp_ready),
+        .rd_data(store_resp_data), .empty(store_resp_empty));
 
-    assign probe_ready = !probe_full;
-    assign store_ready = !store_full;
-    assign write_ready = !write_full;
-    assign probe_response_valid = !probe_response_empty;
-    assign store_response_valid = !store_response_empty;
+    assign probe_req_ready = !probe_req_full;
+    assign store_req_ready = !store_req_full;
+    assign writeback_ready = !writeback_full;
+    assign probe_resp_valid = !probe_resp_empty;
+    assign store_resp_valid = !store_resp_empty;
+
     // A synchronized idle indication alone can lag a newly queued request.
-    assign idle = idle_sync && probe_write_empty && store_write_empty && way_write_empty;
-    assign memory_idle = state == S_IDLE && probe_empty && store_empty && write_empty;
+    assign idle = mem_idle_sync && probe_req_wr_empty && store_req_wr_empty && writeback_wr_empty;
+    assign mem_idle = state == S_IDLE && probe_req_empty && store_req_empty && writeback_empty;
 
     // Reserve the entire response before issuing a read, using conservative CDC space.
     always_comb begin
-        selected_probe = !probe_empty && probe_space_available;
-        selected_store = !selected_probe && !store_empty && store_space_available;
-        selected_write = !selected_probe && !selected_store && !write_empty;
+        selected_probe = !probe_req_empty && probe_resp_has_space;
+        selected_store = !selected_probe && !store_req_empty && store_resp_has_space;
+        selected_writeback = !selected_probe && !selected_store && !writeback_empty;
         // Select before translation so all three request classes share address logic.
-        selected_entry_index = selected_probe ? probe_head : selected_store ? store_head : write_head.entry_index;
-        selected_way_index = selected_write ? write_head.way_index : WayIndex'(0);
-        backend_req_valid = state == S_CLEAR_REQ || state == S_REQUEST;
-        backend_req_write = state == S_CLEAR_REQ || operation_write;
-        backend_req_address = state == S_CLEAR_REQ ? clear_address : request_address;
-        backend_req_length = state == S_CLEAR_REQ ? TTBurstLength'(1)
-            : operation_write ? TTBurstLength'(WAY_WORDS) : TTBurstLength'(ENTRY_WORDS);
-        probe_pop = state == S_IDLE && backend_req_ready && selected_probe;
-        store_pop = state == S_IDLE && backend_req_ready && selected_store;
-        write_pop = state == S_IDLE && backend_req_ready && selected_write;
-        backend_write_valid = state == S_WRITE || state == S_CLEAR_DATA;
-        backend_write_data = state == S_CLEAR_DATA ? '0 : active_way[word_count*TT_WORD_BITS +: TT_WORD_BITS];
-        backend_write_last = state == S_CLEAR_DATA || int'(word_count) == WAY_WORDS - 1;
+        selected_entry_index = selected_probe ? probe_req_head : selected_store ? store_req_head : writeback_head.entry_index;
+        selected_way_index = selected_writeback ? writeback_head.way_index : WayIndex'(0);
+        mem_req_valid = state == S_CLEAR_REQ || state == S_REQUEST;
+        mem_req_write = state == S_CLEAR_REQ || active_is_writeback;
+        mem_req_address = state == S_CLEAR_REQ ? clear_address : active_address;
+        mem_req_length = state == S_CLEAR_REQ ? TTBurstLength'(1)
+            : active_is_writeback ? TTBurstLength'(WAY_WORDS) : TTBurstLength'(ENTRY_WORDS);
+        probe_req_pop = state == S_IDLE && mem_req_ready && selected_probe;
+        store_req_pop = state == S_IDLE && mem_req_ready && selected_store;
+        writeback_pop = state == S_IDLE && mem_req_ready && selected_writeback;
+        mem_write_valid = state == S_WRITE || state == S_CLEAR_DATA;
+        mem_write_data = state == S_CLEAR_DATA ? '0 : active_write_data[burst_word_index*TT_WORD_BITS +: TT_WORD_BITS];
+        mem_write_last = state == S_CLEAR_DATA || int'(burst_word_index) == WAY_WORDS - 1;
         // Whole-burst reservation guarantees room; retain ready/valid at the interface.
-        backend_read_ready = state == S_READ
-            && !(operation_probe ? probe_response_full : store_response_full);
-        response_word = state == S_READ_PAD || (backend_done_valid && backend_done_error)
-            ? TT_WORD_BITS'(0) : backend_read_data;
-        backend_done_ready = state == S_READ || state == S_READ_DONE
+        mem_read_ready = state == S_READ
+            && !(active_is_probe ? probe_resp_full : store_resp_full);
+        resp_word = state == S_READ_PAD || (mem_done_valid && mem_done_error)
+            ? TT_WORD_BITS'(0) : mem_read_data;
+        mem_done_ready = state == S_READ || state == S_READ_DONE
             || state == S_WRITE || state == S_WRITE_DONE
             || state == S_CLEAR_DONE;
-        probe_response_push = operation_probe && !probe_response_full
-            && (state == S_READ_PAD || (state == S_READ && backend_read_valid));
-        store_response_push = !operation_probe && !store_response_full
-            && (state == S_READ_PAD || (state == S_READ && backend_read_valid));
+        probe_resp_push = active_is_probe && !probe_resp_full
+            && (state == S_READ_PAD || (state == S_READ && mem_read_valid));
+        store_resp_push = !active_is_probe && !store_resp_full
+            && (state == S_READ_PAD || (state == S_READ && mem_read_valid));
     end
 
     // Pipeline capacity decoding before arbitration and FIFO pointer advancement.
     // Include this edge's response push so the registered flag never overstates space.
     always_ff @(posedge mem_clk) begin
         if (!mem_rst_n) begin
-            probe_space_available <= 1'b0;
-            store_space_available <= 1'b0;
+            probe_resp_has_space <= 1'b0;
+            store_resp_has_space <= 1'b0;
         end else begin
-            probe_space_available <= probe_response_push
-                ? int'(probe_free) > ENTRY_WORDS : int'(probe_free) >= ENTRY_WORDS;
-            store_space_available <= store_response_push
-                ? int'(store_free) > ENTRY_WORDS : int'(store_free) >= ENTRY_WORDS;
+            probe_resp_has_space <= probe_resp_push
+                ? int'(probe_resp_free) > ENTRY_WORDS : int'(probe_resp_free) >= ENTRY_WORDS;
+            store_resp_has_space <= store_resp_push
+                ? int'(store_resp_free) > ENTRY_WORDS : int'(store_resp_free) >= ENTRY_WORDS;
         end
     end
 
     // Stream captured words immediately; short completions pad the reserved response.
     always_ff @(posedge mem_clk) begin
         if (!mem_rst_n) begin
-            state <= S_IDLE; word_count <= '0;
-            clear_meta <= 1'b0; clear_sync <= 1'b0; clear_done_toggle <= 1'b0;
-            clear_address <= '0; operation_probe <= 1'b0; operation_write <= 1'b0; request_address <= '0;
+            state <= S_IDLE; burst_word_index <= '0;
+            clear_req_meta <= 1'b0;
+            clear_req_sync <= 1'b0;
+            clear_done_toggle <= 1'b0;
+            clear_address <= '0;
+            active_is_probe <= 1'b0;
+            active_is_writeback <= 1'b0;
+            active_address <= '0;
         end else begin
-            clear_meta <= clear_toggle; clear_sync <= clear_meta;
+            clear_req_meta <= clear_req_toggle;
+            clear_req_sync <= clear_req_meta;
             // FSM state encodings are mutually exclusive; default retains recovery/idle behavior.
             unique case (state)
                 S_IDLE: begin
-                    if (clear_sync != clear_done_toggle && memory_idle) begin
+                    if (clear_req_sync != clear_done_toggle && mem_idle) begin
                         clear_address <= '0; state <= S_CLEAR_REQ;
-                    end else if (probe_pop || store_pop || write_pop) begin
+                    end else if (probe_req_pop || store_req_pop || writeback_pop) begin
                         // Register scheduling before driving the SDRAM controller.
-                        word_count <= '0; operation_probe <= selected_probe;
-                        operation_write <= selected_write;
-                        request_address <= TTWordAddress'(selected_entry_index * ENTRY_WORDS)
+                        burst_word_index <= '0; active_is_probe <= selected_probe;
+                        active_is_writeback <= selected_writeback;
+                        active_address <= TTWordAddress'(selected_entry_index * ENTRY_WORDS)
                             + TTWordAddress'(selected_way_index * WAY_WORDS);
-                        active_way <= write_head.data;
+                        active_write_data <= writeback_head.data;
                         state <= S_REQUEST;
                     end
                 end
-                S_REQUEST: if (backend_req_valid && backend_req_ready)
-                    state <= operation_write ? S_WRITE : S_READ;
+                S_REQUEST: if (mem_req_valid && mem_req_ready)
+                    state <= active_is_writeback ? S_WRITE : S_READ;
                 S_READ: begin
-                    if (backend_read_valid && backend_read_ready) begin
-                        word_count <= word_count + 1'b1;
-                        if (backend_read_last || int'(word_count) == ENTRY_WORDS-1)
+                    if (mem_read_valid && mem_read_ready) begin
+                        burst_word_index <= burst_word_index + 1'b1;
+                        if (mem_read_last || int'(burst_word_index) == ENTRY_WORDS-1)
                             state <= S_READ_DONE;
                     end
                     // Published words cannot be withdrawn. Pad only missing words so
                     // even a prematurely completed backend cannot strand engine metadata.
-                    if (backend_done_valid) begin
-                        if (backend_read_valid && backend_read_ready
-                                && int'(word_count) == ENTRY_WORDS-1) state <= S_IDLE;
+                    if (mem_done_valid) begin
+                        if (mem_read_valid && mem_read_ready
+                                && int'(burst_word_index) == ENTRY_WORDS-1) state <= S_IDLE;
                         else state <= S_READ_PAD;
                     end
                 end
-                S_READ_DONE: if (backend_done_valid)
-                    state <= int'(word_count) == ENTRY_WORDS ? S_IDLE : S_READ_PAD;
-                S_READ_PAD: if (probe_response_push || store_response_push) begin
-                    if (int'(word_count) == ENTRY_WORDS-1) state <= S_IDLE;
-                    else word_count <= word_count + 1'b1;
+                S_READ_DONE: if (mem_done_valid)
+                    state <= int'(burst_word_index) == ENTRY_WORDS ? S_IDLE : S_READ_PAD;
+                S_READ_PAD: if (probe_resp_push || store_resp_push) begin
+                    if (int'(burst_word_index) == ENTRY_WORDS-1) state <= S_IDLE;
+                    else burst_word_index <= burst_word_index + 1'b1;
                 end
                 S_WRITE: begin
-                    if (backend_write_valid && backend_write_ready) begin
-                        if (backend_write_last) state <= S_WRITE_DONE;
-                        else word_count <= word_count + 1'b1;
+                    if (mem_write_valid && mem_write_ready) begin
+                        if (mem_write_last) state <= S_WRITE_DONE;
+                        else burst_word_index <= burst_word_index + 1'b1;
                     end
-                    if (backend_done_valid) state <= S_IDLE;
+                    if (mem_done_valid) state <= S_IDLE;
                 end
-                S_WRITE_DONE: if (backend_done_valid) state <= S_IDLE;
-                S_CLEAR_REQ: if (backend_req_valid && backend_req_ready) state <= S_CLEAR_DATA;
-                S_CLEAR_DATA: if (backend_write_valid && backend_write_ready) state <= S_CLEAR_DONE;
-                S_CLEAR_DONE: if (backend_done_valid) begin
+                S_WRITE_DONE: if (mem_done_valid) state <= S_IDLE;
+                S_CLEAR_REQ: if (mem_req_valid && mem_req_ready) state <= S_CLEAR_DATA;
+                S_CLEAR_DATA: if (mem_write_valid && mem_write_ready) state <= S_CLEAR_DONE;
+                S_CLEAR_DONE: if (mem_done_valid) begin
                     if (clear_address == TTWordAddress'((ENTRY_COUNT*TT_WAYS-1)*WAY_WORDS)) begin
-                        clear_done_toggle <= clear_sync; state <= S_IDLE;
+                        clear_done_toggle <= clear_req_sync; state <= S_IDLE;
                     end else begin
                         clear_address <= clear_address + TTWordAddress'(WAY_WORDS); state <= S_CLEAR_REQ;
                     end
@@ -229,12 +277,17 @@ module tt_memory_cdc_bridge #(
     end
 
     // New Game uses a slow toggle handshake after all engine metadata has drained.
-    always_ff @(posedge req_clk) begin
-        if (!req_rst_n) begin
-            ack_meta <= 1'b0; clear_ack <= 1'b0; idle_meta <= 1'b0; idle_sync <= 1'b0;
+    always_ff @(posedge engine_clk) begin
+        if (!engine_rst_n) begin
+            clear_ack_meta <= 1'b0;
+            clear_ack_toggle <= 1'b0;
+            mem_idle_meta <= 1'b0;
+            mem_idle_sync <= 1'b0;
         end else begin
-            ack_meta <= clear_done_toggle; clear_ack <= ack_meta;
-            idle_meta <= memory_idle; idle_sync <= idle_meta;
+            clear_ack_meta <= clear_done_toggle;
+            clear_ack_toggle <= clear_ack_meta;
+            mem_idle_meta <= mem_idle;
+            mem_idle_sync <= mem_idle_meta;
         end
     end
 `ifndef SYNTHESIS
@@ -243,4 +296,4 @@ module tt_memory_cdc_bridge #(
             $fatal(1, "TT transport requires aligned ways and whole-response FIFO capacity");
     end
 `endif
-endmodule
+endmodule : tt_memory_cdc_bridge

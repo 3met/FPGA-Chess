@@ -243,7 +243,6 @@ package search_defs;
         SearchStackEntry node;
         SearchNnuePlan plan;
         PlyIndex repetition_start;
-        logic reduced;
         logic refresh;
     } BoardPolicyResult;
 

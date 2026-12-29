@@ -2,18 +2,19 @@
 import chess_defs::*;
 import engine_types::*;
 import search_defs::*;
-import board_defs::*;
 
 // Exercise a non-power-of-two pool with two competing helpers and a primary.
 module tb_search_resources;
     localparam int COUNT = 3;
     localparam int DEPTH = 5;
-    bit clk, clear, ready, stack_write;
+    bit clk, clear, ready;
     bit [COUNT-1:0] requests;
-    ThreadID selected, cursor, board_update_thread_id, stack_tid;
-    BoardOp board_update_op = BOARD_IDLE_OP;
-    PlyIndex board_update_ply, stack_ply;
-    SearchStackEntry stack_data, stack_parent;
+    ThreadID selected, cursor;
+
+    bit read_valid, write_valid;
+    ThreadID read_tid, write_tid;
+    PlyIndex read_child_ply, write_parent_ply;
+    SearchStackEntry write_entry, read_entry;
     `include "hardware/tb/checks.svh"
 
     search_arbiter #(.COUNT(COUNT)) arbiter (.valid(|requests), .*);
@@ -30,7 +31,7 @@ module tb_search_resources;
         .state(CTRL_SEARCH_RUN), .search_running(1'b1), .search_thread_phase(SEARCH_PHASE_REPETITION_WAIT),
         .search_repetition_done(repetition_done), .search_repetition_draw(draw_saved),
         .search_tt_validation_pending(validation), .nnue_plan_pending(plan_pending), .nnue_plan(plan),
-        .on_repetition, .on_update, .repetition_resp_is_draw(draw_now), .repetition_resp_count('0),
+        .on_repetition, .on_update, .repetition_resp_is_draw(draw_now), .repetition_resp_previous_count('0),
         .search_board('0), .search_board_in_check('0), .search_stack_top('0), .search_ply('0),
         .search_return_was_null('0), .search_eval_is_futility('0),
         .move_cmd(move_generation_defs::MOVE_GEN_GENERATE_NOISY), .move_cmd_resp_direct_valid('0),
@@ -117,15 +118,15 @@ module tb_search_resources;
         // Write one context while the previous one restores the same parent ply.
         for (int tid = 0; tid <= COUNT; tid++) begin
             for (int ply = 0; ply < DEPTH-1; ply++) begin
-                stack_write = tid < COUNT;
-                stack_tid = stack_write ? ThreadID'(tid) : '0;
-                stack_ply = PlyIndex'(ply);
-                stack_data = entry(tid, ply);
-                board_update_op = tid == 0 ? BOARD_IDLE_OP : BOARD_REVERSE_MOVE_OP;
-                board_update_thread_id = tid == 0 ? '0 : ThreadID'(tid-1);
-                board_update_ply = PlyIndex'(ply+1);
+                write_valid = tid < COUNT;
+                write_tid = write_valid ? ThreadID'(tid) : '0;
+                write_parent_ply = PlyIndex'(ply);
+                write_entry = entry(tid, ply);
+                read_valid = tid != 0;
+                read_tid = tid == 0 ? '0 : ThreadID'(tid-1);
+                read_child_ply = PlyIndex'(ply+1);
                 tick();
-                if (tid != 0) check(stack_parent === entry(tid-1, ply), "interleaved parent restore");
+                if (tid != 0) check(read_entry === entry(tid-1, ply), "interleaved parent restore");
             end
         end
         finish_test();

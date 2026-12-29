@@ -7,16 +7,17 @@ module tb_tt_pipeline;
     localparam int TEST_ENTRIES = 16;
     localparam int WAY_WORDS = (TAG_BITS+TT_ENTRY_PAYLOAD_BITS+TT_WORD_BITS-1)/TT_WORD_BITS;
     localparam int WORD_COUNT = TEST_ENTRIES*TT_WAYS*WAY_WORDS;
-    logic clk = 0, memory_clk = 0, rst_n = 0;
+    logic clk = 0, mem_clk = 0, rst_n = 0;
     always #5 clk = !clk;
-    always #3.5 memory_clk = !memory_clk;
-    logic clear = 0, clear_busy;
+    always #3.5 mem_clk = !mem_clk;
+    logic clear_start = 0, clear_busy;
     logic lookup_req_valid = 0, lookup_req_ready, lookup_resp_valid;
     TTLookupRequest lookup_req;
     TTLookupResponse lookup_resp;
     logic store_req_valid = 0, store_req_ready;
     TTStoreRequest store_req;
-    logic cache_access, cache_hit, cache_store_access, store_bank_valid, store_bank, cache_store_hit;
+    logic cache_lookup_access, cache_lookup_hit;
+    logic store_bank_hint_valid, store_bank_hint;
     logic mem_req_valid, mem_req_ready, mem_req_write;
     TTWordAddress mem_req_address;
     TTBurstLength mem_req_length;
@@ -33,14 +34,19 @@ module tb_tt_pipeline;
     // Keep the blocked-memory overflow scenario independent of the engine's queue sizes.
     tt_pipeline #(.TAG_BITS(TAG_BITS), .CACHE_INDEX_BITS(3), .ENTRY_COUNT(TEST_ENTRIES),
         .STORE_FIFO_DEPTH(4), .OUTSTANDING_DEPTH(4), .WRITEBACK_FIFO_DEPTH(8)) dut (
-        .clk, .rst_n, .memory_clk, .memory_rst_n(rst_n), .memory_ready(1'b1), .memory_error(1'b0),
-        .clear, .clear_busy, .lookup_req_valid, .lookup_req_ready, .lookup_req, .lookup_resp_valid, .lookup_resp,
-        .cache_access, .cache_hit, .cache_store_access, .cache_store_hit, .store_req_valid, .store_req_ready, .store_req,
-        .store_bank_valid, .store_bank, .mem_req_valid, .mem_req_ready, .mem_req_write, .mem_req_address, .mem_req_length,
+        .clk, .rst_n, .clear_start, .clear_busy,
+        .lookup_req_valid, .lookup_req_ready, .lookup_req, .lookup_resp_valid, .lookup_resp,
+        .store_req_valid, .store_req_ready, .store_req,
+        .store_bank_hint_valid, .store_bank_hint,
+        .cache_lookup_access, .cache_lookup_hit,
+        .mem_clk, .mem_rst_n(rst_n), .mem_ready(1'b1), .mem_error(1'b0),
+        .mem_req_valid, .mem_req_ready, .mem_req_write, .mem_req_address, .mem_req_length,
         .mem_write_valid, .mem_write_ready, .mem_write_data, .mem_write_last,
-        .mem_read_valid, .mem_read_ready, .mem_read_data, .mem_read_last, .mem_done_valid, .mem_done_ready, .mem_done_error);
+        .mem_read_valid, .mem_read_ready, .mem_read_data, .mem_read_last,
+        .mem_done_valid, .mem_done_ready, .mem_done_error
+    );
     tt_burst_memory_model #(.WORD_COUNT(WORD_COUNT), .READ_DELAY(12)) memory (
-        .clk(memory_clk), .rst_n, .req_valid(mem_req_valid && memory_enabled), .req_ready(model_req_ready), .req_write(mem_req_write),
+        .clk(mem_clk), .rst_n, .req_valid(mem_req_valid && memory_enabled), .req_ready(model_req_ready), .req_write(mem_req_write),
         .req_address(mem_req_address), .req_length(mem_req_length), .write_valid(mem_write_valid), .write_ready(mem_write_ready),
         .write_data(mem_write_data), .write_last(mem_write_last), .read_valid(mem_read_valid), .read_ready(mem_read_ready),
         .read_data(mem_read_data), .read_last(mem_read_last), .done_valid(mem_done_valid), .done_ready(mem_done_ready), .done_error(mem_done_error));
@@ -121,8 +127,8 @@ module tb_tt_pipeline;
     endtask
     task automatic drain();
         repeat (12) @(negedge clk);
-        while (dut.store_fifo_count != 0 || dut.store_buffer_valid || dut.store_pending
-                || dut.store_meta_count != 0 || dut.probe_meta_count != 0 || !dut.transport_idle || dut.fill_valid
+        while (dut.store_fifo_count != 0 || dut.store_buffer_valid || dut.store_cache_pending
+                || dut.store_meta_count != 0 || dut.probe_meta_count != 0 || !dut.transport_idle || dut.probe_fill_valid
                 || dut.store_fill_valid || dut.bank_fill_pending != 0 || dut.cache_store_valid || dut.commit_valid)
             @(negedge clk);
         repeat (8) @(negedge clk);
@@ -152,9 +158,9 @@ module tb_tt_pipeline;
                 check(memory.busy && !memory.writing && memory.remaining != 0,
                     "first-way hit returns while the external read is still in flight");
             if (stream_way < TT_WAYS-1)
-                check(!dut.probe_complete && int'(dut.probe_word_count) == (stream_way+1)*WAY_WORDS,
+                check(!dut.probe_entry_complete && int'(dut.probe_word_count) == (stream_way+1)*WAY_WORDS,
                     "hit returns at its way boundary before the complete entry");
-            else check(dut.probe_complete, "last-way hit or complete miss waits for every word");
+            else check(dut.probe_entry_complete, "last-way hit or complete miss waits for every word");
         end
         drain();
         if (stream_way >= 0) check(response_count == baseline+1, "streamed probe returns exactly once after draining its tail");
@@ -273,7 +279,7 @@ module tb_tt_pipeline;
                 do @(negedge clk); while (!lookup_req_ready);
                 lookup_req_valid = 0;
                 while (!lookup_resp_valid) @(negedge clk);
-                check(lookup_resp.hit && lookup_resp.score == EvalScore'(101) && !dut.probe_complete,
+                check(lookup_resp.hit && lookup_resp.score == EvalScore'(101) && !dut.probe_entry_complete,
                     "thread receives first-way hit with response tail outstanding");
                 lookup_req.zobrist_key = 64'h2; lookup_req_valid = 1;
                 do @(negedge clk); while (!lookup_req_ready);
@@ -313,13 +319,13 @@ module tb_tt_pipeline;
         store(64'h2, 1, 999); probe(64'h2, 1, 202);
         store(64'h4, 2, 104); probe(64'h3, 0); probe(64'h1, 1, 101); probe(64'h2, 1, 202); probe(64'h4, 1, 104);
         // A deep but old way loses to fresher shallower ways.
-        @(negedge clk); clear = 1; @(negedge clk); clear = 0;
+        @(negedge clk); clear_start = 1; @(negedge clk); clear_start = 0;
         while (clear_busy) @(negedge clk);
         store(64'h1, 20, 101, TTAge'(0));
         store(64'h2, 3, 102, TTAge'(3)); store(64'h3, 4, 103, TTAge'(3));
         store(64'h4, 2, 104, TTAge'(4)); probe(64'h1, 0); probe(64'h2, 1, 102);
         // Ages wrap modularly and do not invalidate hits from older searches.
-        @(negedge clk); clear = 1; @(negedge clk); clear = 0;
+        @(negedge clk); clear_start = 1; @(negedge clk); clear_start = 0;
         while (clear_busy) @(negedge clk);
         store(64'h5, 20, 305, TTAge'(-1));
         store(64'h2, 3, 102, TTAge'(0)); store(64'h3, 4, 103, TTAge'(0));
@@ -374,15 +380,15 @@ module tb_tt_pipeline;
         store_req_valid = 1;
         repeat (60) @(negedge clk);
         store_req_valid = 0;
-        while (dut.store_fifo_count != 0 || dut.store_buffer_valid || dut.store_pending) @(negedge clk);
-        check(!dut.way_write_ready, "one-way FIFO fills while cache stores continue");
+        while (dut.store_fifo_count != 0 || dut.store_buffer_valid || dut.store_cache_pending) @(negedge clk);
+        check(!dut.writeback_ready, "one-way FIFO fills while cache stores continue");
         lookup_req = '0; lookup_req.zobrist_key = 64'h6; lookup_req_valid = 1;
         @(negedge clk); lookup_req_valid = 0;
         while (!lookup_resp_valid) @(negedge clk);
         check(lookup_resp.hit && lookup_resp.score == EvalScore'(707), "cache retains publication even when external write is dropped");
         memory_enabled = 1; drain();
         // New Game physically invalidates every external and cached way.
-        @(negedge clk); clear = 1; @(negedge clk); clear = 0;
+        @(negedge clk); clear_start = 1; @(negedge clk); clear_start = 0;
         while (clear_busy) @(negedge clk);
         probe(64'h6, 0); probe(64'h8000_0000_0000_0001, 0);
         store(64'h1, 1, 501); probe(64'h1, 1, 501);
@@ -418,7 +424,7 @@ module tb_tt_pipeline;
             @(negedge clk); lookup_req = '0; lookup_req.zobrist_key = 64'h9;
             lookup_req_valid = 1; @(negedge clk); lookup_req_valid = 0;
             while (memory.read_count == reads_before) @(negedge clk);
-            clear = 1; @(negedge clk); clear = 0;
+            clear_start = 1; @(negedge clk); clear_start = 0;
             while (clear_busy) @(negedge clk);
             check(response_count == baseline+1, "clear drains the in-flight probe exactly once");
             probe(64'h1, 0);
@@ -428,7 +434,7 @@ module tb_tt_pipeline;
         begin
             int writes_before, writes_after;
             writes_before = memory.write_count;
-            @(negedge clk); clear = 1;
+            @(negedge clk); clear_start = 1;
             @(negedge clk);
             while (dut.state != TT_FRONTEND_IDLE) begin
                 check(!lookup_req_ready && !store_req_ready, "clear blocks new requests while sweeping");
@@ -443,7 +449,7 @@ module tb_tt_pipeline;
                     "held clear leaves ingress blocked without publishing stale response payload");
             end
             check(memory.write_count == writes_after, "held clear does not restart the sweep");
-            clear = 0;
+            clear_start = 0;
             @(negedge clk);
             check(!clear_busy && lookup_req_ready && store_req_ready, "clear release restores request readiness");
             probe(64'h1, 0);

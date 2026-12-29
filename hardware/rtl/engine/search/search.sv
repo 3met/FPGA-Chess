@@ -87,7 +87,6 @@ module search #(
 
     // Per-thread search context and shared-pipeline bookkeeping.
     Move search_ponder_move[0:THREAD_COUNT-1];
-    NodeCountType search_thread_nodes[0:THREAD_COUNT-1];
     logic search_board_inflight[0:THREAD_COUNT-1];
     logic search_move_inflight[0:THREAD_COUNT-1];
     // Generation owns parent storage until its final tops have been published.
@@ -96,9 +95,6 @@ module search #(
     PlyIndex search_generation_ply[0:THREAD_COUNT-1];
     logic search_tt_lookup_inflight[0:THREAD_COUNT-1];
     logic search_tt_response_pending[0:THREAD_COUNT-1];
-    logic search_repetition_pending[0:THREAD_COUNT-1];
-    logic search_repetition_done[0:THREAD_COUNT-1];
-    logic search_repetition_draw[0:THREAD_COUNT-1];
     // A node probes TT once before descending, so its history flag needs no
     // stack copy when a child temporarily replaces the thread's live state.
     logic search_repetition_seen_before[0:THREAD_COUNT-1];
@@ -108,7 +104,6 @@ module search #(
     logic search_tt_history_required[0:THREAD_COUNT-1];
     TTLookupResponse search_tt_response[0:THREAD_COUNT-1];
 
-    logic search_board_tag_valid_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
 
 `ifndef SYNTHESIS
     ThreadID search_board_result_thread_id;
@@ -146,8 +141,6 @@ module search #(
     ThreadCount search_active_thread_count;
     EvalScore search_return_score[0:THREAD_COUNT-1];
     logic search_return_valid[0:THREAD_COUNT-1];
-    logic search_return_was_scout[0:THREAD_COUNT-1];
-    logic search_return_was_reduced[0:THREAD_COUNT-1];
     logic search_return_was_null[0:THREAD_COUNT-1];
     logic search_pvs_research[0:THREAD_COUNT-1];
 
@@ -155,9 +148,6 @@ module search #(
     logic search_eval_is_rfp[0:THREAD_COUNT-1];
     logic search_eval_is_futility[0:THREAD_COUNT-1];
     logic search_futility_eval_pending[0:THREAD_COUNT-1];
-    logic terminal_result_valid_pipe;
-    ThreadID terminal_result_thread_pipe;
-    EvalScore terminal_result_score_pipe;
 
 `ifdef FPGA_CHESS_PROFILE
     // One-cycle semantic event used only by the external simulation profiler.
@@ -174,9 +164,18 @@ module search #(
 `endif
 
     // Selected operands for the independent policy events and board stages.
-    TTPolicyContext lookup_ctx, response_ctx, consume_ctx;
+    TTPolicyContext tt_issue_ctx, tt_arrival_ctx, tt_consume_ctx;
+    logic tt_consume_valid;
+    ThreadID tt_consume_tid;
+    TTLookupResponse tt_consume_resp;
     EvalPolicyContext eval_ctx;
-    TerminalPolicyContext terminal_ctx;
+    logic terminal_no_move;
+    ThreadID terminal_req_tid;
+    TerminalPolicyContext terminal_req_ctx;
+    logic terminal_resp_valid;
+    ThreadID terminal_resp_tid;
+    EvalScore terminal_resp_score;
+
     ThreadID search_board_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
     BoardDepthContext depth_ctx;
     BoardWindowContext window_ctx;
@@ -196,7 +195,6 @@ module search #(
     ZobristKey board_update_zobrist_out;
     PstEvalPair board_update_pst_out;
     PieceCount board_update_piece_count_out;
-    logic board_update_mover_in_check;
     // Evaluate a completed board once, then retain its check status with the
     // board context that accepts it instead of scanning during move dispatch.
     logic board_update_side_in_check;
@@ -239,7 +237,7 @@ module search #(
     logic search_node_init_pending[THREAD_COUNT];
     logic search_node_init_done[THREAD_COUNT];
     logic move_bad_noisy_enable[THREAD_COUNT];
-    PlyIndex move_pop_ply_vec[THREAD_COUNT], move_pop_resp_ply_vec[THREAD_COUNT];
+    PlyIndex move_pop_ply_vec[THREAD_COUNT];
     logic move_pop_resp_valid_vec[THREAD_COUNT], move_pop_resp_ready_vec[THREAD_COUNT];
     logic move_pop_resp_found_vec[THREAD_COUNT];
     logic move_pop_resp_pending_vec[THREAD_COUNT];
@@ -276,24 +274,26 @@ module search #(
     logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1];
     logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1];
 
+    logic nnue_update_req_valid, nnue_update_req_ready;
+    ThreadID nnue_update_req_tid;
+    SearchNnuePlan nnue_update_req;
+    logic nnue_update_resp_valid;
+    ThreadID nnue_update_resp_tid;
+
     logic nnue_eval_req_valid, nnue_eval_req_ready;
     NnueEvalRequest nnue_eval_req;
-    logic nnue_plan_valid;
-    SearchNnuePlan nnue_selected_plan;
-    logic nnue_plan_issued;
-    logic nnue_update_done_valid;
-    ThreadID nnue_update_done_thread;
-    logic nnue_result_valid;
-    EvalScore nnue_result;
+    logic nnue_eval_resp_valid;
+    ThreadID nnue_eval_resp_tid;
+    EvalScore nnue_eval_resp_score;
+
     logic nnue_state_valid[0:THREAD_COUNT-1];
     logic nnue_plan_pending[0:THREAD_COUNT-1];
     logic nnue_plan_inflight[0:THREAD_COUNT-1];
     SearchNnuePlan nnue_plan[0:THREAD_COUNT-1];
-    ThreadID nnue_plan_thread;
 
     // Declare reset and cancellation before the first clocked process.
     // Shared transposition-table frontend request and result signals.
-    logic tt_clear;
+    logic tt_clear_start;
     logic tt_clear_busy;
     logic tt_store_bank_valid, tt_store_bank;
     logic tt_lookup_req_valid;
@@ -303,7 +303,6 @@ module search #(
     TTLookupResponse tt_lookup_resp;
     logic tt_cache_access;
     logic tt_cache_hit;
-    logic tt_cache_store_access, tt_cache_store_hit;
     logic tt_store_req_valid;
     logic tt_store_req_ready;
     TTStoreRequest tt_store_req;
@@ -313,36 +312,28 @@ module search #(
     logic soft_limit_reached;
     logic time_management_done;
     logic search_board_issue_valid;
-    logic search_eval_issue_valid;
-    logic search_tt_consume_valid;
     logic search_board_issue_is_null;
-    ThreadID search_board_issue_thread;
-    ThreadID search_eval_issue_thread;
-    ThreadID search_tt_lookup_issue_thread;
-    ThreadID search_tt_consume_thread;
-    TTLookupResponse search_tt_consume_response;
 
-    // Repetition checker request, response, and epoch state.
-    logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch;
+    // Repetition history, search line and tagged lookups.
+    logic repetition_history_reset;
+    logic repetition_history_append;
+    ZobristKey repetition_history_key;
     logic repetition_init_start;
     logic repetition_init_done;
-    logic repetition_history_reset;
-    logic repetition_history_write;
-    ZobristKey repetition_history_key;
-    logic repetition_line_write_valid;
-    logic repetition_req_valid;
-    ThreadID repetition_line_write_thread;
-    ThreadID repetition_req_thread;
-    PlyIndex repetition_line_write_ply;
-    PlyIndex repetition_req_ply;
+
+    // Speculative validation probes the same child without writing the line.
+    logic repetition_line_write_valid, repetition_req_valid;
+    ThreadID repetition_tid;
+    PlyIndex repetition_ply;
     PlyIndex repetition_req_start_ply;
-    ZobristKey repetition_line_write_key;
-    ZobristKey repetition_req_key;
+    logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch;
+    ZobristKey repetition_key;
+
     logic repetition_resp_valid;
-    logic repetition_resp_is_draw;
-    ThreadID repetition_resp_thread;
+    ThreadID repetition_resp_tid;
     logic [REPETITION_EPOCH_BITS-1:0] repetition_resp_epoch;
-    logic [1:0] repetition_resp_count;
+    logic [1:0] repetition_resp_previous_count;
+    logic repetition_resp_is_draw;
 
     // One saturating counter per thread; slot selection reuses the existing ply.
     NnueSlot nnue_cached_reverses[THREAD_COUNT];
@@ -351,8 +342,7 @@ module search #(
     ReturnPolicy return_decision;
     ReturnPolicy saved_return[THREAD_COUNT];
     NodePolicyResult tt_policy, eval_policy;
-    ThreadID eval_tid, return_tid, terminal_tid;
-    logic terminal_no_move;
+    ThreadID return_tid;
     logic search_running;
     logic root_setup_complete;
     logic primary_root_improved;
@@ -367,12 +357,14 @@ module search #(
     logic root_improved, partial_valid;
     SearchThreadMask invalidate_partial;
     SearchResultEntry partial_entry, completed_entry;
-    SearchStackEntry stack_parent;
     logic board_complete;
-    logic stack_write;
-    ThreadID stack_tid;
-    PlyIndex stack_ply;
-    SearchStackEntry stack_data;
+
+    // Frozen parent readback and committed stack writes.
+    SearchStackEntry stack_parent;
+    logic stack_write_valid;
+    PlyIndex stack_write_parent_ply;
+    SearchStackEntry stack_write_entry;
+
     logic [THREAD_COUNT-1:0] done_mask;
 
     search_statistics #(
@@ -428,9 +420,18 @@ module search #(
         .allow_partial, .result_busy, .result_valid, .result
     );
 
+    // Start the synchronous parent read alongside the board reversal.
     search_stack stack (
-        .board_update_op, .board_update_thread_id, .board_update_ply, .stack_parent, .stack_write,
-        .stack_tid, .stack_ply, .stack_data, .clk
+        .clk,
+        .read_valid(board_update_op == BOARD_REVERSE_MOVE_OP),
+        .read_tid(board_update_thread_id),
+        .read_child_ply(board_update_ply),
+        .read_entry(stack_parent),
+
+        .write_valid(stack_write_valid),
+        .write_tid(board_result.tid),
+        .write_parent_ply(stack_write_parent_ply),
+        .write_entry(stack_write_entry)
     );
 
     search_iteration_controller iterations (
@@ -463,44 +464,76 @@ module search #(
         .iteration, .completed_entry, .search_max_depth,
         .search_completed_best_move, .soft_limit_reached, .time_management_done,
         .allow_partial, .result_busy, .result_valid, .result,
-        .move_init_busy, .tt_clear, .tt_clear_busy, .tt_age,
+        .move_init_busy, .tt_clear_start, .tt_clear_busy, .tt_age,
         .root_setup_complete,
         .repetition_epoch, .repetition_init_start, .repetition_init_done, .repetition_history_reset,
-        .repetition_history_write, .repetition_history_key
+        .repetition_history_append, .repetition_history_key
     );
 
     nnue_pipeline nnue_pipeline (
         .clk, .core_rst_n(rst_n), .state, .search_running,
         .active_board, .root_setup_complete,
-        .nnue_plan_valid, .nnue_plan_thread, .nnue_plan(nnue_selected_plan), .nnue_plan_issued,
-        .nnue_update_done_valid, .nnue_update_done_thread,
-        .nnue_eval_req_valid, .nnue_eval_req_ready, .nnue_eval_req,
-        .nnue_result_valid, .eval_tid, .nnue_result
+        .update_req_valid(nnue_update_req_valid),
+        .update_req_tid(nnue_update_req_tid),
+        .update_req(nnue_update_req),
+        .update_req_ready(nnue_update_req_ready),
+        .update_resp_valid(nnue_update_resp_valid),
+        .update_resp_tid(nnue_update_resp_tid),
+        .eval_req_valid(nnue_eval_req_valid),
+        .eval_req_ready(nnue_eval_req_ready),
+        .eval_req(nnue_eval_req),
+        .eval_resp_valid(nnue_eval_resp_valid),
+        .eval_resp_tid(nnue_eval_resp_tid),
+        .eval_resp_score(nnue_eval_resp_score)
     );
 
     node_policy_pipeline node_policy_pipeline (
         .clk, .core_rst_n(rst_n), .search_running,
-        .lookup_ctx, .response_ctx, .consume_ctx, .eval_ctx, .terminal_ctx,
-        .tt_lookup_resp_valid, .tt_lookup_resp,
-        .search_tt_consume_valid, .search_tt_consume_thread, .search_tt_consume_response,
-        .tt_rfp_eligible, .tt_null_eligible, .tt_history_required, .tt_policy,
-        .nnue_result, .eval_policy, .terminal_tid, .terminal_no_move,
-        .terminal_result_valid_pipe, .terminal_result_thread_pipe, .terminal_result_score_pipe
+
+        .tt_issue_ctx, .tt_rfp_eligible, .tt_null_eligible, .tt_history_required,
+        .tt_lookup_resp_valid, .tt_lookup_resp, .tt_arrival_ctx,
+        .tt_consume_valid, .tt_consume_tid, .tt_consume_resp, .tt_consume_ctx, .tt_policy,
+
+        .eval_resp_score(nnue_eval_resp_score), .eval_ctx, .eval_policy,
+
+        .terminal_req_valid(terminal_no_move), .terminal_req_tid, .terminal_req_ctx,
+        .terminal_resp_valid, .terminal_resp_tid, .terminal_resp_score
     );
 
     board_pipeline board_pipeline (
-        .state, .search_board_tag_valid_pipe, .search_board_tag_pipe,
-        .depth_ctx, .window_ctx, .commit_ctx,
-        .board_update_op, .board_update_in, .board_update_zobrist_in, .board_update_pst_in,
-        .board_update_piece_count_in, .board_update_move, .board_update_set_data,
-        .board_update_thread_id, .board_update_ply, .board_update_out, .board_update_zobrist_out,
-        .board_update_pst_out, .board_update_piece_count_out, .board_update_mover_in_check,
-        .board_update_side_in_check, .search_board_issue_valid, .search_board_issue_thread,
-        .repetition_line_write_valid, .repetition_req_valid, .repetition_line_write_thread,
-        .repetition_req_thread, .repetition_line_write_ply, .repetition_req_ply,
-        .repetition_req_start_ply, .repetition_line_write_key, .repetition_req_key,
-        .board_result, .return_decision, .search_running,
-        .core_rst_n(rst_n), .stack_parent, .board_complete, .stack_write, .stack_tid, .clk
+        .clk, .core_rst_n(rst_n), .state, .search_running,
+
+        .req_op(board_update_op),
+        .req_tid(board_update_thread_id),
+        .req_ply(board_update_ply),
+        .req_board(board_update_in),
+        .req_zobrist(board_update_zobrist_in),
+        .req_pst(board_update_pst_in),
+        .req_piece_count(board_update_piece_count_in),
+        .req_move(board_update_move),
+        .req_set_data(board_update_set_data),
+
+        .search_req_valid(search_board_issue_valid),
+        .stage_tid(search_board_tag_pipe),
+
+        .depth_ctx, .window_ctx, .commit_ctx, .stack_parent,
+
+        .resp_board(board_update_out),
+        .resp_zobrist(board_update_zobrist_out),
+        .resp_pst(board_update_pst_out),
+        .resp_piece_count(board_update_piece_count_out),
+        .resp_side_in_check(board_update_side_in_check),
+
+        .search_resp_valid(board_complete),
+        .policy_result(board_result),
+        .return_decision,
+        .stack_write_valid,
+
+        .repetition_req_valid, .repetition_line_write_valid,
+        .repetition_tid,
+        .repetition_ply,
+        .repetition_req_start_ply,
+        .repetition_key
     );
 
     search_scheduler scheduler (
@@ -514,13 +547,14 @@ module search #(
         .search_pending_move, .search_pending_move_bucket, .search_pvs_research,
         .search_return_score, .accepts, .return_tid,
 
-        .search_board_issue_valid, .search_board_issue_thread, .search_board_issue_is_null,
+        .search_board_issue_valid, .search_board_issue_is_null,
         .board_update_op, .board_update_thread_id, .board_update_ply, .board_update_in,
         .board_update_zobrist_in, .board_update_pst_in, .board_update_piece_count_in,
         .board_update_move, .board_update_set_data,
 
         .search_board_tag_pipe, .search_tt_validation_pending, .nnue_cached_reverses, .depth_ctx,
-        .window_ctx, .commit_ctx, .stack_tid, .stack_ply, .stack_data,
+        .window_ctx, .commit_ctx,
+        .stack_write_parent_ply, .stack_write_entry,
 
         .move_cmd_valid, .move_cmd_ready, .move_cmd, .move_cmd_thread, .move_cmd_ply,
         .move_cmd_board, .move_cmd_in_check, .move_cmd_suppress_valid, .move_cmd_suppress_move,
@@ -534,7 +568,7 @@ module search #(
         .search_node_init_pending, .move_node_init_valid, .move_node_init_ply,
         .move_bad_noisy_enable, .move_pop_valid_vec, .move_pop_ready_vec, .move_pop_ply_vec,
         .move_pop_resp_pending_vec, .move_pop_resp_valid_vec, .move_pop_resp_ready_vec,
-        .move_pop_resp_ply_vec, .move_pop_resp_found_vec, .move_pop_resp_move_vec,
+        .move_pop_resp_found_vec, .move_pop_resp_move_vec,
         .move_pop_resp_bucket_vec,
 
         .move_pop_resp_valid, .move_pop_resp_thread, .move_pop_resp_found, .move_pop_resp_move,
@@ -551,23 +585,23 @@ module search #(
         .move_history_update_failed_count,
 
         .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan, .board_complete,
-        .board_refresh(board_result.refresh), .board_result_thread(board_result.tid),
-        .nnue_plan_valid, .nnue_plan_thread, .nnue_selected_plan, .nnue_plan_issued,
+        .board_refresh(board_result.refresh), .board_result_tid(board_result.tid),
+        .nnue_update_req_valid, .nnue_update_req_tid, .nnue_update_req, .nnue_update_req_ready,
 
-        .nnue_state_valid, .search_eval_issue_valid, .search_eval_issue_thread,
+        .nnue_state_valid,
         .nnue_eval_req_valid, .nnue_eval_req_ready, .nnue_eval_req,
 
-        .tt_age, .tt_store_bank_valid, .tt_store_bank, .search_tt_lookup_issue_thread,
+        .tt_age, .tt_store_bank_valid, .tt_store_bank,
         .tt_lookup_req_valid, .tt_lookup_req_ready, .tt_lookup_req, .tt_lookup_resp_valid,
         .tt_lookup_resp, .tt_store_req_valid, .tt_store_req_ready, .tt_store_req,
 
         .search_tt_response, .search_tt_validation_passed, .search_tt_validation_forced,
-        .search_tt_history_required, .search_repetition_seen_before, .search_tt_consume_valid,
-        .search_tt_consume_thread, .search_tt_consume_response, .lookup_ctx, .response_ctx,
-        .consume_ctx,
+        .search_tt_history_required, .search_repetition_seen_before, .tt_consume_valid,
+        .tt_consume_tid, .tt_consume_resp, .tt_issue_ctx, .tt_arrival_ctx,
+        .tt_consume_ctx,
 
-        .eval_tid, .search_eval_is_stand_pat, .search_eval_is_rfp, .search_eval_is_futility,
-        .eval_ctx, .terminal_tid, .terminal_no_move, .terminal_ctx
+        .nnue_eval_resp_tid, .search_eval_is_stand_pat, .search_eval_is_rfp, .search_eval_is_futility,
+        .eval_ctx, .terminal_req_tid, .terminal_no_move, .terminal_req_ctx
     );
 
     genvar t;
@@ -595,16 +629,12 @@ module search #(
             .state, .active_board, .active_board_in_check, .active_zobrist_key,
             .active_pst_eval, .active_piece_count,
             .search_ponder_move(search_ponder_move[t]),
-            .search_thread_nodes(search_thread_nodes[t]),
             .search_board_inflight(search_board_inflight[t]),
             .search_move_inflight(search_move_inflight[t]),
             .search_generation_inflight(search_generation_inflight[t]),
             .search_generation_ply(search_generation_ply[t]),
             .search_tt_lookup_inflight(search_tt_lookup_inflight[t]),
             .search_tt_response_pending(search_tt_response_pending[t]),
-            .search_repetition_pending(search_repetition_pending[t]),
-            .search_repetition_done(search_repetition_done[t]),
-            .search_repetition_draw(search_repetition_draw[t]),
             .search_repetition_seen_before(search_repetition_seen_before[t]),
             .search_tt_validation_pending(search_tt_validation_pending[t]),
             .search_tt_validation_passed(search_tt_validation_passed[t]),
@@ -624,15 +654,13 @@ module search #(
             .search_thread_aspiration_active(search_thread_aspiration_active[t]),
             .search_thread_phase(search_thread_phase[t]), .search_return_score(search_return_score[t]),
             .search_return_valid(search_return_valid[t]),
-            .search_return_was_scout(search_return_was_scout[t]),
-            .search_return_was_reduced(search_return_was_reduced[t]),
             .search_return_was_null(search_return_was_null[t]),
             .search_pvs_research(search_pvs_research[t]),
             .search_eval_is_stand_pat(search_eval_is_stand_pat[t]),
             .search_eval_is_rfp(search_eval_is_rfp[t]),
             .search_eval_is_futility(search_eval_is_futility[t]),
             .search_futility_eval_pending(search_futility_eval_pending[t]),
-            .terminal_result_valid_pipe, .terminal_result_thread_pipe, .terminal_result_score_pipe,
+            .terminal_resp_valid, .terminal_resp_tid, .terminal_resp_score,
             .board_update_out, .board_update_zobrist_out, .board_update_pst_out,
             .board_update_piece_count_out, .move_cmd,
             .move_cmd_suppress_move, .move_cmd_resp_valid, .move_cmd_resp_thread, .move_cmd_resp_ply,
@@ -654,17 +682,18 @@ module search #(
             .history_update_pending_failed1(history_update_pending_failed1[t]),
             .history_update_pending_failed2(history_update_pending_failed2[t]),
             .history_update_pending_failed_count(history_update_pending_failed_count[t]),
-            .nnue_plan_issued, .nnue_plan_thread,
-            .nnue_update_done_valid, .nnue_update_done_thread,
-            .nnue_result_valid, .nnue_state_valid(nnue_state_valid[t]),
+            .nnue_update_req_accepted(nnue_update_req_valid && nnue_update_req_ready),
+            .nnue_update_req_tid,
+            .nnue_update_resp_valid, .nnue_update_resp_tid,
+            .nnue_eval_resp_valid, .nnue_state_valid(nnue_state_valid[t]),
             .nnue_plan_pending(nnue_plan_pending[t]), .nnue_plan_inflight(nnue_plan_inflight[t]),
             .nnue_plan(nnue_plan[t]),
             .tt_lookup_resp_valid, .tt_lookup_resp, .search_board_issue_is_null, .repetition_epoch,
-            .repetition_resp_valid, .repetition_resp_is_draw, .repetition_resp_thread,
-            .repetition_resp_epoch, .repetition_resp_count,
+            .repetition_resp_valid, .repetition_resp_is_draw, .repetition_resp_tid,
+            .repetition_resp_epoch, .repetition_resp_previous_count,
             .nnue_cached_reverses(nnue_cached_reverses[t]),
             .board_result, .return_decision, .saved_return(saved_return[t]),
-            .tt_policy, .eval_policy, .eval_tid, .terminal_no_move, .search_running,
+            .tt_policy, .eval_policy, .nnue_eval_resp_tid, .terminal_no_move, .search_running,
             .initialize_search, .tt_rfp_eligible,
             .tt_null_eligible, .tt_history_required, .iteration, .accepts(accepts[t]),
             .core_rst_n(rst_n), .board_complete, .clk, .req_valid, .req
@@ -677,17 +706,30 @@ module search #(
     repetition_pipeline #(
         .EPOCH_BITS(REPETITION_EPOCH_BITS)
     ) repetition_pipeline (
-        .clk(clk), .rst_n, .flush(state == CTRL_FLUSH_RESPOND),
-        .active_history_reset(repetition_history_reset), .active_history_write(repetition_history_write),
-        .active_history_key(repetition_history_key), .init_start(repetition_init_start),
+        .clk, .rst_n, .flush(state == CTRL_FLUSH_RESPOND),
+
+        .history_reset(repetition_history_reset),
+        .history_append(repetition_history_append),
+        .history_key(repetition_history_key),
+        .init_start(repetition_init_start),
         .init_done(repetition_init_done),
-        .line_write_valid(repetition_line_write_valid), .line_write_thread(repetition_line_write_thread),
-        .line_write_ply(repetition_line_write_ply), .line_write_key(repetition_line_write_key),
-        .req_valid(repetition_req_valid), .req_thread(repetition_req_thread), .req_ply(repetition_req_ply),
-        .req_start_ply(repetition_req_start_ply), .req_epoch(repetition_epoch), .req_key(repetition_req_key),
-        .resp_valid(repetition_resp_valid), .resp_thread(repetition_resp_thread),
+
+        .line_write_valid(repetition_line_write_valid),
+        .line_write_tid(repetition_tid),
+        .line_write_ply(repetition_ply),
+        .line_write_key(repetition_key),
+
+        .req_valid(repetition_req_valid),
+        .req_tid(repetition_tid),
+        .req_ply(repetition_ply),
+        .req_start_ply(repetition_req_start_ply),
+        .req_epoch(repetition_epoch),
+        .req_key(repetition_key),
+
+        .resp_valid(repetition_resp_valid),
+        .resp_tid(repetition_resp_tid),
         .resp_epoch(repetition_resp_epoch),
-        .resp_previous_count(repetition_resp_count),
+        .resp_previous_count(repetition_resp_previous_count),
         .resp_is_draw(repetition_resp_is_draw)
     );
 
@@ -695,74 +737,99 @@ module search #(
         .EXCLUSIVE_THREAD_ISSUE(1'b1),
         .ENABLE_STATS(engine_config::ENABLE_SEARCH_STATS)
     ) move_generation_pipeline (
-        .clk(clk),
-        .rst_n,
-        .clear(state == CTRL_NEW_CLEAR_START),
+        .clk, .rst_n, .clear_start(state == CTRL_NEW_CLEAR_START),
         .flush((req_valid && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE)
             || state == CTRL_NEW_CLEAR_START || state == CTRL_FLUSH_RESPOND),
         .init_busy(move_init_busy),
-        .noisy_cmd_valid(move_cmd_valid), .noisy_cmd_ready(move_cmd_ready),
-        .noisy_cmd(move_cmd),
-        .noisy_cmd_thread(move_cmd_thread), .noisy_cmd_ply(move_cmd_ply),
-        .noisy_cmd_board(move_cmd_board),
-        .noisy_cmd_in_check(move_cmd_in_check),
-        .noisy_cmd_suppress_valid(move_cmd_suppress_valid),
-        .noisy_cmd_suppress_move(move_cmd_suppress_move),
-        .noisy_resp_valid(move_cmd_resp_valid), .noisy_resp_thread(move_cmd_resp_thread),
-        .noisy_resp_ply(move_cmd_resp_ply),
-        .noisy_resp_direct_valid(move_cmd_resp_direct_valid),
+
+        .noisy_req_valid(move_cmd_valid), .noisy_req_ready(move_cmd_ready), .noisy_req_cmd(move_cmd),
+        .noisy_req_tid(move_cmd_thread), .noisy_req_ply(move_cmd_ply), .noisy_req_board(move_cmd_board),
+        .noisy_req_in_check(move_cmd_in_check), .noisy_req_suppress_valid(move_cmd_suppress_valid),
+        .noisy_req_suppress_move(move_cmd_suppress_move),
+
+        .noisy_resp_valid(move_cmd_resp_valid), .noisy_resp_tid(move_cmd_resp_thread),
+        .noisy_resp_ply(move_cmd_resp_ply), .noisy_resp_direct_valid(move_cmd_resp_direct_valid),
         .noisy_resp_direct_move(move_cmd_resp_direct_move),
-        .quiet_cmd_valid(move_quiet_cmd_valid), .quiet_cmd_ready(move_quiet_cmd_ready),
-        .quiet_cmd_thread(move_quiet_cmd_thread), .quiet_cmd_ply(move_quiet_cmd_ply),
-        .quiet_cmd_board(move_quiet_cmd_board),
-        .quiet_cmd_in_check(move_quiet_cmd_in_check),
-        .quiet_cmd_suppress_valid(move_quiet_cmd_suppress_valid),
-        .quiet_cmd_suppress_move(move_quiet_cmd_suppress_move),
-        .quiet_resp_valid(move_quiet_resp_valid),
-        .quiet_resp_thread(move_quiet_resp_thread), .quiet_resp_ply(move_quiet_resp_ply),
-        .pop_valid(move_pop_valid_vec), .pop_ready(move_pop_ready_vec),
-        .pop_ply(move_pop_ply_vec),
+
+        .quiet_req_valid(move_quiet_cmd_valid), .quiet_req_ready(move_quiet_cmd_ready),
+        .quiet_req_tid(move_quiet_cmd_thread), .quiet_req_ply(move_quiet_cmd_ply),
+        .quiet_req_board(move_quiet_cmd_board), .quiet_req_in_check(move_quiet_cmd_in_check),
+        .quiet_req_suppress_valid(move_quiet_cmd_suppress_valid),
+        .quiet_req_suppress_move(move_quiet_cmd_suppress_move),
+
+        .quiet_resp_valid(move_quiet_resp_valid), .quiet_resp_tid(move_quiet_resp_thread),
+        .quiet_resp_ply(move_quiet_resp_ply),
+
         .node_init_valid(move_node_init_valid), .node_init_ready(move_node_init_ready),
-        .node_init_ply(move_node_init_ply),
-        .bad_noisy_enable(move_bad_noisy_enable),
-        .pop_resp_pending(move_pop_resp_pending_vec),
-        .pop_resp_valid(move_pop_resp_valid_vec), .pop_resp_ready(move_pop_resp_ready_vec),
-        .pop_resp_ply(move_pop_resp_ply_vec), .pop_resp_found(move_pop_resp_found_vec),
-        .pop_resp_move(move_pop_resp_move_vec), .pop_resp_bucket(move_pop_resp_bucket_vec),
+        .node_init_ply(move_node_init_ply), .bad_noisy_enable(move_bad_noisy_enable),
+
+        .pop_req_valid(move_pop_valid_vec), .pop_req_ready(move_pop_ready_vec),
+        .pop_req_ply(move_pop_ply_vec),
+
+        .pop_resp_pending(move_pop_resp_pending_vec), .pop_resp_valid(move_pop_resp_valid_vec),
+        .pop_resp_ready(move_pop_resp_ready_vec),
+        .pop_resp_found(move_pop_resp_found_vec), .pop_resp_move(move_pop_resp_move_vec),
+        .pop_resp_bucket(move_pop_resp_bucket_vec),
+
         .history_update_valid(move_history_update_valid), .history_update_ready(move_history_update_ready),
-        .history_update_thread(move_history_update_thread),
-        .history_update_color(move_history_update_color), .history_update_from(move_history_update_from),
-        .history_update_to(move_history_update_to), .history_update_depth(move_history_update_depth),
+        .history_update_tid(move_history_update_thread), .history_update_color(move_history_update_color),
+        .history_update_from(move_history_update_from), .history_update_to(move_history_update_to),
+        .history_update_depth(move_history_update_depth),
         .history_update_failed0(move_history_update_failed0),
         .history_update_failed1(move_history_update_failed1),
         .history_update_failed2(move_history_update_failed2),
         .history_update_failed_count(move_history_update_failed_count),
+
         .overflow_sticky(move_overflow_sticky),
+
         .stat_noisy_count(move_stat_noisy_count), .stat_quiet_count(move_stat_quiet_count),
-        .stat_destination_count(move_stat_destination_count), .stat_candidate_count(move_stat_candidate_count),
+        .stat_destination_count(move_stat_destination_count),
+        .stat_candidate_count(move_stat_candidate_count),
         .stat_history_lookup_count(move_stat_history_lookup_count),
-        .stat_generation_cycles(move_stat_generation_cycles),
-        .stat_bucket_count(move_stat_bucket_count), .stat_bucket_high_water(move_stat_bucket_high_water)
+        .stat_generation_cycles(move_stat_generation_cycles), .stat_bucket_count(move_stat_bucket_count),
+        .stat_bucket_high_water(move_stat_bucket_high_water)
     );
 
     // TT transport resets with its external memory domain.
     tt_pipeline tt_pipeline (
-        .clk(clk), .rst_n(rst_n), .memory_clk(tt_memory_clk), .memory_rst_n(tt_memory_rst_n), .memory_ready(tt_memory_ready), .memory_error(tt_memory_error),
-        .clear(tt_clear), .clear_busy(tt_clear_busy),
-        .store_bank_valid(tt_store_bank_valid), .store_bank(tt_store_bank),
-        .lookup_req_valid(tt_lookup_req_valid), .lookup_req_ready(tt_lookup_req_ready),
-        .lookup_req(tt_lookup_req), .lookup_resp_valid(tt_lookup_resp_valid), .lookup_resp(tt_lookup_resp),
-        .cache_access(tt_cache_access), .cache_hit(tt_cache_hit),
-        .cache_store_access(tt_cache_store_access), .cache_store_hit(tt_cache_store_hit),
-        .store_req_valid(tt_store_req_valid), .store_req_ready(tt_store_req_ready), .store_req(tt_store_req),
-        .mem_req_valid(tt_mem_req_valid), .mem_req_ready(tt_mem_req_ready),
+        .clk, .rst_n, .clear_start(tt_clear_start), .clear_busy(tt_clear_busy),
+
+        .lookup_req_valid(tt_lookup_req_valid),
+        .lookup_req_ready(tt_lookup_req_ready),
+        .lookup_req(tt_lookup_req),
+        .lookup_resp_valid(tt_lookup_resp_valid),
+        .lookup_resp(tt_lookup_resp),
+
+        .store_req_valid(tt_store_req_valid),
+        .store_req_ready(tt_store_req_ready),
+        .store_req(tt_store_req),
+
+        .store_bank_hint_valid(tt_store_bank_valid), .store_bank_hint(tt_store_bank),
+
+        .cache_lookup_access(tt_cache_access),
+        .cache_lookup_hit(tt_cache_hit),
+
+        .mem_clk(tt_memory_clk),
+        .mem_rst_n(tt_memory_rst_n),
+        .mem_ready(tt_memory_ready),
+        .mem_error(tt_memory_error),
+
+        .mem_req_valid(tt_mem_req_valid),
+        .mem_req_ready(tt_mem_req_ready),
         .mem_req_write(tt_mem_req_write),
         .mem_req_address(tt_mem_req_address),
         .mem_req_length(tt_mem_req_length),
-        .mem_write_valid(tt_mem_write_valid), .mem_write_ready(tt_mem_write_ready),
-        .mem_write_data(tt_mem_write_data), .mem_write_last(tt_mem_write_last),
-        .mem_read_valid(tt_mem_read_valid), .mem_read_ready(tt_mem_read_ready),
-        .mem_read_data(tt_mem_read_data), .mem_read_last(tt_mem_read_last),
+
+        .mem_write_valid(tt_mem_write_valid),
+        .mem_write_ready(tt_mem_write_ready),
+        .mem_write_data(tt_mem_write_data),
+        .mem_write_last(tt_mem_write_last),
+
+        .mem_read_valid(tt_mem_read_valid),
+        .mem_read_ready(tt_mem_read_ready),
+        .mem_read_data(tt_mem_read_data),
+        .mem_read_last(tt_mem_read_last),
+
         .mem_done_valid(tt_mem_done_valid),
         .mem_done_ready(tt_mem_done_ready),
         .mem_done_error(tt_mem_done_error)
@@ -776,8 +843,8 @@ module search #(
         search_move_result_valid <= search_running && (move_pop_resp_valid
             || (move_cmd_resp_valid && !search_generation_inflight[move_cmd_resp_thread]));
         search_move_result_thread_id <= move_pop_resp_valid ? move_pop_resp_thread : move_cmd_resp_thread;
-        search_eval_result_valid <= search_running && nnue_result_valid;
-        search_eval_result_thread_id <= eval_tid;
+        search_eval_result_valid <= search_running && nnue_eval_resp_valid;
+        search_eval_result_thread_id <= nnue_eval_resp_tid;
     end
 
     always_comb begin
@@ -793,11 +860,11 @@ module search #(
     // Semantic events for the external cycle profiler.
     always_ff @(posedge clk) begin
         profile_terminal_event <= search_running && terminal_no_move;
-        profile_terminal_kind <= actions[terminal_tid].qsearch ? 2'd1
-            : search_stack_top[terminal_tid].has_legal ? 2'd0
-            : search_board_in_check[terminal_tid] ? 2'd2 : 2'd3;
-        profile_rfp_cutoff_event <= search_running && nnue_result_valid
-            && search_eval_is_rfp[eval_tid] && eval_policy.cutoff;
+        profile_terminal_kind <= actions[terminal_req_tid].qsearch ? 2'd1
+            : search_stack_top[terminal_req_tid].has_legal ? 2'd0
+            : search_board_in_check[terminal_req_tid] ? 2'd2 : 2'd3;
+        profile_rfp_cutoff_event <= search_running && nnue_eval_resp_valid
+            && search_eval_is_rfp[nnue_eval_resp_tid] && eval_policy.cutoff;
         profile_futility_prune_event <= board_complete && board_result.action == BOARD_PRUNE;
         profile_qdelta_prune_event <= board_complete && board_result.action == BOARD_QDELTA;
         profile_beta_cutoff_event <= search_running && accepts[return_tid].fold

@@ -189,4 +189,14 @@
         .tt_mem_done_error
     );
 
+    // Expose local thread state for runtime-indexed observations in this bench.
+    wire PlyIndex observed_pop_ply = dut.move_generation_pipeline.reader.result_ply[
+        dut.move_pop_resp_thread];
+    wire NodeCountType observed_nodes[THREAD_COUNT];
+    wire observed_repetition_pending[THREAD_COUNT];
+    for (genvar t = 0; t < THREAD_COUNT; t++) begin : observe_threads
+        assign observed_nodes[t] = dut.threads[t].context_regs.search_thread_nodes;
+        assign observed_repetition_pending[t] = dut.threads[t].context_regs.search_repetition_pending;
+    end
+
     bit [THREAD_COUNT-1:0] priority_test;

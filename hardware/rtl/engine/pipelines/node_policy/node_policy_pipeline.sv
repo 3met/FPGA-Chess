@@ -10,34 +10,45 @@ import search_helpers::*;
 module node_policy_pipeline #(
     parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
+    // Clock and search control
     input logic clk,
     input logic core_rst_n,
     input logic search_running,
 
-    // Independent requests, arrivals and buffered responses.
-    input TTPolicyContext lookup_ctx,
-    input TTPolicyContext response_ctx,
-    input TTPolicyContext consume_ctx,
-    input EvalPolicyContext eval_ctx,
-    input TerminalPolicyContext terminal_ctx,
-    input logic terminal_no_move,
-    input EvalScore nnue_result,
-    input logic tt_lookup_resp_valid,
-    input TTLookupResponse tt_lookup_resp,
-    input logic search_tt_consume_valid,
-    input ThreadID search_tt_consume_thread,
-    input TTLookupResponse search_tt_consume_response,
-    input ThreadID terminal_tid,
-
-    output logic terminal_result_valid_pipe,
-    output ThreadID terminal_result_thread_pipe,
-    output EvalScore terminal_result_score_pipe,
-    output NodePolicyResult tt_policy,
-    output NodePolicyResult eval_policy,
+    // TT issue decisions saved with the requesting node
+    input TTPolicyContext tt_issue_ctx,
     output logic tt_rfp_eligible,
     output logic tt_null_eligible,
-    output logic tt_history_required
+    output logic tt_history_required,
+
+    // TT arrival captures score eligibility before arbitration.
+    input logic tt_lookup_resp_valid,
+    input TTLookupResponse tt_lookup_resp,
+    input TTPolicyContext tt_arrival_ctx,
+
+    // Buffered TT response selected for consumption
+    input logic tt_consume_valid,
+    input ThreadID tt_consume_tid,
+    input TTLookupResponse tt_consume_resp,
+    input TTPolicyContext tt_consume_ctx,
+    output NodePolicyResult tt_policy,
+
+    // Evaluation decision for the returning NNUE score
+    input EvalScore eval_resp_score,
+    input EvalPolicyContext eval_ctx,
+    output NodePolicyResult eval_policy,
+
+    // Move exhaustion produces a registered terminal score.
+    input logic terminal_req_valid,
+    input ThreadID terminal_req_tid,
+    input TerminalPolicyContext terminal_req_ctx,
+    output logic terminal_resp_valid,
+    output ThreadID terminal_resp_tid,
+    output EvalScore terminal_resp_score
 );
+
+    // Each thread retains its eligibility while the response is buffered.
+    logic [THREAD_COUNT-1:0] tt_score_eligible;
 
     // Keep the RFP score comparison wide so a configured margin cannot wrap
     // either operand near the edge of the signed evaluation representation.
@@ -110,75 +121,72 @@ module node_policy_pipeline #(
 
     // Cache invariant comparisons while the probe is in flight.
     always_comb begin
-        tt_rfp_eligible = rfp_node_eligible(lookup_ctx.depth, lookup_ctx.zero_window,
-            lookup_ctx.in_check, lookup_ctx.beta);
-        tt_null_eligible = null_candidate(lookup_ctx) && null_beta_eligible(lookup_ctx.beta);
-        tt_history_required = tt_history_validation_required(lookup_ctx);
+        tt_rfp_eligible = rfp_node_eligible(tt_issue_ctx.depth, tt_issue_ctx.zero_window,
+            tt_issue_ctx.in_check, tt_issue_ctx.beta);
+        tt_null_eligible = null_candidate(tt_issue_ctx) && null_beta_eligible(tt_issue_ctx.beta);
+        tt_history_required = tt_history_validation_required(tt_issue_ctx);
     end
 
     // Capture depth and position checks alongside the response, before consume
     // arbitration. The owner retains its node through speculative validation.
-    logic [THREAD_COUNT-1:0] score_eligible;
     always_ff @(posedge clk) begin
         if (tt_lookup_resp_valid)
-            score_eligible[tt_lookup_resp.thread_id] <=
-                tt_lookup_resp.depth >= TTDepth'(response_ctx.depth)
-                && tt_score_cutoff_eligible(response_ctx);
+            tt_score_eligible[tt_lookup_resp.thread_id] <=
+                tt_lookup_resp.depth >= TTDepth'(tt_arrival_ctx.depth)
+                && tt_score_cutoff_eligible(tt_arrival_ctx);
     end
 
     // Validation status can change while the response is held.
     always_comb begin
-        automatic ThreadID tid = search_tt_consume_thread;
-        automatic TTLookupResponse hit = search_tt_consume_response;
-        automatic EvalScore alpha = consume_ctx.alpha;
-        automatic EvalScore beta = consume_ctx.beta;
-        automatic logic eligible = hit.hit && score_eligible[tid];
-        automatic logic validate = consume_ctx.history_required && !consume_ctx.validation_passed;
+        automatic EvalScore alpha = tt_consume_ctx.alpha;
+        automatic EvalScore beta = tt_consume_ctx.beta;
+        automatic logic score_usable = tt_consume_resp.hit && tt_score_eligible[tt_consume_tid];
+        automatic logic needs_validation = tt_consume_ctx.history_required && !tt_consume_ctx.validation_passed;
         tt_policy = '0;
-        tt_policy.score = hit.score;
-        tt_policy.validate = eligible && validate && hit.score > DRAW_EVAL_SCORE
-            && !is_null_move(hit.best_move);
-        tt_policy.raises = eligible && !validate && hit.bound_type == TT_BOUND_LOWER && hit.score > alpha;
-        tt_policy.unit_window = beta == score_successor(hit.score);
-        tt_policy.cutoff = eligible && !validate && (hit.bound_type == TT_BOUND_EXACT
-            || (hit.bound_type == TT_BOUND_LOWER && (hit.score >= beta || alpha >= beta))
-            || (hit.bound_type == TT_BOUND_UPPER && hit.score <= alpha));
+        tt_policy.score = tt_consume_resp.score;
+        tt_policy.validate = score_usable && needs_validation && tt_consume_resp.score > DRAW_EVAL_SCORE
+            && !is_null_move(tt_consume_resp.best_move);
+        tt_policy.raises = score_usable && !needs_validation
+            && tt_consume_resp.bound_type == TT_BOUND_LOWER && tt_consume_resp.score > alpha;
+        tt_policy.unit_window = beta == score_successor(tt_consume_resp.score);
+        tt_policy.cutoff = score_usable && !needs_validation && (tt_consume_resp.bound_type == TT_BOUND_EXACT
+            || (tt_consume_resp.bound_type == TT_BOUND_LOWER && (tt_consume_resp.score >= beta || alpha >= beta))
+            || (tt_consume_resp.bound_type == TT_BOUND_UPPER && tt_consume_resp.score <= alpha));
     end
 
     // Eval responses are unstallable and can coincide with a different thread's probe.
     always_comb begin
-        automatic EvalScore score = nnue_result;
         eval_policy = '0;
-        eval_policy.score = score;
-        eval_policy.raises = eval_ctx.stand_pat && score > eval_ctx.alpha;
-        eval_policy.unit_window = eval_ctx.beta == score_successor(score);
-        eval_policy.cutoff = eval_ctx.stand_pat ? score >= eval_ctx.beta
-            : eval_ctx.rfp ? rfp_prunes(score, eval_ctx.beta, eval_ctx.depth)
+        eval_policy.score = eval_resp_score;
+        eval_policy.raises = eval_ctx.stand_pat && eval_resp_score > eval_ctx.alpha;
+        eval_policy.unit_window = eval_ctx.beta == score_successor(eval_resp_score);
+        eval_policy.cutoff = eval_ctx.stand_pat ? eval_resp_score >= eval_ctx.beta
+            : eval_ctx.rfp ? rfp_prunes(eval_resp_score, eval_ctx.beta, eval_ctx.depth)
             : !eval_ctx.futility;
     end
 
     // Stage terminal scoring separately so move exhaustion cannot lengthen dispatch.
     always_ff @(posedge clk) begin
-        terminal_result_valid_pipe <= core_rst_n && search_running && terminal_no_move;
-        terminal_result_thread_pipe <= terminal_tid;
-        terminal_result_score_pipe <= terminal_ctx.has_legal
-            || (terminal_ctx.qsearch && !terminal_ctx.in_check)
-            ? terminal_ctx.best_score
-            : terminal_no_move_score(terminal_ctx.in_check, terminal_ctx.ply);
+        terminal_resp_valid <= core_rst_n && search_running && terminal_req_valid;
+        terminal_resp_tid <= terminal_req_tid;
+        terminal_resp_score <= terminal_req_ctx.has_legal
+            || (terminal_req_ctx.qsearch && !terminal_req_ctx.in_check)
+            ? terminal_req_ctx.best_score
+            : terminal_no_move_score(terminal_req_ctx.in_check, terminal_req_ctx.ply);
     end
 
 `ifndef SYNTHESIS
     // No cutoff may bypass a required child-history proof.
     always_ff @(posedge clk) begin
-        if (search_tt_consume_valid) begin
-            if (search_tt_consume_response.hit)
-                assert (score_eligible[search_tt_consume_thread]
-                    == (search_tt_consume_response.depth >= TTDepth'(consume_ctx.depth)
-                        && tt_score_cutoff_eligible(consume_ctx)));
-            assert (consume_ctx.history_required
-                == tt_history_validation_required(consume_ctx));
-            if (tt_policy.cutoff && consume_ctx.history_required)
-                assert (consume_ctx.validation_passed);
+        if (tt_consume_valid) begin
+            if (tt_consume_resp.hit)
+                assert (tt_score_eligible[tt_consume_tid]
+                    == (tt_consume_resp.depth >= TTDepth'(tt_consume_ctx.depth)
+                        && tt_score_cutoff_eligible(tt_consume_ctx)));
+            assert (tt_consume_ctx.history_required
+                == tt_history_validation_required(tt_consume_ctx));
+            if (tt_policy.cutoff && tt_consume_ctx.history_required)
+                assert (tt_consume_ctx.validation_passed);
         end
     end
 `endif

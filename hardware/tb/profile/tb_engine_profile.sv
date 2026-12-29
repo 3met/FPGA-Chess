@@ -135,6 +135,16 @@ module tb_engine_profile;
         .tt_mem_done_valid, .tt_mem_done_ready, .tt_mem_done_error
     );
 
+    // Expose local thread state for runtime-indexed observations in this bench.
+    wire PlyIndex observed_pop_ply = dut.controller.move_generation_pipeline.reader.result_ply[
+        dut.controller.move_pop_resp_thread];
+    wire NodeCountType observed_nodes[THREAD_COUNT];
+    wire observed_repetition_pending[THREAD_COUNT];
+    for (genvar t = 0; t < THREAD_COUNT; t++) begin : observe_threads
+        assign observed_nodes[t] = dut.controller.threads[t].context_regs.search_thread_nodes;
+        assign observed_repetition_pending[t] = dut.controller.threads[t].context_regs.search_repetition_pending;
+    end
+
     // Match the board's startup synchronization while CDC lives in the TT.
     logic ready_meta, error_meta;
     always_ff @(posedge engine_clk) begin
@@ -354,42 +364,47 @@ module tb_engine_profile;
     longint unsigned tt_probe_cache_wait_samples, tt_store_cache_wait_samples;
     int tt_probe_cache_pending, tt_store_cache_pending;
 
+    // Align each store probe with its registered hit flag, cache_store_valid.
+    logic store_cache_access_q;
+    always_ff @(posedge engine_clk)
+        store_cache_access_q <= engine_rst_n && dut.controller.tt_pipeline.store_cache_pending;
+
     // Follow request identity through cache arbitration, miss queues, and SDRAM acknowledgement.
     tt_latency_profiler #(.THREAD_COUNT(THREAD_COUNT)) tt_latency (
         .clk(engine_clk), .memory_clk, .rst_n(engine_rst_n), .enable(profile_active || drain_active),
-        .probe_accept(dut.controller.tt_pipeline.probe_accept),
+        .probe_accept(dut.controller.tt_pipeline.lookup_req_accepted),
         .probe_accept_thread(int'(dut.controller.tt_lookup_req.thread_id)),
-        .probe_classify(dut.controller.tt_pipeline.probe_pending),
-        .probe_classify_thread(int'(dut.controller.tt_pipeline.probe_stage.req.thread_id)),
-        .probe_cache_hit(dut.controller.tt_pipeline.probe_position_hit),
+        .probe_classify(dut.controller.tt_pipeline.probe_cache_pending),
+        .probe_classify_thread(int'(dut.controller.tt_pipeline.probe_cache_stage.req.thread_id)),
+        .probe_cache_hit(dut.controller.tt_pipeline.probe_match.hit),
         .probe_complete(dut.controller.tt_lookup_resp_valid),
         .probe_complete_thread(int'(dut.controller.tt_lookup_resp.thread_id)),
-        .store_accept(dut.controller.tt_pipeline.store_accept && dut.controller.tt_pipeline.store_fifo_push_ready),
-        .store_drop(dut.controller.tt_pipeline.store_accept && !dut.controller.tt_pipeline.store_fifo_push_ready),
+        .store_accept(dut.controller.tt_pipeline.store_req_accepted && dut.controller.tt_pipeline.store_fifo_push_ready),
+        .store_drop(dut.controller.tt_pipeline.store_req_accepted && !dut.controller.tt_pipeline.store_fifo_push_ready),
         .store_issue(dut.controller.tt_pipeline.store_issue),
-        .store_classify(dut.controller.tt_pipeline.store_pending),
-        .store_cache_hit(dut.controller.tt_pipeline.store_position_hit),
+        .store_classify(dut.controller.tt_pipeline.store_cache_pending),
+        .store_cache_hit(dut.controller.tt_pipeline.store_match.hit),
         .store_enqueue(dut.controller.tt_pipeline.store_enqueue),
         .replacement_valid(dut.controller.tt_pipeline.replacement_valid),
-        .replacement_cache(dut.controller.tt_pipeline.replacement_cache),
+        .replacement_cache(dut.controller.tt_pipeline.replacement_from_cache),
         .replacement_write(dut.controller.tt_pipeline.replacement_write),
         .commit_valid(dut.controller.tt_pipeline.commit_valid),
-        .commit_ready(dut.controller.tt_pipeline.way_write_ready),
+        .commit_ready(dut.controller.tt_pipeline.writeback_ready),
         .memory_write_done(tt_mem_done_valid && tt_mem_done_ready
-            && dut.controller.tt_pipeline.transport.operation_write)
+            && dut.controller.tt_pipeline.transport.active_is_writeback)
     );
 
     // Stores include FIFO queueing and the staged request; dropped publications have no timestamp.
     cache_wait_profiler #(.QUEUE_DEPTH(1)) probe_cache_wait (
         .clk(engine_clk), .rst_n(engine_rst_n), .enable(profile_active || drain_active),
-        .accept(dut.controller.tt_pipeline.probe_accept),
+        .accept(dut.controller.tt_pipeline.lookup_req_accepted),
         .access(dut.controller.tt_pipeline.probe_issue),
         .wait_cycles(tt_probe_cache_wait_cycles), .accesses(tt_probe_cache_wait_samples),
         .pending(tt_probe_cache_pending)
     );
     cache_wait_profiler #(.QUEUE_DEPTH(TT_STORE_FIFO_DEPTH+1)) store_cache_wait (
         .clk(engine_clk), .rst_n(engine_rst_n), .enable(profile_active || drain_active),
-        .accept(dut.controller.tt_pipeline.store_accept && dut.controller.tt_pipeline.store_fifo_push_ready),
+        .accept(dut.controller.tt_pipeline.store_req_accepted && dut.controller.tt_pipeline.store_fifo_push_ready),
         .access(dut.controller.tt_pipeline.store_issue),
         .wait_cycles(tt_store_cache_wait_cycles), .accesses(tt_store_cache_wait_samples),
         .pending(tt_store_cache_pending)
@@ -504,9 +519,9 @@ module tb_engine_profile;
                 engine_state_cycles[int'(dut.command_layer.state)] + 1;
             controller_state_cycles[int'(dut.controller.state)] =
                 controller_state_cycles[int'(dut.controller.state)] + 1;
-            if (!dut.controller.nnue_pipeline.nnue_update_pipeline_empty)
+            if (!dut.controller.nnue_pipeline.update_pipeline_empty)
                 nnue_update_busy_cycles = nnue_update_busy_cycles + 1;
-            if (dut.controller.nnue_pipeline.nnue_update_valid && !dut.controller.nnue_pipeline.nnue_update_ready)
+            if (dut.controller.nnue_pipeline.feature_valid && !dut.controller.nnue_pipeline.feature_ready)
                 nnue_update_backpressure_cycles = nnue_update_backpressure_cycles + 1;
             generator_state_cycles[int'(dut.controller.move_generation_pipeline.noisy_lane.state)] =
                 generator_state_cycles[int'(dut.controller.move_generation_pipeline.noisy_lane.state)] + 1;
@@ -520,8 +535,8 @@ module tb_engine_profile;
                     dut.controller.tt_pipeline.store_fifo_count;
             if (int'(dut.controller.tt_pipeline.state)
                         == int'(TT_FRONTEND_IDLE)
-                    && !dut.controller.tt_pipeline.transport.probe_empty
-                    && !dut.controller.tt_pipeline.transport.write_empty)
+                    && !dut.controller.tt_pipeline.transport.probe_req_empty
+                    && !dut.controller.tt_pipeline.transport.writeback_empty)
                 tt_writeback_probe_queue_overlap_cycles = tt_writeback_probe_queue_overlap_cycles + 1;
 
             for (int tid = 0; tid < THREAD_COUNT; tid++)
@@ -553,13 +568,13 @@ module tb_engine_profile;
                 if (int'(dut.controller.search_thread_phase[tid])
                         == int'(SEARCH_PHASE_REPETITION_WAIT)) begin
                     if (dut.controller.nnue_plan_pending[tid]
-                            && dut.controller.search_repetition_pending[tid])
+                            && observed_repetition_pending[tid])
                         thread_repetition_overlap_wait[tid] =
                             thread_repetition_overlap_wait[tid] + 1;
                     else if (dut.controller.nnue_plan_pending[tid])
                         thread_repetition_nnue_wait[tid] =
                             thread_repetition_nnue_wait[tid] + 1;
-                    else if (dut.controller.search_repetition_pending[tid])
+                    else if (observed_repetition_pending[tid])
                         thread_repetition_checker_wait[tid] =
                             thread_repetition_checker_wait[tid] + 1;
                 end
@@ -569,14 +584,14 @@ module tb_engine_profile;
                     automatic logic dispatched =
                         (dut.controller.scheduler.search_tt_lookup_issue_valid
                             && dut.controller.tt_lookup_req_ready
-                            && dut.controller.search_tt_lookup_issue_thread == ThreadID'(tid))
-                        || (dut.controller.search_eval_issue_valid
-                            && dut.controller.search_eval_issue_thread == ThreadID'(tid))
+                            && dut.controller.scheduler.search_tt_lookup_issue_thread == ThreadID'(tid))
+                        || (dut.controller.scheduler.search_eval_issue_valid
+                            && dut.controller.scheduler.search_eval_issue_thread == ThreadID'(tid))
                         || dut.controller.accepts[tid].move_cmd
                         || dut.controller.accepts[tid].pop
                         || dut.controller.accepts[tid].quiet
                         || (dut.controller.scheduler.search_null_issue_valid
-                            && dut.controller.search_board_issue_thread == ThreadID'(tid));
+                            && dut.controller.scheduler.search_board_issue_thread == ThreadID'(tid));
                     automatic MoveOrderState order_state =
                         dut.controller.search_stack_top[tid].move_order_state;
                     if (int'(dut.controller.state) == int'(CTRL_SEARCH_ROOT_INIT)) begin
@@ -662,23 +677,23 @@ module tb_engine_profile;
                 if (dut.controller.board_update_op == BOARD_REVERSE_MOVE_OP) begin
                     board_reverses <= board_reverses + 1;
                 end else begin
-                    if (dut.controller.search_stack_top[dut.controller.search_board_issue_thread].remaining_depth == 0)
+                    if (dut.controller.search_stack_top[dut.controller.scheduler.search_board_issue_thread].remaining_depth == 0)
                         qsearch_board_issues <= qsearch_board_issues + 1;
                     else
                         main_search_board_issues <= main_search_board_issues + 1;
                     // PVS applies only to real main-search moves. Match the
                     // child-window decision's has_legal test for scout attempts.
                     if (dut.controller.board_update_op != BOARD_PUSH_NULL_OP
-                            && !dut.controller.actions[dut.controller.search_board_issue_thread].qsearch) begin
-                        if (dut.controller.search_pvs_research[dut.controller.search_board_issue_thread])
+                            && !dut.controller.actions[dut.controller.scheduler.search_board_issue_thread].qsearch) begin
+                        if (dut.controller.search_pvs_research[dut.controller.scheduler.search_board_issue_thread])
                             pvs_researches <= pvs_researches + 1;
-                        else if (dut.controller.search_stack_top[dut.controller.search_board_issue_thread].has_legal)
+                        else if (dut.controller.search_stack_top[dut.controller.scheduler.search_board_issue_thread].has_legal)
                             pvs_scouts <= pvs_scouts + 1;
                     end
-                    if (dut.controller.search_ply[dut.controller.search_board_issue_thread] != 0
-                            && dut.controller.search_stack_top[dut.controller.search_board_issue_thread].remaining_depth >= 3
-                            && dut.controller.search_stack_top[dut.controller.search_board_issue_thread].legal_move_count >= 3
-                            && !dut.controller.search_pvs_research[dut.controller.search_board_issue_thread])
+                    if (dut.controller.search_ply[dut.controller.scheduler.search_board_issue_thread] != 0
+                            && dut.controller.search_stack_top[dut.controller.scheduler.search_board_issue_thread].remaining_depth >= 3
+                            && dut.controller.search_stack_top[dut.controller.scheduler.search_board_issue_thread].legal_move_count >= 3
+                            && !dut.controller.search_pvs_research[dut.controller.scheduler.search_board_issue_thread])
                         lmr_reduced_issues <= lmr_reduced_issues + 1;
                 end
             end
@@ -688,14 +703,14 @@ module tb_engine_profile;
             // The simulation result pulse is registered one cycle later, when
             // check status and the parent's legal-move ordinal have moved on.
             if (int'(dut.controller.state) == int'(CTRL_SEARCH_RUN)
-                    && dut.controller.search_board_tag_valid_pipe[
+                    && dut.controller.board_pipeline.stage_valid[
                     BOARD_UPDATE_PIPELINE_STAGE_CNT - 1
                 ]) begin
-                automatic int tid = int'(dut.controller.board_pipeline.search_board_tag_pipe[
+                automatic int tid = int'(dut.controller.board_pipeline.stage_tid[
                     BOARD_UPDATE_PIPELINE_STAGE_CNT - 1
                 ]);
                 automatic logic reverse_complete =
-                    dut.controller.board_pipeline.search_board_op_tag_pipe[
+                    dut.controller.board_pipeline.stage_op[
                         BOARD_UPDATE_PIPELINE_STAGE_CNT - 1
                     ] == BOARD_REVERSE_MOVE_OP;
                 automatic int legal_bucket = ordinal_bucket(
@@ -706,11 +721,11 @@ module tb_engine_profile;
                 // work, not searched candidate moves.
                 if (reverse_complete) begin
                     board_reverse_completions <= board_reverse_completions + 1;
-                end else if (dut.controller.board_pipeline.search_board_op_tag_pipe[
+                end else if (dut.controller.board_pipeline.stage_op[
                         BOARD_UPDATE_PIPELINE_STAGE_CNT - 1] == BOARD_PUSH_NULL_OP) begin
                     board_null_completions <= board_null_completions + 1;
                 end else begin
-                    if (!dut.controller.board_update_mover_in_check) begin
+                    if (!dut.controller.board_pipeline.resp_mover_in_check) begin
                         legal_candidates <= legal_candidates + 1;
                         if (dut.controller.board_update_out.halfmove_clock >= 100)
                             fifty_move_draws <= fifty_move_draws + 1;
@@ -779,11 +794,11 @@ module tb_engine_profile;
             // finishes, rather than requests that merely wait inside the reader.
             if (dut.controller.move_pop_resp_valid && dut.controller.move_pop_resp_found) begin
                 for (int lane = 0; lane < 2; lane++) begin
-                    if (dut.controller.move_generation_pipeline.live_active[lane]
-                            && dut.controller.move_generation_pipeline.live_thread[lane]
+                    if (dut.controller.move_generation_pipeline.lane_active[lane]
+                            && dut.controller.move_generation_pipeline.lane_tid[lane]
                                 == dut.controller.move_pop_resp_thread
-                            && dut.controller.move_generation_pipeline.live_ply[lane]
-                                == dut.controller.scheduler.move_pop_resp_ply) begin
+                            && dut.controller.move_generation_pipeline.lane_ply[lane]
+                                == observed_pop_ply) begin
                         if (lane == 0) early_noisy_reads++;
                         else early_quiet_reads++;
                     end
@@ -846,11 +861,11 @@ module tb_engine_profile;
                     bucket_pops[int'(dut.controller.move_pop_resp_bucket)] <=
                         bucket_pops[int'(dut.controller.move_pop_resp_bucket)] + 1;
                     selected_bucket_valid[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(dut.controller.scheduler.move_pop_resp_ply)] <= 1'b1;
+                        [int'(observed_pop_ply)] <= 1'b1;
                     selected_bucket_move[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(dut.controller.scheduler.move_pop_resp_ply)] <= dut.controller.move_pop_resp_move;
+                        [int'(observed_pop_ply)] <= dut.controller.move_pop_resp_move;
                     selected_bucket[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(dut.controller.scheduler.move_pop_resp_ply)] <= dut.controller.move_pop_resp_bucket;
+                        [int'(observed_pop_ply)] <= dut.controller.move_pop_resp_bucket;
                 end else begin
                     move_pop_misses <= move_pop_misses + 1;
                 end
@@ -859,7 +874,7 @@ module tb_engine_profile;
             for (int bucket = 0; bucket < MOVE_BUCKET_COUNT; bucket++) begin
                 if (dut.controller.move_generation_pipeline.noisy_lane.write_valid
                         && dut.controller.move_generation_pipeline.noisy_lane.write_bucket == MoveBucketIndex'(bucket)) begin
-                    automatic int tid = int'(dut.controller.move_generation_pipeline.live_thread[0]);
+                    automatic int tid = int'(dut.controller.move_generation_pipeline.lane_tid[0]);
                     automatic int occupancy =
                         int'(dut.controller.move_generation_pipeline.reader.next_state[tid].tops[bucket])
                         - int'(dut.controller.move_generation_pipeline.reader.next_state[tid].heads[bucket]);
@@ -874,7 +889,7 @@ module tb_engine_profile;
                 end
                 if (dut.controller.move_generation_pipeline.quiet_lane.write_valid
                         && dut.controller.move_generation_pipeline.quiet_lane.write_bucket == MoveBucketIndex'(bucket)) begin
-                    automatic int tid = int'(dut.controller.move_generation_pipeline.live_thread[1]);
+                    automatic int tid = int'(dut.controller.move_generation_pipeline.lane_tid[1]);
                     automatic int occupancy =
                         int'(dut.controller.move_generation_pipeline.reader.next_state[tid].tops[bucket])
                         - int'(dut.controller.move_generation_pipeline.reader.next_state[tid].heads[bucket]);
@@ -889,20 +904,20 @@ module tb_engine_profile;
                 end
             end
             // An accepted evaluator request is one static evaluation.
-            if (dut.controller.search_eval_issue_valid) evaluations <= evaluations + 1;
+            if (dut.controller.scheduler.search_eval_issue_valid) evaluations <= evaluations + 1;
             if (dut.controller.search_eval_result_valid) eval_completions <= eval_completions + 1;
-            if (dut.controller.nnue_pipeline.nnue_update_valid && dut.controller.nnue_pipeline.nnue_update_ready) begin
+            if (dut.controller.nnue_pipeline.feature_valid && dut.controller.nnue_pipeline.feature_ready) begin
                 nnue_update_requests = nnue_update_requests + 1;
                 if (int'(dut.controller.state) == int'(CTRL_SEARCH_ROOT_INIT)) begin
                     nnue_root_rows = nnue_root_rows + 1;
-                end else if (dut.controller.nnue_pipeline.nnue_update_req.complete
-                        && !dut.controller.nnue_pipeline.nnue_update_req.apply) begin
+                end else if (dut.controller.nnue_pipeline.feature_req.complete
+                        && !dut.controller.nnue_pipeline.feature_req.apply) begin
                     nnue_completion_markers = nnue_completion_markers + 1;
                 end else begin
                     nnue_delta_requests = nnue_delta_requests + 1;
                 end
             end
-            if (dut.controller.nnue_update_done_valid && dut.controller.state != CTRL_SEARCH_ROOT_INIT)
+            if (dut.controller.nnue_update_resp_valid && dut.controller.state != CTRL_SEARCH_ROOT_INIT)
                 nnue_update_completions = nnue_update_completions + 1;
             if (dut.controller.repetition_req_valid) repetition_requests <= repetition_requests + 1;
             if (dut.controller.repetition_resp_valid) repetition_responses <= repetition_responses + 1;
@@ -934,9 +949,9 @@ module tb_engine_profile;
             end
             if (dut.controller.tt_store_req_valid && dut.controller.tt_store_req_ready) tt_stores <= tt_stores + 1;
             // Probe and store reads may complete together in different banks.
-            if (dut.controller.tt_cache_store_access) begin
+            if (store_cache_access_q) begin
                 tt_cache_store_probes <= tt_cache_store_probes + 1;
-                if (dut.controller.tt_cache_store_hit) tt_cache_store_hits <= tt_cache_store_hits + 1;
+                if (dut.controller.tt_pipeline.cache_store_valid) tt_cache_store_hits <= tt_cache_store_hits + 1;
             end
             if (dut.controller.tt_cache_access) begin
                 tt_cache_lookup_probes <= tt_cache_lookup_probes + 1;
@@ -947,7 +962,7 @@ module tb_engine_profile;
                     if (!dut.controller.tt_pipeline.transport_idle) tt_cache_bypass_hits <= tt_cache_bypass_hits + 1;
                 end
             end
-            if (dut.controller.tt_pipeline.store_accept
+            if (dut.controller.tt_pipeline.store_req_accepted
                     && !dut.controller.tt_pipeline.store_fifo_push_ready)
                 tt_store_drops <= tt_store_drops + 1;
             if (tt_mem_req_valid && !tt_mem_req_ready) cdc_command_stalls <= cdc_command_stalls + 1;
@@ -1029,9 +1044,9 @@ module tb_engine_profile;
             end
             tt_state_cycles[int'(dut.controller.tt_pipeline.state)] <=
                 tt_state_cycles[int'(dut.controller.tt_pipeline.state)] + 1;
-            if (dut.controller.tt_cache_store_access) begin
+            if (store_cache_access_q) begin
                 tt_cache_store_probes <= tt_cache_store_probes + 1;
-                if (dut.controller.tt_cache_store_hit) tt_cache_store_hits <= tt_cache_store_hits + 1;
+                if (dut.controller.tt_pipeline.cache_store_valid) tt_cache_store_hits <= tt_cache_store_hits + 1;
             end
             if (tt_mem_req_valid && !tt_mem_req_ready) cdc_command_stalls <= cdc_command_stalls + 1;
             if (tt_mem_write_valid && !tt_mem_write_ready) cdc_write_stalls <= cdc_write_stalls + 1;
@@ -1045,7 +1060,7 @@ module tb_engine_profile;
         if (profile_active || drain_active) begin
             logic probe_write, store_write;
             probe_write = 0;
-            store_write = dut.controller.tt_pipeline.commit_valid && dut.controller.tt_pipeline.commit_cache;
+            store_write = dut.controller.tt_pipeline.commit_valid && dut.controller.tt_pipeline.commit_to_cache_slot;
             for (int bank = 0; bank < 2; bank++) begin
                 if (dut.controller.tt_pipeline.bank_fill_write[bank]) begin
                     if (dut.controller.tt_pipeline.bank_fill_stage[bank].store) store_write = 1;
@@ -1053,7 +1068,7 @@ module tb_engine_profile;
                 end
             end
             tt_cache_port_cycles++;
-            if (dut.controller.tt_pipeline.probe_issue || dut.controller.tt_pipeline.fill_issue) tt_cache_probe_read_cycles++;
+            if (dut.controller.tt_pipeline.probe_issue || dut.controller.tt_pipeline.probe_fill_issue) tt_cache_probe_read_cycles++;
             if (probe_write) tt_cache_probe_write_cycles++;
             if (dut.controller.tt_pipeline.store_issue || dut.controller.tt_pipeline.store_fill_issue) tt_cache_store_read_cycles++;
             if (store_write) tt_cache_store_write_cycles++;
@@ -1084,7 +1099,7 @@ module tb_engine_profile;
                     sdram_reads <= sdram_reads + 1;
                     sdram_read_words <= sdram_read_words + tt_mem_req_length;
                     // Classify accepted bursts using the bridge's latched owner.
-                    if (dut.controller.tt_pipeline.transport.operation_probe)
+                    if (dut.controller.tt_pipeline.transport.active_is_probe)
                         sdram_probe_reads <= sdram_probe_reads + 1;
                     else
                         sdram_store_reads <= sdram_store_reads + 1;
@@ -1148,7 +1163,7 @@ module tb_engine_profile;
                     $fatal(1, "Invalid enum encoding in states.controller histogram");
         end
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-            emit($sformatf("threads.%0d.nodes", tid), dut.controller.search_thread_nodes[tid]);
+            emit($sformatf("threads.%0d.nodes", tid), observed_nodes[tid]);
             begin
                 automatic SearchThreadPhase sample;
                 automatic bit valid[THREAD_PHASE_COUNT] = '{default:0};
@@ -1563,17 +1578,17 @@ module tb_engine_profile;
             @(posedge engine_clk);
             // Wait for cache-result pipelines as well as queued external writes.
             if (dut.controller.tt_pipeline.probe_buffer_valid == 0
-                    && !dut.controller.tt_pipeline.probe_pending
-                    && !dut.controller.tt_pipeline.store_pending
+                    && !dut.controller.tt_pipeline.probe_cache_pending
+                    && !dut.controller.tt_pipeline.store_cache_pending
                     && !dut.controller.tt_pipeline.cache_store_valid
                     && !dut.controller.tt_pipeline.commit_valid
-                    && !dut.controller.tt_pipeline.fill_valid && !dut.controller.tt_pipeline.store_fill_valid
+                    && !dut.controller.tt_pipeline.probe_fill_valid && !dut.controller.tt_pipeline.store_fill_valid
                     && dut.controller.tt_pipeline.bank_fill_pending == 0
                     && dut.controller.tt_pipeline.probe_meta_count == 0 && dut.controller.tt_pipeline.store_meta_count == 0
-                    && !dut.controller.tt_cache_access && !dut.controller.tt_cache_store_access
+                    && !dut.controller.tt_cache_access && !store_cache_access_q
                     && dut.controller.tt_pipeline.store_fifo_count == 0
                     && !dut.controller.tt_pipeline.store_buffer_valid
-                    && dut.controller.tt_pipeline.transport.write_empty
+                    && dut.controller.tt_pipeline.transport.writeback_empty
                     && int'(dut.controller.tt_pipeline.state) == int'(TT_FRONTEND_IDLE)
                     && dut.controller.tt_pipeline.transport_idle && int'(memory_controller.state) == int'(SDRAM_IDLE))
                 break;

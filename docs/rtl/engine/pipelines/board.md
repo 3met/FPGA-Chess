@@ -5,6 +5,8 @@
 - `board_update` transforms the supplied board, hash, material/PST sums, and piece count. It returns the updated state and king-safety flags. The datapath accepts one operation per cycle and returns the result after three stages. [board_update.sv](../../../../hardware/rtl/engine/pipelines/board/board_update.sv)
 - `board_policy` computes child depth and window, move-based pruning, and how a returned score affects the parent. [board_policy.sv](../../../../hardware/rtl/engine/pipelines/board/board_policy.sv) · [Search policy](../../../architecture/search-design.md)
 
+The shared `req_*` and `resp_*` ports carry position updates for both setup and search. `req_tid` selects the move history used by the datapath. During search, a valid request carries that same thread ID through each stage so the scheduler can supply the matching policy context. `search_resp_valid` marks the final tagged result.
+
 ## Operations
 
 A search push applies a candidate and saves enough move history to reverse it. If the candidate leaves the mover in check, the thread keeps its old board and can overwrite the rejected candidate's history slot. A null push changes turn-dependent state without moving a piece. The separate search stack stores parent **node** state such as bounds and depth. [Search state ownership](../search/README.md#follow-a-node)

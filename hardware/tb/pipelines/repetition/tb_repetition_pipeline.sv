@@ -8,20 +8,20 @@ module tb_repetition_pipeline;
     logic clk = 1'b0;
     logic rst_n = 1'b0;
     logic flush = 1'b0;
-    logic history_reset, history_write, init_start;
+    logic history_reset, history_append, init_start;
     ZobristKey history_key;
     logic init_done;
     logic line_write_valid;
-    ThreadID line_write_thread;
+    ThreadID line_write_tid;
     PlyIndex line_write_ply;
     ZobristKey line_write_key;
     logic req_valid;
-    ThreadID req_thread;
+    ThreadID req_tid;
     PlyIndex req_ply, req_start_ply;
     logic [3:0] req_epoch;
     ZobristKey req_key;
     logic resp_valid;
-    ThreadID resp_thread;
+    ThreadID resp_tid;
     logic [3:0] resp_epoch;
     logic [1:0] resp_previous_count;
     logic resp_is_draw;
@@ -31,11 +31,11 @@ module tb_repetition_pipeline;
 
     repetition_pipeline #(.THREAD_COUNT(2), .STACK_DEPTH(8)) dut (
         .clk, .rst_n, .flush,
-        .active_history_reset(history_reset), .active_history_write(history_write), .active_history_key(history_key),
+        .history_reset, .history_append, .history_key,
         .init_start, .init_done,
-        .line_write_valid, .line_write_thread, .line_write_ply, .line_write_key,
-        .req_valid, .req_thread, .req_ply, .req_start_ply, .req_epoch, .req_key,
-        .resp_valid, .resp_thread, .resp_epoch, .resp_previous_count, .resp_is_draw
+        .line_write_valid, .line_write_tid, .line_write_ply, .line_write_key,
+        .req_valid, .req_tid, .req_ply, .req_start_ply, .req_epoch, .req_key,
+        .resp_valid, .resp_tid, .resp_epoch, .resp_previous_count, .resp_is_draw
     );
 
     // Replacing/rebuilding history cancels both pipeline stages, including a
@@ -48,13 +48,13 @@ module tb_repetition_pipeline;
         req_key = 64'h7777;
         @(negedge clk);
         history_reset = cancel_kind == 0;
-        history_write = cancel_kind == 1;
+        history_append = cancel_kind == 1;
         init_start = cancel_kind == 2;
         history_key = 64'h7777;
         @(negedge clk);
         req_valid = 0;
         history_reset = 0;
-        history_write = 0;
+        history_append = 0;
         init_start = 0;
         check(!resp_valid, "history change cancels older lookup");
         repeat (3) begin
@@ -68,8 +68,8 @@ module tb_repetition_pipeline;
     endtask
 
     task automatic history_sample(input ZobristKey key, input logic reset_history);
-        @(negedge clk); history_key = key; history_reset = reset_history; history_write = !reset_history;
-        @(negedge clk); history_reset = 0; history_write = 0;
+        @(negedge clk); history_key = key; history_reset = reset_history; history_append = !reset_history;
+        @(negedge clk); history_reset = 0; history_append = 0;
     endtask
 
     task automatic initialize;
@@ -80,18 +80,18 @@ module tb_repetition_pipeline;
     endtask
 
     task automatic line_sample(input int thread_id, input int ply, input ZobristKey key);
-        @(negedge clk); line_write_valid = 1; line_write_thread = ThreadID'(thread_id);
+        @(negedge clk); line_write_valid = 1; line_write_tid = ThreadID'(thread_id);
         line_write_ply = PlyIndex'(ply); line_write_key = key;
         @(negedge clk); line_write_valid = 0;
     endtask
 
     task automatic request(input int thread_id, input int ply, input int start_ply, input ZobristKey key,
                            input logic [1:0] expected_count, input string label);
-        @(negedge clk); req_valid = 1; req_thread = ThreadID'(thread_id); req_ply = PlyIndex'(ply);
+        @(negedge clk); req_valid = 1; req_tid = ThreadID'(thread_id); req_ply = PlyIndex'(ply);
         req_start_ply = PlyIndex'(start_ply); req_key = key; req_epoch = 4'ha;
         @(negedge clk); req_valid = 0;
         wait (resp_valid);
-        check(resp_thread == ThreadID'(thread_id) && resp_epoch == 4'ha, {label, " tag"});
+        check(resp_tid == ThreadID'(thread_id) && resp_epoch == 4'ha, {label, " tag"});
         check(resp_previous_count == expected_count, {label, " count"});
         check(resp_is_draw == (expected_count >= 2), {label, " decision"});
     endtask
@@ -104,7 +104,7 @@ module tb_repetition_pipeline;
                 for (int index = 0; index < 4; index++) begin
                     @(negedge clk);
                     req_valid = 1;
-                    req_thread = ThreadID'(index & 1);
+                    req_tid = ThreadID'(index & 1);
                     req_ply = PlyIndex'((index >= 2) ? 1 : 2);
                     req_start_ply = 0;
                     req_key = (index == 0) ? 64'h1111
@@ -153,9 +153,9 @@ module tb_repetition_pipeline;
         logic [1:0] seen = '0;
         fork
             begin
-                @(negedge clk); req_valid = 1; req_thread = 0; req_ply = 2;
+                @(negedge clk); req_valid = 1; req_tid = 0; req_ply = 2;
                 req_start_ply = 0; req_key = 64'hffff00000000; req_epoch = 1;
-                @(negedge clk); req_thread = 1; req_ply = 1;
+                @(negedge clk); req_tid = 1; req_ply = 1;
                 req_key = 64'hffff0000; req_epoch = 2;
                 @(negedge clk); req_valid = 0;
             end
@@ -163,10 +163,10 @@ module tb_repetition_pipeline;
                 while (received < 2) begin
                     @(negedge clk);
                     if (resp_valid && resp_epoch >= 1 && resp_epoch <= 2) begin
-                        check(resp_epoch == resp_thread + 1, "scan response retains queued tag");
-                        check(!seen[resp_thread], "scan responds once per queued thread");
-                        seen[resp_thread] = 1'b1;
-                        check(resp_previous_count == (resp_thread == 0 ? 2 : 1), "scan concurrent count");
+                        check(resp_epoch == resp_tid + 1, "scan response retains queued tag");
+                        check(!seen[resp_tid], "scan responds once per queued thread");
+                        seen[resp_tid] = 1'b1;
+                        check(resp_previous_count == (resp_tid == 0 ? 2 : 1), "scan concurrent count");
                         received++;
                     end
                 end
@@ -176,15 +176,15 @@ module tb_repetition_pipeline;
 
     initial begin
         history_reset = 1'b0;
-        history_write = 1'b0;
+        history_append = 1'b0;
         init_start = 1'b0;
         line_write_valid = 1'b0;
         req_valid = 1'b0;
         history_key = '0;
-        line_write_thread = '0;
+        line_write_tid = '0;
         line_write_ply = '0;
         line_write_key = '0;
-        req_thread = '0;
+        req_tid = '0;
         req_ply = '0;
         req_start_ply = '0;
         req_epoch = '0;

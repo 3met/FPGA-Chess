@@ -12,25 +12,28 @@ import search_helpers::*;
 module board_policy #(
     parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
+    // Clock and control
+    input logic clk,
+    input logic core_rst_n,
     input SearchControllerState state,
+
+    // Stage tags
+    input logic stage_valid[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input ThreadID stage_tid[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input BoardOp stage_op[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input PlyIndex stage_ply[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+
+    // Policy inputs aligned with the tagged stages
     input BoardDepthContext depth_ctx,
     input BoardWindowContext window_ctx,
     input BoardCommitContext commit_ctx,
-    input ThreadID search_board_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
-    input BoardOp search_board_op_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
-    input PlyIndex search_board_ply_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
-    input logic search_board_tag_valid_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
-    input FullBoard board_update_out,
-    input logic board_update_mover_in_check,
-    input logic board_update_side_in_check,
-    input logic core_rst_n,
     input SearchStackEntry stack_parent,
-    input logic board_complete,
-    input logic clk,
-    output logic parent_futility_eligible_q,
-    output logic parent_futility_prunes_q,
-    output logic parent_qdelta_prunes_q,
-    output BoardPolicyResult board_result,
+
+    // Updated position and search decision
+    input FullBoard resp_board,
+    input logic resp_mover_in_check,
+    input logic resp_side_in_check,
+    output BoardPolicyResult policy_result,
     output ReturnPolicy return_decision
 );
 
@@ -40,6 +43,12 @@ module board_policy #(
     // Only floor-log2 buckets reachable by a legal configured search depth exist.
     localparam int LMR_DEPTH_BUCKETS = (LMR_MAX_REMAINING_DEPTH <= 1)
         ? 1 : $clog2(LMR_MAX_REMAINING_DEPTH + 1);
+
+    // Carry the parent pruning decisions into the commit stage.
+    logic parent_futility_eligible_q;
+    logic parent_futility_prunes_q;
+    logic parent_qdelta_prunes_q;
+
     // Even depth-zero requests select a root move; only descendants enter quiescence.
     logic window_qsearch;
     assign window_qsearch = window_ctx.ply != 0 && window_ctx.node.remaining_depth == 0;
@@ -313,7 +322,7 @@ module board_policy #(
     SearchDepth depth_d, depth_q;
     always_comb begin
         depth_d = depth_ctx.depth == 0 ? '0 : depth_ctx.depth - SearchDepth'(1);
-        if (search_board_op_tag_pipe[0] == BOARD_PUSH_NULL_OP)
+        if (stage_op[0] == BOARD_PUSH_NULL_OP)
             depth_d = null_child_depth(depth_ctx.depth);
         else if (lmr_eligible(depth_ctx.ply, depth_ctx.depth, depth_ctx.legal_move_count, depth_ctx.research))
             depth_d = lmr_child_depth(depth_ctx.depth, depth_ctx.legal_move_count, depth_ctx.bucket);
@@ -327,7 +336,7 @@ module board_policy #(
     SearchDepth child_depth;
     always_ff @(posedge clk) begin
         automatic SearchStackEntry parent = window_ctx.node;
-        automatic logic is_null = search_board_op_tag_pipe[1] == BOARD_PUSH_NULL_OP;
+        automatic logic is_null = stage_op[1] == BOARD_PUSH_NULL_OP;
         automatic logic narrow = !window_ctx.research && parent.has_legal && !window_qsearch;
         depth_q <= depth_d;
         child_depth <= depth_q;
@@ -348,7 +357,7 @@ module board_policy #(
             parent_futility_prunes_q <= 1'b0;
             parent_qdelta_prunes_q <= 1'b0;
         end else if (state == CTRL_SEARCH_RUN
-                && search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 2]) begin
+                && stage_valid[BOARD_UPDATE_PIPELINE_STAGE_CNT - 2]) begin
             parent_futility_eligible_q <= futility_move_eligible(
                 window_ctx.ply, depth_q,
                 window_ctx.in_check, 1'b0,
@@ -443,82 +452,81 @@ module board_policy #(
 
     // Resolve legality last. Every path consumes the same thread and ply tag.
     always_comb begin
-        automatic ThreadID tid = search_board_tag_pipe[2];
-        automatic PlyIndex ply = search_board_ply_tag_pipe[2];
+        automatic ThreadID tid = stage_tid[2];
+        automatic PlyIndex ply = stage_ply[2];
         automatic PlyIndex child_ply = ply + PlyIndex'(1);
-        automatic BoardOp op = search_board_op_tag_pipe[2];
+        automatic BoardOp op = stage_op[2];
         automatic SearchStackEntry top = commit_ctx.node;
         automatic Move candidate = commit_ctx.candidate;
         automatic logic is_null = op == BOARD_PUSH_NULL_OP;
-        automatic logic futility = parent_futility_eligible_q && !board_update_side_in_check;
-        board_result = '0;
-        board_result.tid = tid;
-        board_result.ply = ply;
-        board_result.repetition_start = committed_move_is_irreversible(commit_ctx.board, board_update_out, candidate)
+        automatic logic futility = parent_futility_eligible_q && !resp_side_in_check;
+        policy_result = '0;
+        policy_result.tid = tid;
+        policy_result.ply = ply;
+        policy_result.repetition_start = committed_move_is_irreversible(commit_ctx.board, resp_board, candidate)
             ? child_ply : top.repetition_start;
-        board_result.node = empty_search_stack_entry();
-        board_result.node.move = is_null ? NULL_MOVE : candidate;
-        board_result.node.alpha = child_alpha;
-        board_result.node.initial_alpha = child_alpha;
-        board_result.node.beta = child_beta;
-        board_result.node.remaining_depth = child_depth;
-        board_result.node.count_move_on_return = !is_null && !commit_ctx.research;
-        board_result.node.repetition_start = is_null ? child_ply + PlyIndex'(1) : board_result.repetition_start;
-        board_result.node.stand_pat_done = board_update_side_in_check;
-        board_result.node.node_in_check = board_update_side_in_check;
-        board_result.node.scout_search = scout;
-        board_result.node.unit_window = unit_window;
-        board_result.node.zero_window_node = unit_window;
-        board_result.node.entered_by_null = is_null;
-        board_result.plan = child_plan(commit_ctx.board, candidate, child_ply);
-        board_result.node.nnue_undo.mover = board_result.plan.mover.piece_type;
-        board_result.node.nnue_undo.capture_kind = board_result.plan.capture_pos != candidate.to_pos
-            ? NNUE_CAPTURE_EP : board_result.plan.capture.piece_type;
+        policy_result.node = empty_search_stack_entry();
+        policy_result.node.move = is_null ? NULL_MOVE : candidate;
+        policy_result.node.alpha = child_alpha;
+        policy_result.node.initial_alpha = child_alpha;
+        policy_result.node.beta = child_beta;
+        policy_result.node.remaining_depth = child_depth;
+        policy_result.node.count_move_on_return = !is_null && !commit_ctx.research;
+        policy_result.node.repetition_start = is_null ? child_ply + PlyIndex'(1) : policy_result.repetition_start;
+        policy_result.node.stand_pat_done = resp_side_in_check;
+        policy_result.node.node_in_check = resp_side_in_check;
+        policy_result.node.scout_search = scout;
+        policy_result.node.unit_window = unit_window;
+        policy_result.node.zero_window_node = unit_window;
+        policy_result.node.entered_by_null = is_null;
+        policy_result.plan = child_plan(commit_ctx.board, candidate, child_ply);
+        policy_result.node.nnue_undo.mover = policy_result.plan.mover.piece_type;
+        policy_result.node.nnue_undo.capture_kind = policy_result.plan.capture_pos != candidate.to_pos
+            ? NNUE_CAPTURE_EP : policy_result.plan.capture.piece_type;
         if (op == BOARD_REVERSE_MOVE_OP) begin
-            board_result.action = BOARD_RESTORE;
-            board_result.node = restored;
-            board_result.reduced = top.remaining_depth + SearchDepth'(1) < restored.remaining_depth;
+            policy_result.action = BOARD_RESTORE;
+            policy_result.node = restored;
             if (!top.entered_by_null && top.count_move_on_return && restored.legal_move_count != 8'hff)
-                board_result.node.legal_move_count = restored.legal_move_count + 8'd1;
-            board_result.plan = nnue_undo_plan(top.move, top.nnue_undo, board_update_out.turn, ply - PlyIndex'(1));
+                policy_result.node.legal_move_count = restored.legal_move_count + 8'd1;
+            policy_result.plan = nnue_undo_plan(top.move, top.nnue_undo, resp_board.turn, ply - PlyIndex'(1));
             if (top.entered_by_null) begin
-                board_result.plan = '0;
-                board_result.plan.reverse = 1'b1;
-                board_result.plan.copy = 1'b1;
-                board_result.plan.child_ply = ply - PlyIndex'(1);
+                policy_result.plan = '0;
+                policy_result.plan.reverse = 1'b1;
+                policy_result.plan.copy = 1'b1;
+                policy_result.plan.child_ply = ply - PlyIndex'(1);
             end
-            board_result.refresh = commit_ctx.cached_reverses == 0;
+            policy_result.refresh = commit_ctx.cached_reverses == 0;
         end else if (is_null) begin
-            board_result.action = BOARD_NULL;
-            board_result.plan = '0;
-            board_result.plan.copy = 1'b1;
-            board_result.plan.child_ply = child_ply;
-            board_result.refresh = 1'b1;
-        end else if (board_update_mover_in_check) begin
-            board_result.action = BOARD_IGNORE;
+            policy_result.action = BOARD_NULL;
+            policy_result.plan = '0;
+            policy_result.plan.copy = 1'b1;
+            policy_result.plan.child_ply = child_ply;
+            policy_result.refresh = 1'b1;
+        end else if (resp_mover_in_check) begin
+            policy_result.action = BOARD_IGNORE;
         end else if (commit_ctx.validation_pending) begin
-            board_result.action = board_update_out.halfmove_clock >= HalfmoveClock'(FIFTY_MOVE_PLIES) ? BOARD_REPLAY : BOARD_VALIDATE;
+            policy_result.action = resp_board.halfmove_clock >= HalfmoveClock'(FIFTY_MOVE_PLIES) ? BOARD_REPLAY : BOARD_VALIDATE;
         end else if (ply != 0 && commit_ctx.board.halfmove_clock >= HalfmoveClock'(FIFTY_MOVE_PLIES)) begin
-            board_result.action = BOARD_DRAW_PROOF;
-        end else if (parent_qdelta_prunes_q && !board_update_side_in_check) begin
-            board_result.action = BOARD_QDELTA;
+            policy_result.action = BOARD_DRAW_PROOF;
+        end else if (parent_qdelta_prunes_q && !resp_side_in_check) begin
+            policy_result.action = BOARD_QDELTA;
         end else if (futility && !top.static_eval_valid) begin
-            board_result.action = BOARD_FUTILITY_EVAL;
+            policy_result.action = BOARD_FUTILITY_EVAL;
         end else if (futility && parent_futility_prunes_q) begin
-            board_result.action = BOARD_PRUNE;
+            policy_result.action = BOARD_PRUNE;
         end else begin
-            board_result.action = BOARD_ENTER;
-            board_result.refresh = 1'b1;
+            policy_result.action = BOARD_ENTER;
+            policy_result.refresh = 1'b1;
         end
     end
 
 `ifndef SYNTHESIS
     // Verify child feature decoding against the independently updated board.
     always_ff @(posedge clk) begin
-        if (board_complete && board_result.action == BOARD_ENTER) begin
-            assert (board_result.plan.placed == board_update_out.tiles[board_result.plan.to_pos]);
-            if (board_result.plan.capture_valid)
-                assert (board_result.plan.capture == commit_ctx.board.tiles[board_result.plan.capture_pos]);
+        if (stage_valid[BOARD_UPDATE_PIPELINE_STAGE_CNT-1] && policy_result.action == BOARD_ENTER) begin
+            assert (policy_result.plan.placed == resp_board.tiles[policy_result.plan.to_pos]);
+            if (policy_result.plan.capture_valid)
+                assert (policy_result.plan.capture == commit_ctx.board.tiles[policy_result.plan.capture_pos]);
         end
     end
 `endif

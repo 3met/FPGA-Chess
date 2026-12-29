@@ -10,25 +10,25 @@ module tb_tt_memory_cdc_bridge;
     logic clk = 0, mem_clk = 0, rst_n = 0;
     always #5 clk = !clk;
     always #3.5 mem_clk = !mem_clk;
-    logic clear_toggle = 0, clear_ack, idle;
-    logic probe_valid = 0, probe_ready, probe_response_valid, probe_response_ready = 0;
-    EntryIndex probe_entry_index = 0;
-    logic [15:0] probe_response_data;
-    logic store_valid = 0, store_ready, store_response_valid, store_response_ready = 0;
-    EntryIndex store_entry_index = 1;
-    logic [15:0] store_response_data;
-    logic write_valid = 0, write_ready;
-    EntryIndex write_entry_index = 2;
-    logic [$clog2(TT_WAYS)-1:0] write_way_index = 1;
-    TTPhysicalEntry write_way = '1;
-    logic backend_req_valid, backend_req_ready, backend_req_write;
-    TTWordAddress backend_req_address;
-    TTBurstLength backend_req_length;
-    logic backend_write_valid, backend_write_ready, backend_write_last;
-    logic [15:0] backend_write_data;
-    logic backend_read_valid, backend_read_ready, backend_read_last;
-    logic [15:0] backend_read_data;
-    logic backend_done_valid, backend_done_ready, backend_done_error;
+    logic clear_req_toggle = 0, clear_ack_toggle, idle;
+    logic probe_req_valid = 0, probe_req_ready, probe_resp_valid, probe_resp_ready = 0;
+    EntryIndex probe_req_entry_index = 0;
+    logic [15:0] probe_resp_data;
+    logic store_req_valid = 0, store_req_ready, store_resp_valid, store_resp_ready = 0;
+    EntryIndex store_req_entry_index = 1;
+    logic [15:0] store_resp_data;
+    logic writeback_valid = 0, writeback_ready;
+    EntryIndex writeback_entry_index = 2;
+    logic [$clog2(TT_WAYS)-1:0] writeback_way_index = 1;
+    TTPhysicalEntry writeback_way = '1;
+    logic mem_req_valid, mem_req_ready, mem_req_write;
+    TTWordAddress mem_req_address;
+    TTBurstLength mem_req_length;
+    logic mem_write_valid, mem_write_ready, mem_write_last;
+    logic [15:0] mem_write_data;
+    logic mem_read_valid, mem_read_ready, mem_read_last;
+    logic [15:0] mem_read_data;
+    logic mem_done_valid, mem_done_ready, mem_done_error;
     logic enabled = 0, model_ready;
     logic [1:0] read_fault = 0;
     `include "hardware/tb/checks.svh"
@@ -38,48 +38,60 @@ module tb_tt_memory_cdc_bridge;
     int addresses[32], lengths[32];
     logic writes[32];
     tt_memory_cdc_bridge #(.ENTRY_COUNT(ENTRIES), .READ_FIFO_DEPTH(4), .RESPONSE_FIFO_DEPTH(RESPONSE_DEPTH)) dut (
-        .req_clk(clk), .req_rst_n(rst_n), .mem_clk, .mem_rst_n(rst_n),
-        .clear_toggle, .clear_ack, .idle, .probe_valid, .probe_ready, .probe_entry_index,
-        .probe_response_valid, .probe_response_ready, .probe_response_data,
-        .store_valid, .store_ready, .store_entry_index, .store_response_valid, .store_response_ready, .store_response_data,
-        .write_valid, .write_ready, .write_entry_index, .write_way_index, .write_way,
-        .backend_req_valid, .backend_req_ready, .backend_req_write, .backend_req_address, .backend_req_length,
-        .backend_write_valid, .backend_write_ready, .backend_write_data, .backend_write_last,
-        .backend_read_valid, .backend_read_ready, .backend_read_data, .backend_read_last,
-        .backend_done_valid, .backend_done_ready, .backend_done_error);
-    assign backend_req_ready = enabled && model_ready;
+        .engine_clk(clk), .engine_rst_n(rst_n), .mem_clk, .mem_rst_n(rst_n),
+
+        .clear_req_toggle, .clear_ack_toggle, .idle,
+
+        .probe_req_valid, .probe_req_ready, .probe_req_entry_index, .probe_resp_valid,
+        .probe_resp_ready, .probe_resp_data,
+
+        .store_req_valid, .store_req_ready, .store_req_entry_index, .store_resp_valid,
+        .store_resp_ready, .store_resp_data,
+
+        .writeback_valid, .writeback_ready, .writeback_entry_index, .writeback_way_index,
+        .writeback_way,
+
+        .mem_req_valid, .mem_req_ready, .mem_req_write, .mem_req_address, .mem_req_length,
+
+        .mem_write_valid, .mem_write_ready, .mem_write_data, .mem_write_last,
+
+        .mem_read_valid, .mem_read_ready, .mem_read_data, .mem_read_last,
+
+        .mem_done_valid, .mem_done_ready, .mem_done_error
+    );
+    assign mem_req_ready = enabled && model_ready;
     tt_burst_memory_model #(.WORD_COUNT(ENTRIES*ENTRY_WORDS)) memory (
-        .clk(mem_clk), .rst_n, .req_valid(backend_req_valid && enabled), .req_ready(model_ready), .req_write(backend_req_write),
-        .req_address(backend_req_address), .req_length(backend_req_length),
-        .write_valid(backend_write_valid), .write_ready(backend_write_ready), .write_data(backend_write_data), .write_last(backend_write_last),
-        .read_valid(backend_read_valid), .read_ready(backend_read_ready), .read_data(backend_read_data), .read_last(backend_read_last),
-        .done_valid(backend_done_valid), .done_ready(backend_done_ready), .done_error(backend_done_error), .read_fault);
-    always @(posedge mem_clk) if (rst_n && backend_req_valid && backend_req_ready) begin
+        .clk(mem_clk), .rst_n, .req_valid(mem_req_valid && enabled), .req_ready(model_ready), .req_write(mem_req_write),
+        .req_address(mem_req_address), .req_length(mem_req_length),
+        .write_valid(mem_write_valid), .write_ready(mem_write_ready), .write_data(mem_write_data), .write_last(mem_write_last),
+        .read_valid(mem_read_valid), .read_ready(mem_read_ready), .read_data(mem_read_data), .read_last(mem_read_last),
+        .done_valid(mem_done_valid), .done_ready(mem_done_ready), .done_error(mem_done_error), .read_fault);
+    always @(posedge mem_clk) if (rst_n && mem_req_valid && mem_req_ready) begin
         if (accepted < 32) begin
-            addresses[accepted] = int'(backend_req_address); lengths[accepted] = int'(backend_req_length);
-            writes[accepted] = backend_req_write;
+            addresses[accepted] = int'(mem_req_address); lengths[accepted] = int'(mem_req_length);
+            writes[accepted] = mem_req_write;
         end
         accepted++;
     end
     // Observe actual capacity when staged eligibility advances a request FIFO.
     always @(posedge mem_clk) if (rst_n) begin
-        if (backend_read_valid) bursts_unstalled &= backend_read_ready;
-        if (dut.probe_pop) reservations_safe &= int'(dut.probe_free) >= ENTRY_WORDS;
-        if (dut.store_pop) reservations_safe &= int'(dut.store_free) >= ENTRY_WORDS;
-        reservations_safe &= !(dut.probe_response_push && dut.probe_response_full)
-            && !(dut.store_response_push && dut.store_response_full);
+        if (mem_read_valid) bursts_unstalled &= mem_read_ready;
+        if (dut.probe_req_pop) reservations_safe &= int'(dut.probe_resp_free) >= ENTRY_WORDS;
+        if (dut.store_req_pop) reservations_safe &= int'(dut.store_resp_free) >= ENTRY_WORDS;
+        reservations_safe &= !(dut.probe_resp_push && dut.probe_resp_full)
+            && !(dut.store_resp_push && dut.store_resp_full);
     end
     // Observe FIFO visibility before physical capture finishes, for both response classes.
     always @(posedge clk) if (rst_n && memory.busy && !memory.writing && memory.remaining > 1) begin
-        if (dut.operation_probe && probe_response_valid) probe_streamed_early = 1;
-        if (!dut.operation_probe && store_response_valid) store_streamed_early = 1;
+        if (dut.active_is_probe && probe_resp_valid) probe_streamed_early = 1;
+        if (!dut.active_is_probe && store_resp_valid) store_streamed_early = 1;
     end
     // Enqueue all classes while memory is held off so priority is unambiguous.
     task automatic enqueue(input logic probe, input logic store, input logic write);
-        @(negedge clk); probe_valid = probe; store_valid = store; write_valid = write;
-        @(negedge clk); check((!probe || probe_ready) && (!store || store_ready) && (!write || write_ready), "request enqueue has space");
+        @(negedge clk); probe_req_valid = probe; store_req_valid = store; writeback_valid = write;
+        @(negedge clk); check((!probe || probe_req_ready) && (!store || store_req_ready) && (!write || writeback_ready), "request enqueue has space");
         check(!idle, "newly queued request immediately inhibits clear readiness");
-        probe_valid = 0; store_valid = 0; write_valid = 0;
+        probe_req_valid = 0; store_req_valid = 0; writeback_valid = 0;
     endtask
     task automatic settle(); repeat (120) @(negedge clk); endtask
     // Distinct address-derived words detect missing/reordered words and wrong routing.
@@ -90,12 +102,12 @@ module tb_tt_memory_cdc_bridge;
         logic ordered;
         ordered = 1;
         for (int i = 0; i < count; i++) begin
-            while (!(probe ? probe_response_valid : store_response_valid)) @(negedge clk);
-            ordered &= (probe ? probe_response_data : store_response_data)
+            while (!(probe ? probe_resp_valid : store_resp_valid)) @(negedge clk);
+            ordered &= (probe ? probe_resp_data : store_resp_data)
                 == (i % ENTRY_WORDS >= valid_words ? TT_WORD_BITS'(0) : expected_word(start_address + i % ENTRY_WORDS));
-            if (probe) probe_response_ready = 1; else store_response_ready = 1;
+            if (probe) probe_resp_ready = 1; else store_resp_ready = 1;
             @(negedge clk);
-            probe_response_ready = 0; store_response_ready = 0;
+            probe_resp_ready = 0; store_resp_ready = 0;
         end
         check(ordered, probe ? "complete ordered probe response" : "complete ordered store response");
     endtask
@@ -152,14 +164,14 @@ module tb_tt_memory_cdc_bridge;
             read_fault = 0;
         end
         // Translate the highest legal entry and every way selector without touching neighbors.
-        write_entry_index = EntryIndex'(ENTRIES-1);
+        writeback_entry_index = EntryIndex'(ENTRIES-1);
         for (int way = 0; way < TT_WAYS; way++) begin
             int baseline;
             logic preserved;
             baseline = accepted;
-            write_way_index = $clog2(TT_WAYS)'(way);
+            writeback_way_index = $clog2(TT_WAYS)'(way);
             for (int word = 0; word < WAY_WORDS; word++)
-                write_way[word*TT_WORD_BITS +: TT_WORD_BITS] = TT_WORD_BITS'(16'ha000 + way*WAY_WORDS + word);
+                writeback_way[word*TT_WORD_BITS +: TT_WORD_BITS] = TT_WORD_BITS'(16'ha000 + way*WAY_WORDS + word);
             enqueue(0,0,1);
             while (!idle) @(negedge clk);
             check(accepted == baseline+1 && writes[baseline]
@@ -172,16 +184,16 @@ module tb_tt_memory_cdc_bridge;
                         : expected_word((ENTRIES-1)*ENTRY_WORDS+word));
             check(preserved, "selected-way translation preserves the rest of the entry");
         end
-        probe_entry_index = EntryIndex'(ENTRIES-1);
+        probe_req_entry_index = EntryIndex'(ENTRIES-1);
         enqueue(1,0,0);
         begin
             logic ordered;
             ordered = 1;
             for (int word = 0; word < ENTRY_WORDS; word++) begin
-                while (!probe_response_valid) @(negedge clk);
-                ordered &= probe_response_data == TT_WORD_BITS'(16'ha000 + word);
-                probe_response_ready = 1;
-                @(negedge clk); probe_response_ready = 0;
+                while (!probe_resp_valid) @(negedge clk);
+                ordered &= probe_resp_data == TT_WORD_BITS'(16'ha000 + word);
+                probe_resp_ready = 1;
+                @(negedge clk); probe_resp_ready = 0;
             end
             check(ordered, "logical last-entry probe returns all three written ways in order");
         end
@@ -213,9 +225,9 @@ module tb_tt_memory_cdc_bridge;
         // was blocked when its request pointer crossed into the memory domain.
         enabled = 0;
         enqueue(0,0,1);
-        clear_toggle = 1;
+        clear_req_toggle = 1;
         repeat (8) @(negedge clk); enabled = 1;
-        while (!clear_ack) @(negedge clk);
+        while (!clear_ack_toggle) @(negedge clk);
         begin
             logic cleared; cleared = 1;
             for (int i = 0; i < ENTRIES*TT_WAYS; i++) cleared &= memory.memory[i*WAY_WORDS][1:0] == 0;

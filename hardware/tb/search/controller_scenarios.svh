@@ -36,7 +36,7 @@
             cycles++;
         end
         check(cycles < 200000, "Kill targets a pending reverse operation");
-        interrupted_thread = dut.search_board_issue_thread;
+        interrupted_thread = dut.scheduler.search_board_issue_thread;
         interrupted_ply = dut.search_ply[interrupted_thread];
         request = zero_request();
         request.operation = ENGINE_CTRL_KILL;
@@ -49,7 +49,7 @@
         do_clock(1);
         req_valid = 1'b0;
         req = zero_request();
-        check(!dut.search_board_tag_valid_pipe[0], "Kill admits no idle board tag");
+        check(!dut.board_pipeline.stage_valid[0], "Kill admits no idle board tag");
         wait_response("reverse-issue Kill");
         check(!resp.error && resp.end_reason == ENGINE_END_KILLED,
             "reverse-issue Kill completes successfully");
@@ -72,11 +72,11 @@
         pulse_request(request, "search before pruning-stage cancellation");
         while (!found && wait_cycles < 200000) begin
             automatic int stage_index = BOARD_UPDATE_PIPELINE_STAGE_CNT - 3;
-            automatic ThreadID tid = dut.board_pipeline.search_board_tag_pipe[stage_index];
-            found = dut.search_board_tag_valid_pipe[stage_index]
-                && !dut.search_board_tag_valid_pipe[stage_index+1]
-                && dut.board_pipeline.search_board_op_tag_pipe[stage_index] == BOARD_PUSH_MOVE_OP
-                && !dut.board_pipeline.parent_futility_eligible_q
+            automatic ThreadID tid = dut.board_pipeline.stage_tid[stage_index];
+            found = dut.board_pipeline.stage_valid[stage_index]
+                && !dut.board_pipeline.stage_valid[stage_index+1]
+                && dut.board_pipeline.stage_op[stage_index] == BOARD_PUSH_MOVE_OP
+                && !dut.board_pipeline.policy.parent_futility_eligible_q
                 && dut.board_pipeline.policy.futility_move_eligible(
                     dut.search_ply[tid], dut.board_pipeline.policy.depth_d,
                     dut.search_board_in_check[tid], 1'b0,
@@ -457,7 +457,7 @@
             check(root_stack_seen[idx], $sformatf("%s captured root stack move for thread %0d", label, idx));
             check(root_first_stack_move[idx] == root_first_move[idx],
                 $sformatf("%s thread %0d retained selected root move on stack", label, idx));
-            check(dut.search_thread_nodes[idx] > NodeCountType'(0),
+            check(observed_nodes[idx] > NodeCountType'(0),
                 $sformatf("%s thread %0d searched nonzero nodes", label, idx));
             if (dut.search_thread_phase[idx] == SEARCH_PHASE_DONE) begin
                 check(thread_store_phase_seen[idx],
@@ -613,7 +613,7 @@
             {label, " kill publishes exact partial ponder move"});
         check(resp.score == partial_score, {label, " kill publishes exact partial score"});
         check(resp.completed_depth == cached_depth, {label, " kill keeps the atomic completed depth"});
-        check(dut.nnue_pipeline.nnue_update_pipeline_empty && dut.nnue_pipeline.nnue_eval_ready,
+        check(dut.nnue_pipeline.update_pipeline_empty && dut.nnue_pipeline.eval_ready,
             {label, " flushes queued NNUE work"});
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             nnue_metadata_clear &= !dut.nnue_plan_pending[tid];
@@ -624,10 +624,10 @@
                 $sformatf("%s thread %0d move in-flight canceled", label, tid));
             check(!dut.search_tt_lookup_inflight[tid],
                 $sformatf("%s thread %0d TT lookup in-flight canceled", label, tid));
-            check(!dut.search_return_was_scout[tid],
-                $sformatf("%s thread %0d PVS scout return canceled", label, tid));
-            check(!dut.search_return_was_reduced[tid],
-                $sformatf("%s thread %0d reduced return canceled", label, tid));
+            check(!dut.search_return_was_null[tid],
+                $sformatf("%s thread %0d null return canceled", label, tid));
+            check(!observed_repetition_pending[tid],
+                $sformatf("%s thread %0d repetition lookup canceled", label, tid));
             check(!dut.search_pvs_research[tid],
                 $sformatf("%s thread %0d PVS re-search canceled", label, tid));
             check(dut.search_thread_phase[tid] == SEARCH_PHASE_IDLE,
@@ -635,7 +635,7 @@
         end
         check(nnue_metadata_clear, {label, " invalidates NNUE state metadata"});
         for (int idx = 0; idx < BOARD_UPDATE_PIPELINE_STAGE_CNT; idx++) begin
-            check(!dut.search_board_tag_valid_pipe[idx],
+            check(!dut.board_pipeline.stage_valid[idx],
                 $sformatf("%s board tag pipe %0d canceled", label, idx));
         end
         for (int idx = 0; idx < THREAD_COUNT; idx++)
@@ -941,8 +941,8 @@
         request.depth_limit = 8'd2;
         pulse_request(request, "TT validation fallback search");
         while (!resp_valid && cycles < 200000) begin
-            if (!injected && dut.search_tt_consume_valid
-                    && dut.search_tt_consume_thread == ThreadID'(0)
+            if (!injected && dut.tt_consume_valid
+                    && dut.tt_consume_tid == ThreadID'(0)
                     && dut.search_ply[0] == PlyIndex'(1)
                     && dut.search_stack_top[0].move == checking_move) begin
                 // Force history validation at shallow depth to keep this
@@ -950,7 +950,7 @@
                 dut.threads[0].context_regs.search_tt_validation_forced = 1'b1;
                 dut.threads[0].context_regs.search_tt_history_required = 1'b1;
                 // The injected deep hit replaces the captured response and its depth check.
-                dut.node_policy_pipeline.score_eligible[0] = 1'b1;
+                dut.node_policy_pipeline.tt_score_eligible[0] = 1'b1;
                 dut.threads[0].context_regs.search_tt_response.hit = 1'b1;
                 dut.threads[0].context_regs.search_tt_response.depth = TTDepth'(STACK_DEPTH - 1);
                 dut.threads[0].context_regs.search_tt_response.bound_type = TT_BOUND_UPPER;

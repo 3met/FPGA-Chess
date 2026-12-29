@@ -46,7 +46,6 @@ module search_scheduler #(
 
     // Board issue
     output logic search_board_issue_valid,
-    output ThreadID search_board_issue_thread,
     output logic search_board_issue_is_null,
     output BoardOp board_update_op,
     output ThreadID board_update_thread_id,
@@ -65,9 +64,8 @@ module search_scheduler #(
     output BoardDepthContext depth_ctx,
     output BoardWindowContext window_ctx,
     output BoardCommitContext commit_ctx,
-    input ThreadID stack_tid,
-    output PlyIndex stack_ply,
-    output SearchStackEntry stack_data,
+    output PlyIndex stack_write_parent_ply,
+    output SearchStackEntry stack_write_entry,
 
     // Noisy generation and direct move bypass
     output logic move_cmd_valid,
@@ -105,7 +103,6 @@ module search_scheduler #(
     input logic move_pop_resp_pending_vec[THREAD_COUNT],
     input logic move_pop_resp_valid_vec[THREAD_COUNT],
     output logic move_pop_resp_ready_vec[THREAD_COUNT],
-    input PlyIndex move_pop_resp_ply_vec[THREAD_COUNT],
     input logic move_pop_resp_found_vec[THREAD_COUNT],
     input Move move_pop_resp_move_vec[THREAD_COUNT],
     input MoveBucketIndex move_pop_resp_bucket_vec[THREAD_COUNT],
@@ -146,16 +143,14 @@ module search_scheduler #(
     input SearchNnuePlan nnue_plan[0:THREAD_COUNT-1],
     input logic board_complete,
     input logic board_refresh,
-    input ThreadID board_result_thread,
-    output logic nnue_plan_valid,
-    output ThreadID nnue_plan_thread,
-    output SearchNnuePlan nnue_selected_plan,
-    input logic nnue_plan_issued,
+    input ThreadID board_result_tid,
+    output logic nnue_update_req_valid,
+    output ThreadID nnue_update_req_tid,
+    output SearchNnuePlan nnue_update_req,
+    input logic nnue_update_req_ready,
 
     // NNUE evaluation
     input logic nnue_state_valid[0:THREAD_COUNT-1],
-    output logic search_eval_issue_valid,
-    output ThreadID search_eval_issue_thread,
     output logic nnue_eval_req_valid,
     input logic nnue_eval_req_ready,
     output NnueEvalRequest nnue_eval_req,
@@ -164,7 +159,6 @@ module search_scheduler #(
     input TTAge tt_age,
     input logic tt_store_bank_valid,
     input logic tt_store_bank,
-    output ThreadID search_tt_lookup_issue_thread,
     output logic tt_lookup_req_valid,
     input logic tt_lookup_req_ready,
     output TTLookupRequest tt_lookup_req,
@@ -180,22 +174,22 @@ module search_scheduler #(
     input logic search_tt_validation_forced[0:THREAD_COUNT-1],
     input logic search_tt_history_required[0:THREAD_COUNT-1],
     input logic search_repetition_seen_before[0:THREAD_COUNT-1],
-    output logic search_tt_consume_valid,
-    output ThreadID search_tt_consume_thread,
-    output TTLookupResponse search_tt_consume_response,
-    output TTPolicyContext lookup_ctx,
-    output TTPolicyContext response_ctx,
-    output TTPolicyContext consume_ctx,
+    output logic tt_consume_valid,
+    output ThreadID tt_consume_tid,
+    output TTLookupResponse tt_consume_resp,
+    output TTPolicyContext tt_issue_ctx,
+    output TTPolicyContext tt_arrival_ctx,
+    output TTPolicyContext tt_consume_ctx,
 
     // Evaluation and terminal policy
-    input ThreadID eval_tid,
+    input ThreadID nnue_eval_resp_tid,
     input logic search_eval_is_stand_pat[0:THREAD_COUNT-1],
     input logic search_eval_is_rfp[0:THREAD_COUNT-1],
     input logic search_eval_is_futility[0:THREAD_COUNT-1],
     output EvalPolicyContext eval_ctx,
-    output ThreadID terminal_tid,
+    output ThreadID terminal_req_tid,
     output logic terminal_no_move,
-    output TerminalPolicyContext terminal_ctx
+    output TerminalPolicyContext terminal_req_ctx
 );
     logic [THREAD_COUNT-1:0] search_terminal_no_move_mask;
     logic [THREAD_COUNT-1:0] tt_transport_pending;
@@ -210,13 +204,14 @@ module search_scheduler #(
     logic [THREAD_COUNT-1:0] search_tt_response_mask;
     logic [THREAD_COUNT-1:0] search_null_mask;
     logic [THREAD_COUNT-1:0] search_terminal_mask;
-    PlyIndex move_pop_resp_ply;
     logic move_pop_response_pending;
     logic [THREAD_COUNT-1:0] move_pop_response_mask;
-    ThreadID move_pop_response_thread;
-    ThreadID move_pop_response_rr;
     logic [THREAD_COUNT-1:0] tt_noncolliding_lookup_mask;
     EngineControllerRequest setup_req_comb;
+    logic search_eval_issue_valid;
+    ThreadID search_eval_issue_thread;
+    ThreadID search_tt_lookup_issue_thread;
+    ThreadID search_board_issue_thread;
     logic search_move_issue_valid;
     logic search_quiet_issue_valid;
     logic search_tt_lookup_issue_valid;
@@ -270,11 +265,9 @@ module search_scheduler #(
 
     // Only the granted reader drives the shared response.
     always_comb begin
-        move_pop_resp_thread = move_pop_response_thread;
-        move_pop_resp_ply = move_pop_resp_ply_vec[move_pop_response_thread];
-        move_pop_resp_found = move_pop_resp_found_vec[move_pop_response_thread];
-        move_pop_resp_move = move_pop_resp_move_vec[move_pop_response_thread];
-        move_pop_resp_bucket = move_pop_resp_bucket_vec[move_pop_response_thread];
+        move_pop_resp_found = move_pop_resp_found_vec[move_pop_resp_thread];
+        move_pop_resp_move = move_pop_resp_move_vec[move_pop_resp_thread];
+        move_pop_resp_bucket = move_pop_resp_bucket_vec[move_pop_resp_thread];
     end
     assign setup_req_comb = new_game_setup_request(new_setup_index);
 
@@ -302,8 +295,8 @@ module search_scheduler #(
         // Always consume a registered response. Keeping backend response
         // routing separate from score/window decisions breaks the bypass path
         // through TT classification into the board and move schedulers.
-        search_tt_consume_valid = search_running && |search_tt_response_mask;
-        search_tt_consume_response = search_tt_response[search_tt_consume_thread];
+        tt_consume_valid = search_running && |search_tt_response_mask;
+        tt_consume_resp = search_tt_response[tt_consume_tid];
 
         move_board_bypass_valid = search_running
             && ((move_pop_resp_valid && move_pop_resp_found)
@@ -413,7 +406,7 @@ module search_scheduler #(
     search_arbiter #(.COUNT(THREAD_COUNT)) pop_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(move_pop_response_mask),
         .valid(move_pop_resp_valid), .ready(1'b1),
-        .selected(move_pop_response_thread), .cursor(move_pop_response_rr)
+        .selected(move_pop_resp_thread), .cursor()
     );
 
     search_arbiter #(.COUNT(THREAD_COUNT)) move_arbiter (
@@ -448,8 +441,8 @@ module search_scheduler #(
 
     search_arbiter #(.COUNT(THREAD_COUNT)) consume_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(search_tt_response_mask),
-        .valid(search_tt_consume_valid), .ready(1'b1),
-        .selected(search_tt_consume_thread), .cursor(search_dispatch.tt_response)
+        .valid(tt_consume_valid), .ready(1'b1),
+        .selected(tt_consume_tid), .cursor(search_dispatch.tt_response)
     );
 
     search_arbiter #(.COUNT(THREAD_COUNT)) fold_arbiter (
@@ -461,7 +454,7 @@ module search_scheduler #(
     search_arbiter #(.COUNT(THREAD_COUNT)) terminal_arbiter (
         .clk, .clear(!core_rst_n || !search_running), .requests(terminal_choices),
         .valid(|terminal_choices), .ready(1'b1),
-        .selected(terminal_tid), .cursor(search_dispatch.main)
+        .selected(terminal_req_tid), .cursor(search_dispatch.main)
     );
 
     // Register only the evaluation owner. The thread keeps its operands stable
@@ -493,31 +486,31 @@ module search_scheduler #(
     always_comb begin
         for (int tid = 0; tid < THREAD_COUNT; tid++)
             plan_choices[tid] = nnue_plan_pending[tid] && !nnue_plan_inflight[tid]
-                && (!nnue_plan_valid || nnue_plan_thread != ThreadID'(tid));
+                && (!nnue_update_req_valid || nnue_update_req_tid != ThreadID'(tid));
 
         // A fresh board result may bypass only into an idle encoder. The
         // thread captures its plan on the same edge that we capture its ID.
         plan_next_thread = |plan_choices
-            ? search_select_thread(plan_choices, plan_cursor, 1'b0) : board_result_thread;
-        plan_start = nnue_plan_valid
-            ? nnue_plan_issued && |plan_choices
+            ? search_select_thread(plan_choices, plan_cursor, 1'b0) : board_result_tid;
+        plan_start = nnue_update_req_valid
+            ? nnue_update_req_ready && |plan_choices
             : !nnue_eval_req_valid && (|plan_choices || (board_complete && board_refresh));
     end
 
     // Advance on acquisition, including bypasses, and hold through stalls.
     always_ff @(posedge clk) begin
         if (!core_rst_n || !search_running) begin
-            nnue_plan_valid <= 1'b0;
-            nnue_plan_thread <= '0;
+            nnue_update_req_valid <= 1'b0;
+            nnue_update_req_tid <= '0;
             plan_cursor <= '0;
         end else if (plan_start) begin
-            nnue_plan_valid <= 1'b1;
-            nnue_plan_thread <= plan_next_thread;
+            nnue_update_req_valid <= 1'b1;
+            nnue_update_req_tid <= plan_next_thread;
             plan_cursor <= search_thread_after(plan_next_thread);
-        end else if (nnue_plan_issued)
-            nnue_plan_valid <= 1'b0;
+        end else if (nnue_update_req_valid && nnue_update_req_ready)
+            nnue_update_req_valid <= 1'b0;
     end
-    assign nnue_selected_plan = nnue_plan[nnue_plan_thread];
+    assign nnue_update_req = nnue_plan[nnue_update_req_tid];
 
     // Read the live owner of each board stage after its tag register. This
     // includes the move and bucket saved on the edge of a bypassed push.
@@ -550,8 +543,8 @@ module search_scheduler #(
             cached_reverses: nnue_cached_reverses[commit_tid]
         };
     end
-    assign stack_ply = search_ply[stack_tid];
-    assign stack_data = search_stack_top[stack_tid];
+    assign stack_write_parent_ply = search_ply[board_result_tid];
+    assign stack_write_entry = search_stack_top[board_result_tid];
 
     // Assemble policy inputs directly from the live fields so updates are
     // visible even when successive events belong to the same thread.
@@ -577,23 +570,23 @@ module search_scheduler #(
 
     // A returning score, incoming probe and buffered hit may all differ from
     // the thread selected for a new lookup or a terminal result.
-    assign lookup_ctx = tt_context[search_tt_lookup_issue_thread];
-    assign response_ctx = tt_context[tt_lookup_resp.thread_id];
-    assign consume_ctx = tt_context[search_tt_consume_thread];
+    assign tt_issue_ctx = tt_context[search_tt_lookup_issue_thread];
+    assign tt_arrival_ctx = tt_context[tt_lookup_resp.thread_id];
+    assign tt_consume_ctx = tt_context[tt_consume_tid];
     assign eval_ctx = '{
-        depth: search_stack_top[eval_tid].remaining_depth,
-        alpha: search_stack_top[eval_tid].alpha,
-        beta: search_stack_top[eval_tid].beta,
-        stand_pat: search_eval_is_stand_pat[eval_tid],
-        rfp: search_eval_is_rfp[eval_tid],
-        futility: search_eval_is_futility[eval_tid]
+        depth: search_stack_top[nnue_eval_resp_tid].remaining_depth,
+        alpha: search_stack_top[nnue_eval_resp_tid].alpha,
+        beta: search_stack_top[nnue_eval_resp_tid].beta,
+        stand_pat: search_eval_is_stand_pat[nnue_eval_resp_tid],
+        rfp: search_eval_is_rfp[nnue_eval_resp_tid],
+        futility: search_eval_is_futility[nnue_eval_resp_tid]
     };
-    assign terminal_ctx = '{
-        ply: search_ply[terminal_tid],
-        best_score: search_stack_top[terminal_tid].best_score,
-        has_legal: search_stack_top[terminal_tid].has_legal,
-        qsearch: actions[terminal_tid].qsearch,
-        in_check: search_board_in_check[terminal_tid]
+    assign terminal_req_ctx = '{
+        ply: search_ply[terminal_req_tid],
+        best_score: search_stack_top[terminal_req_tid].best_score,
+        has_legal: search_stack_top[terminal_req_tid].has_legal,
+        qsearch: actions[terminal_req_tid].qsearch,
+        in_check: search_board_in_check[terminal_req_tid]
     };
 
     // Board operations use the selected context without reading pipeline readiness.
@@ -766,7 +759,7 @@ module search_scheduler #(
             move_pop_valid_vec[tid] = search_running && actions[tid].pop;
             move_pop_ply_vec[tid] = search_ply[tid];
             move_pop_resp_ready_vec[tid] = move_pop_resp_valid
-                && move_pop_response_thread == ThreadID'(tid);
+                && move_pop_resp_thread == ThreadID'(tid);
         end
     end
 
@@ -781,8 +774,8 @@ module search_scheduler #(
             accepts[i].store = search_tt_store_issue_valid && tt_store_req_ready && search_tt_store_issue_thread == ThreadID'(i);
             accepts[i].evaluate = search_eval_issue_valid && search_eval_issue_thread == ThreadID'(i);
             accepts[i].rfp = actions[i].rfp;
-            accepts[i].terminal = |terminal_choices && terminal_tid == ThreadID'(i);
-            accepts[i].consume_tt = search_tt_consume_valid && search_tt_consume_thread == ThreadID'(i);
+            accepts[i].terminal = |terminal_choices && terminal_req_tid == ThreadID'(i);
+            accepts[i].consume_tt = tt_consume_valid && tt_consume_tid == ThreadID'(i);
             accepts[i].fold = search_return_mask[i] && return_tid == ThreadID'(i);
         end
     end

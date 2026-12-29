@@ -7,7 +7,6 @@ module tt_replacement #(
 ) (
     input logic [TT_WAYS*WAY_BITS-1:0] old_entry,
     input logic [WAY_BITS-1:0] new_way,
-    output logic position_matches,
     output logic replace,
     output logic [$clog2(TT_WAYS)-1:0] selected_way,
     output logic [WAY_BITS-1:0] updated_way
@@ -29,7 +28,6 @@ module tt_replacement #(
     always_comb begin
         incoming = Way'(new_way);
         selected_way = '0;
-        position_matches = 1'b0;
         for (int way = 0; way < TT_WAYS; way++) begin
             candidates[way] = Way'(old_entry[way*WAY_BITS +: WAY_BITS]);
             relative_age[way] = incoming.age - candidates[way].age;
@@ -49,10 +47,9 @@ module tt_replacement #(
             way_matches[way] = candidates[way].bound_type != TT_BOUND_INVALID
                 && candidates[way].tag == incoming.tag;
         end
-        position_matches = |way_matches;
         // Replacement permission and retained hints need only the first match;
         // victim quality must not feed the publication-valid decision.
-        replace = !position_matches;
+        replace = !(|way_matches);
         updated = incoming;
         for (int way = 0; way < TT_WAYS; way++) begin
             first_way_match[way] = way_matches[way]

@@ -67,7 +67,7 @@ module search_master_fsm #(
 
     // Startup, cache and accumulator control
     input logic move_init_busy,
-    output logic tt_clear,
+    output logic tt_clear_start,
     input logic tt_clear_busy,
     output TTAge tt_age,
     input logic root_setup_complete,
@@ -77,7 +77,7 @@ module search_master_fsm #(
     output logic repetition_init_start,
     input logic repetition_init_done,
     output logic repetition_history_reset,
-    output logic repetition_history_write,
+    output logic repetition_history_append,
     output ZobristKey repetition_history_key
 );
 
@@ -208,8 +208,8 @@ module search_master_fsm #(
     // Reset work is infrequent: register the clear pulse rather than routing
     // the controller's wide state decoder into cache-bank read controls.
     always_ff @(posedge clk) begin
-        if (!rst_n) tt_clear <= 1'b0;
-        else tt_clear <= state == CTRL_NEW_CLEAR_START;
+        if (!rst_n) tt_clear_start <= 1'b0;
+        else tt_clear_start <= state == CTRL_NEW_CLEAR_START;
     end
     // Budget comparators have their own register boundary instead of gating
     // every search-state update. A reached budget is observed one clock later.
@@ -270,7 +270,7 @@ module search_master_fsm #(
             repetition_epoch <= '0;
             repetition_init_start <= 1'b0;
             repetition_history_reset <= 1'b0;
-            repetition_history_write <= 1'b0;
+            repetition_history_append <= 1'b0;
             repetition_history_key <= '0;
             new_setup_index <= 7'd0;
             search_nodes <= NodeCountType'(0);
@@ -295,7 +295,7 @@ module search_master_fsm #(
             time_adaptive_start <= 1'b0;
             repetition_init_start <= 1'b0;
             repetition_history_reset <= 1'b0;
-            repetition_history_write <= 1'b0;
+            repetition_history_append <= 1'b0;
             // FSM state encodings are mutually exclusive; default retains recovery/idle behavior.
             unique case (state)
                 CTRL_IDLE: begin
@@ -398,7 +398,7 @@ module search_master_fsm #(
                                     repetition_history_reset <= 1'b1;
                                     repetition_history_key <= board_update_zobrist_out;
                                 end else begin
-                                    repetition_history_write <= 1'b1;
+                                    repetition_history_append <= 1'b1;
                                     repetition_history_key <= board_update_zobrist_out;
                                 end
                             end else if (is_setup_op(active_req.board_op)) begin

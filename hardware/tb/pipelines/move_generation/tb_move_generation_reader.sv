@@ -12,7 +12,7 @@ module tb_move_generation_reader;
     logic pop_valid[THREADS], pop_ready[THREADS], pop_resp_valid[THREADS];
     logic pop_resp_pending[THREADS];
     logic pop_resp_ready[THREADS], pop_resp_found[THREADS];
-    PlyIndex pop_ply[THREADS], pop_resp_ply[THREADS];
+    PlyIndex pop_ply[THREADS];
     Move pop_resp_move[THREADS];
     MoveBucketIndex pop_resp_bucket[THREADS];
     logic node_init_valid[THREADS], node_init_ready[THREADS], bad_noisy_enable[THREADS];

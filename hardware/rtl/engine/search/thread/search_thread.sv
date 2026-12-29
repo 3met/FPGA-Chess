@@ -19,9 +19,9 @@ module search_thread #(
     input ZobristKey active_zobrist_key,
     input PstEvalPair active_pst_eval,
     input PieceCount active_piece_count,
-    input logic terminal_result_valid_pipe,
-    input ThreadID terminal_result_thread_pipe,
-    input EvalScore terminal_result_score_pipe,
+    input logic terminal_resp_valid,
+    input ThreadID terminal_resp_tid,
+    input EvalScore terminal_resp_score,
     input FullBoard board_update_out,
     input ZobristKey board_update_zobrist_out,
     input PstEvalPair board_update_pst_out,
@@ -47,25 +47,25 @@ module search_thread #(
     input logic move_history_update_valid,
     input logic move_history_update_ready,
     input ThreadID move_history_update_thread,
-    input logic nnue_plan_issued,
-    input logic nnue_update_done_valid,
-    input ThreadID nnue_update_done_thread,
-    input logic nnue_result_valid,
-    input ThreadID nnue_plan_thread,
+    input logic nnue_update_req_accepted,
+    input logic nnue_update_resp_valid,
+    input ThreadID nnue_update_resp_tid,
+    input logic nnue_eval_resp_valid,
+    input ThreadID nnue_update_req_tid,
     input logic tt_lookup_resp_valid,
     input TTLookupResponse tt_lookup_resp,
     input logic search_board_issue_is_null,
     input logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch,
     input logic repetition_resp_valid,
     input logic repetition_resp_is_draw,
-    input ThreadID repetition_resp_thread,
+    input ThreadID repetition_resp_tid,
     input logic [REPETITION_EPOCH_BITS-1:0] repetition_resp_epoch,
-    input logic [1:0] repetition_resp_count,
+    input logic [1:0] repetition_resp_previous_count,
     input BoardPolicyResult board_result,
     input ReturnPolicy return_decision,
     input NodePolicyResult tt_policy,
     input NodePolicyResult eval_policy,
-    input ThreadID eval_tid,
+    input ThreadID nnue_eval_resp_tid,
     input logic terminal_no_move,
     input logic search_running,
     input logic initialize_search,
@@ -80,16 +80,12 @@ module search_thread #(
     input logic req_valid,
     input EngineControllerRequest req,
     output Move search_ponder_move,
-    output NodeCountType search_thread_nodes,
     output logic search_board_inflight,
     output logic search_move_inflight,
     output logic search_generation_inflight,
     output PlyIndex search_generation_ply,
     output logic search_tt_lookup_inflight,
     output logic search_tt_response_pending,
-    output logic search_repetition_pending,
-    output logic search_repetition_done,
-    output logic search_repetition_draw,
     output logic search_repetition_seen_before,
     output logic search_tt_validation_pending,
     output logic search_tt_validation_passed,
@@ -115,8 +111,6 @@ module search_thread #(
     output SearchThreadPhase search_thread_phase,
     output EvalScore search_return_score,
     output logic search_return_valid,
-    output logic search_return_was_scout,
-    output logic search_return_was_reduced,
     output logic search_return_was_null,
     output logic search_pvs_research,
     output logic search_eval_is_stand_pat,
@@ -141,6 +135,9 @@ module search_thread #(
     output NnueSlot nnue_cached_reverses,
     output ReturnPolicy saved_return
 );
+    // Keep the repetition result until both child dependencies complete.
+    logic search_repetition_pending, search_repetition_done, search_repetition_draw;
+    NodeCountType search_thread_nodes;
     SearchThreadPhase phase_d;
     logic root_start;
     logic restart;
@@ -162,7 +159,7 @@ module search_thread #(
         .search_board, .search_board_in_check, .search_stack_top, .search_ply, .search_thread_phase,
         .search_return_was_null, .search_eval_is_futility, .move_cmd, .move_cmd_resp_direct_valid,
         .move_pop_resp_found, .nnue_plan_pending, .nnue_plan,
-        .repetition_resp_is_draw, .repetition_resp_count, .board_result,
+        .repetition_resp_is_draw, .repetition_resp_previous_count, .board_result,
         .saved_return, .tt_policy, .eval_policy, .terminal_no_move, .search_running, .iteration,
         .accepts, .phase_d, .root_start, .restart, .on_board, .on_eval, .on_direct, .on_pop,
         .on_terminal, .on_repetition, .on_update, .child_ready, .child_draw, .qsearch
@@ -174,13 +171,13 @@ module search_thread #(
     assign root_start = state == CTRL_SEARCH_ITER_START;
     assign restart = iteration.restart && iteration.tid == ID;
     assign on_board = board_complete && board_result.tid == ID;
-    assign on_eval = nnue_result_valid && eval_tid == ID;
+    assign on_eval = nnue_eval_resp_valid && nnue_eval_resp_tid == ID;
     assign on_direct = move_cmd_resp_valid && move_cmd_resp_thread == ID && !search_generation_inflight;
     assign on_pop = move_pop_resp_valid && move_pop_resp_thread == ID;
-    assign on_terminal = terminal_result_valid_pipe && terminal_result_thread_pipe == ID;
-    assign on_repetition = repetition_resp_valid && repetition_resp_thread == ID
+    assign on_terminal = terminal_resp_valid && terminal_resp_tid == ID;
+    assign on_repetition = repetition_resp_valid && repetition_resp_tid == ID
         && repetition_resp_epoch == repetition_epoch && search_repetition_pending;
-    assign on_update = nnue_update_done_valid && nnue_update_done_thread == ID;
+    assign on_update = nnue_update_resp_valid && nnue_update_resp_tid == ID;
 
     // Generation can outlive its first move read and overlap a child's probe.
     always_ff @(posedge clk) begin
@@ -227,8 +224,6 @@ module search_thread #(
             search_pending_move_bucket <= QUIET_MEDIUM_BUCKET;
             search_return_score <= EvalScore'(0);
             search_return_valid <= 1'b0;
-            search_return_was_scout <= 1'b0;
-            search_return_was_reduced <= 1'b0;
             search_return_was_null <= 1'b0;
             search_pvs_research <= 1'b0;
             search_eval_is_stand_pat <= 1'b0;
@@ -266,7 +261,7 @@ module search_thread #(
                 search_repetition_draw <= repetition_resp_is_draw;
                 if (search_tt_validation_pending) begin
                     search_tt_validation_pending <= 1'b0;
-                    if (repetition_resp_count != 0) begin
+                    if (repetition_resp_previous_count != 0) begin
                         search_stack_top.move_order_state <= MOVE_ORDER_DIRECT;
                         search_stack_top.direct_attempted <= 1'b0;
                         search_tt_validation_forced <= 1'b1;
@@ -274,7 +269,7 @@ module search_thread #(
                         search_tt_validation_passed <= 1'b1;
                         search_tt_response_pending <= 1'b1;
                     end
-                end else search_repetition_seen_before <= repetition_resp_count != 0;
+                end else search_repetition_seen_before <= repetition_resp_previous_count != 0;
             end
 
             // First launch and subsequent retries share one context initialization path.
@@ -297,8 +292,6 @@ module search_thread #(
                 search_pending_move_bucket <= QUIET_MEDIUM_BUCKET;
                 search_return_score <= EvalScore'(0);
                 search_return_valid <= 1'b0;
-                search_return_was_scout <= 1'b0;
-                search_return_was_reduced <= 1'b0;
                 search_return_was_null <= 1'b0;
                 search_pvs_research <= 1'b0;
                 search_return_ponder_move <= NULL_MOVE;
@@ -338,7 +331,7 @@ module search_thread #(
                 end
 
                 // Retire accumulator ownership separately from repetition evidence.
-                if (nnue_plan_issued && nnue_plan_thread == ID)
+                if (nnue_update_req_accepted && nnue_update_req_tid == ID)
                     nnue_plan_inflight <= 1'b1;
                 if (on_update) begin
 `ifndef SYNTHESIS
@@ -356,7 +349,7 @@ module search_thread #(
                     search_return_valid <= 1'b1;
                 end
                 if (on_terminal) begin
-                    search_return_score <= terminal_result_score_pipe;
+                    search_return_score <= terminal_resp_score;
                     search_return_valid <= 1'b1;
                 end
 
@@ -402,8 +395,6 @@ module search_thread #(
                             search_return_move <= search_stack_top.move;
                             search_return_ponder_move <= !is_null_move(search_stack_top.best_move)
                                 ? search_stack_top.best_move : search_stack_top.tt_move;
-                            search_return_was_scout <= search_stack_top.scout_search;
-                            search_return_was_reduced <= board_result.reduced;
                             search_return_was_null <= search_stack_top.entered_by_null;
                             search_node_init_done <= board_result.node.move_order_state != MOVE_ORDER_DIRECT
                                 || board_result.node.null_attempted;
@@ -512,8 +503,6 @@ module search_thread #(
 
                 // Fold each verified result once, after any uncached NNUE restore.
                 if (accepts.fold) begin
-                    search_return_was_scout <= 1'b0;
-                    search_return_was_reduced <= 1'b0;
                     search_return_was_null <= 1'b0;
                     search_return_valid <= saved_return.cutoff && !saved_return.research;
                     if (search_return_was_null) begin
@@ -637,8 +626,6 @@ module search_thread #(
                 search_tt_validation_pending <= 1'b0;
                 search_tt_validation_passed <= 1'b0;
                 search_tt_validation_forced <= 1'b0;
-                search_return_was_scout <= 1'b0;
-                search_return_was_reduced <= 1'b0;
                 search_return_was_null <= 1'b0;
                 search_pvs_research <= 1'b0;
                 history_update_pending <= 1'b0;
