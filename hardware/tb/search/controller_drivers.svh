@@ -48,6 +48,8 @@
             startup_cycles++;
         end
         check(req_ready, "controller ready after reset initialization");
+        check(to_fen(dut.active_board) == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0",
+            "reset restores the standard starting board");
         check(!startup_response_seen && !resp_valid, "startup emits no unsolicited response");
     endtask : reset_dut
 
@@ -163,23 +165,6 @@
         check(!resp.error, {label, " response has no error"});
     endtask : apply_game_move
 
-    task automatic run_perft(input logic [7:0] depth, input NodeCountType expected_nodes, input string label);
-        automatic EngineControllerRequest request = zero_request();
-        automatic time start_time = $time;
-
-        request.operation = ENGINE_CTRL_PERFT;
-        request.depth_limit = depth;
-        pulse_request(request, label);
-        wait_response(label);
-        check(!resp.error, {label, " no error"});
-        check(resp.nodes_count == expected_nodes,
-            $sformatf("%s expected nodes=%0d found=%0d", label, expected_nodes, resp.nodes_count));
-        check(resp.completed_depth == depth, {label, " completed depth"});
-        check(resp.end_reason == ENGINE_END_DEPTH_LIMIT, {label, " end reason"});
-        $display("Perft cycle profile %s: nodes=%0d cycles=%0d",
-            label, resp.nodes_count, ($time - start_time) / 10);
-    endtask : run_perft
-
     task automatic run_search_depth(input logic [7:0] depth, input string label);
         automatic EngineControllerRequest request = zero_request();
         automatic logic [39:0] generation_cycles_before;
@@ -233,17 +218,6 @@
         score = resp.score;
         nodes = resp.nodes_count;
     endtask : run_search_depth_record
-
-    task automatic run_perft_error(input logic [7:0] depth, input string label);
-        automatic EngineControllerRequest request = zero_request();
-
-        request.operation = ENGINE_CTRL_PERFT;
-        request.depth_limit = depth;
-        pulse_request(request, label);
-        wait_response(label);
-        check(resp.error, {label, " reports error"});
-        check(resp.end_reason == ENGINE_END_ERROR, {label, " end reason"});
-    endtask : run_perft_error
 
     task automatic run_search_depth_error(input logic [7:0] depth, input string label);
         automatic EngineControllerRequest request = zero_request();
@@ -325,10 +299,10 @@
     task automatic test_response_backpressure();
         automatic EngineControllerRequest request = zero_request();
         automatic EngineControllerResponse held;
-        request.operation = ENGINE_CTRL_PERFT;
+        request.operation = ENGINE_CTRL_SEARCH_DEPTH;
         request.depth_limit = 8'd0;
         resp_ready = 1'b0;
-        pulse_request(request, "held completion perft");
+        pulse_request(request, "held search completion");
         while (!resp_valid) do_clock(1);
         held = resp;
         for (int idx = 0; idx < 17; idx++) begin

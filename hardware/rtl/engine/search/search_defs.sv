@@ -8,19 +8,14 @@ package search_defs;
     typedef logic [$bits(EvalScore)-2:0] AspirationDelta;
     localparam int REPETITION_EPOCH_BITS = 4;
 
-    // Preserve explicit state widths and ordering for instrumentation.
-    typedef enum logic [4:0] {
+    // Global command and search states.
+    typedef enum logic [3:0] {
         CTRL_IDLE,
         CTRL_BOARD_ISSUE,
         CTRL_BOARD_WAIT,
         CTRL_DIRECT_DONE,
         CTRL_NEW_CLEAR_START,
         CTRL_NEW_CLEAR_WAIT,
-        CTRL_PERFT_GEN_ISSUE,
-        CTRL_PERFT_GEN_WAIT,
-        CTRL_PERFT_PUSH_WAIT = 5'd9,
-        CTRL_PERFT_REVERSE_ISSUE,
-        CTRL_PERFT_REVERSE_WAIT,
         CTRL_SEARCH_TIME_SETUP,
         CTRL_SEARCH_TIME_WAIT,
         CTRL_REPETITION_INIT,

@@ -34,7 +34,7 @@ module engine_command_layer #(
     localparam logic [5:0] RESULT_BASE = 6'd48;
 
     typedef enum logic [2:0] {
-        RESP_NONE, RESP_STATUS, RESP_ACK, RESP_SEARCH, RESP_PERFT,
+        RESP_NONE, RESP_STATUS, RESP_ACK, RESP_SEARCH,
         RESP_DEBUG, RESP_ERROR, RESP_BUILD_INFO
     } ResponseKind;
 
@@ -79,7 +79,6 @@ module engine_command_layer #(
             ENGINE_CMD_GET_SEARCH_RESULT: return 1'b1;
             ENGINE_CMD_GET_DEBUG_STAT: return 1'b1;
             ENGINE_CMD_GET_BUILD_INFO: return 1'b1;
-            ENGINE_CMD_PERFT: return 1'b1;
             default: return 1'b0;
         endcase
     endfunction : command_known
@@ -93,7 +92,6 @@ module engine_command_layer #(
             ENGINE_CMD_SEARCH_FIXED_TIME: return 6'd6;
             ENGINE_CMD_SEARCH_ON_CLOCK:   return 6'd11;
             ENGINE_CMD_SEARCH_NODES:      return 6'd5;
-            ENGINE_CMD_PERFT:             return 6'd1;
             ENGINE_CMD_GET_DEBUG_STAT:    return 6'd1;
             default:                      return 6'd0;
         endcase
@@ -105,7 +103,6 @@ module engine_command_layer #(
             RESP_STATUS: return 4'd4;
             RESP_ACK:    return 4'd2;
             RESP_SEARCH: return ENGINE_SEARCH_RESPONSE_BYTES;
-            RESP_PERFT:  return 4'd7;
             RESP_DEBUG:  return 4'd7;
             RESP_ERROR:  return 4'd3;
             RESP_BUILD_INFO: return 4'd15;
@@ -119,7 +116,6 @@ module engine_command_layer #(
             RESP_STATUS: return ENGINE_RESP_STATUS;
             RESP_ACK:    return ENGINE_RESP_ACK;
             RESP_SEARCH: return ENGINE_RESP_SEARCH_RESULT;
-            RESP_PERFT:  return ENGINE_RESP_PERFT_RESULT;
             RESP_DEBUG:  return ENGINE_RESP_DEBUG_STAT;
             RESP_ERROR:  return ENGINE_RESP_ERROR;
             RESP_BUILD_INFO: return ENGINE_RESP_BUILD_INFO;
@@ -209,7 +205,6 @@ module engine_command_layer #(
             CMD_OUTPUT_READ: begin
                 ram_read = 1'b1;
                 ram_address = RESULT_BASE + {2'b0, response_index} - 6'd1;
-                if (response_kind == RESP_PERFT) ram_address = ram_address + 6'd4;
             end
             default: begin end
         endcase
@@ -259,8 +254,8 @@ module engine_command_layer #(
                     search_req.board_op = BOARD_COMMIT_MOVE_OP;
                     search_req.move = Move'({operands[13:8], operands[7:2], operands[1:0]});
                 end
-                ENGINE_CMD_SEARCH_DEPTH, ENGINE_CMD_PERFT: begin
-                    search_req.operation = curr_opcode == ENGINE_CMD_PERFT ? ENGINE_CTRL_PERFT : ENGINE_CTRL_SEARCH_DEPTH;
+                ENGINE_CMD_SEARCH_DEPTH: begin
+                    search_req.operation = ENGINE_CTRL_SEARCH_DEPTH;
                     search_req.depth_limit = operands[7:0];
                 end
                 ENGINE_CMD_SEARCH_FIXED_TIME: begin
@@ -313,9 +308,9 @@ module engine_command_layer #(
             endcase
             RESP_ACK: tx_data = {4'b0, response_status};
             RESP_ERROR: tx_data = response_index == 4'd1 ? {5'b0, response_error} : {4'b0, response_status};
-            RESP_SEARCH, RESP_PERFT: begin
+            RESP_SEARCH: begin
                 tx_data = result_valid ? ram_q : 8'd0;
-                if (response_kind == RESP_SEARCH && response_index == 4'd11 && result_error)
+                if (response_index == 4'd11 && result_error)
                     tx_data = ENGINE_END_ERROR;
             end
             RESP_DEBUG: unique case (response_index)
@@ -440,8 +435,7 @@ module engine_command_layer #(
                         debug_stat_address_reg <= operands[15:8];
                         start_response(RESP_DEBUG, error_code, 1'b0);
                     end else begin
-                        request_response_kind <= curr_opcode == ENGINE_CMD_MAKE_MOVE ? RESP_ACK
-                            : curr_opcode == ENGINE_CMD_PERFT ? RESP_PERFT : RESP_SEARCH;
+                        request_response_kind <= curr_opcode == ENGINE_CMD_MAKE_MOVE ? RESP_ACK : RESP_SEARCH;
                         state <= CMD_ISSUE_REQUEST;
                     end
                 end else begin
@@ -456,7 +450,7 @@ module engine_command_layer #(
             end
             CMD_BOARD_WAIT: if (search_resp_valid) finish_board_update();
             CMD_ISSUE_REQUEST: if (search_req_ready) begin
-                search_active <= request_response_kind == RESP_SEARCH || request_response_kind == RESP_PERFT;
+                search_active <= request_response_kind == RESP_SEARCH;
                 if (curr_opcode == ENGINE_CMD_NEW_GAME) begin
                     error_code <= '0;
                     result_valid <= 1'b0;

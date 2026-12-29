@@ -121,7 +121,7 @@ class ProtocolEncodingTests(unittest.TestCase):
         """Every response type must consume exactly its documented wire frame."""
         frames = (
             "80010000", "8101", "82700cf0ff050403020105019034",
-            "83050403020103", "84120504030201", "85efcdab896745230103005a620218",
+            "84120504030201", "85efcdab896745230103005a620218",
             "ff0109",
         )
         for encoded in frames:

@@ -1,4 +1,4 @@
-// Select owners and format independent requests, including perft and fast move forwarding.
+// Select owners and format independent requests, including fast move forwarding.
 import chess_defs::*;
 import engine_types::*;
 import chess_helpers::*;
@@ -19,16 +19,13 @@ module search_scheduler #(
     input SearchControllerState state,
     input logic search_running,
 
-    // Active command and perft
+    // Active command
     input EngineControllerRequest active_req,
     input FullBoard active_board,
     input ZobristKey active_zobrist_key,
     input PstEvalPair active_pst_eval,
     input PieceCount active_piece_count,
     input logic [6:0] new_setup_index,
-    output logic perft_move_request_accepted,
-    output logic perft_move_response_valid,
-    output logic perft_move_found,
 
     // Thread requests and live positions
     input ThreadActions actions[THREAD_COUNT],
@@ -96,8 +93,6 @@ module search_scheduler #(
     output logic move_quiet_cmd_in_check,
     output logic move_quiet_cmd_suppress_valid,
     output Move move_quiet_cmd_suppress_move,
-    input logic move_quiet_resp_valid,
-    input ThreadID move_quiet_resp_thread,
 
     // Per-thread move storage
     input logic search_node_init_pending[THREAD_COUNT],
@@ -115,14 +110,12 @@ module search_scheduler #(
     input Move move_pop_resp_move_vec[THREAD_COUNT],
     input MoveBucketIndex move_pop_resp_bucket_vec[THREAD_COUNT],
 
-    // Shared pop response and perft reader
+    // Shared pop response
     output logic move_pop_resp_valid,
     output ThreadID move_pop_resp_thread,
     output logic move_pop_resp_found,
     output Move move_pop_resp_move,
     output MoveBucketIndex move_pop_resp_bucket,
-    output logic move_pop_valid,
-    output logic move_pop_ready,
 
     // Pending history updates
     input logic history_update_pending[0:THREAD_COUNT-1],
@@ -217,7 +210,6 @@ module search_scheduler #(
     logic [THREAD_COUNT-1:0] search_tt_response_mask;
     logic [THREAD_COUNT-1:0] search_null_mask;
     logic [THREAD_COUNT-1:0] search_terminal_mask;
-    ThreadID move_pop_thread;
     PlyIndex move_pop_resp_ply;
     logic move_pop_response_pending;
     logic [THREAD_COUNT-1:0] move_pop_response_mask;
@@ -618,8 +610,7 @@ module search_scheduler #(
         board_update_ply = PlyIndex'(0);
 
         // Command ownership is registered before the first operation. Select
-        // wide payloads from that stable ownership, outside live admission and
-        // perft response decoding; idle operations cannot publish the payload.
+        // wide payloads from that stable ownership, outside live admission.
         if (is_search_operation(active_req.operation)) begin
             board_update_in = search_board[search_board_issue_thread];
             board_update_zobrist_in = search_zobrist_key[search_board_issue_thread];
@@ -630,15 +621,6 @@ module search_scheduler #(
                 ? move_board_bypass_move
                 : |search_board_mask
                 ? search_pending_move[search_board_work_thread] : NULL_MOVE;
-        end else if (active_req.operation == ENGINE_CTRL_PERFT) begin
-            // Perft borrows context zero without owning a duplicate position.
-            board_update_in = search_board[0];
-            board_update_zobrist_in = search_zobrist_key[0];
-            board_update_pst_in = search_pst_eval[0];
-            board_update_piece_count_in = search_piece_count[0];
-            board_update_ply = search_ply[0];
-            board_update_move = move_pop_response_pending && move_pop_resp_found
-                ? move_pop_resp_move : search_pending_move[0];
         end else if (active_req.operation == ENGINE_CTRL_NEW_GAME) begin
             board_update_move = setup_req_comb.move;
             board_update_set_data = setup_req_comb.board_wr_data;
@@ -651,10 +633,6 @@ module search_scheduler #(
             end else begin
                 board_update_op = active_req.board_op;
             end
-        end else if (state == CTRL_PERFT_GEN_WAIT && perft_move_found) begin
-            board_update_op = BOARD_PUSH_MOVE_OP;
-        end else if (state == CTRL_PERFT_REVERSE_ISSUE) begin
-            board_update_op = BOARD_REVERSE_MOVE_OP;
         end else if (search_running) begin
             // Select wide context independently of admission. Only the narrow
             // operation needs validity; idle payloads cannot publish a result.
@@ -667,17 +645,7 @@ module search_scheduler #(
         end
     end
 
-    // Perft uses thread zero and waits for one generation or pop response at a time.
-    assign perft_move_request_accepted = (move_cmd_valid && move_cmd_ready)
-        || (move_quiet_cmd_valid && move_quiet_cmd_ready)
-        || (move_pop_valid && move_pop_ready);
-    assign perft_move_response_valid = (move_cmd_resp_valid && move_cmd_resp_thread == ThreadID'(0))
-        || (move_quiet_resp_valid && move_quiet_resp_thread == ThreadID'(0))
-        || (move_pop_resp_valid && move_pop_resp_thread == ThreadID'(0));
-    assign perft_move_found = move_pop_resp_valid && move_pop_resp_thread == ThreadID'(0)
-        && move_pop_resp_found;
-
-    // Move-generation commands and perft bucket pops.
+    // Move-generation commands.
     always_comb begin
         move_cmd_valid = 1'b0;
         move_cmd = MOVE_GEN_GENERATE_NOISY;
@@ -696,36 +664,7 @@ module search_scheduler #(
         move_quiet_cmd_in_check = search_board_in_check[search_quiet_issue_thread];
         move_quiet_cmd_suppress_valid = 1'b0;
         move_quiet_cmd_suppress_move = NULL_MOVE;
-        move_pop_valid = 1'b0;
-        // Shared pop continuations select only a thread; each reader uses its
-        // locally owned ply without a command-selection mux.
-        move_pop_thread = search_move_issue_thread;
-        if (state == CTRL_PERFT_GEN_ISSUE) begin
-            move_cmd_thread = ThreadID'(0);
-            move_cmd_ply = search_ply[0];
-            move_cmd_board = search_board[0];
-            move_cmd_in_check = search_board_in_check[0];
-            move_pop_thread = ThreadID'(0);
-            // Move-order states have distinct encodings.
-            unique case (search_stack_top[0].move_order_state)
-                MOVE_ORDER_GENERATE_NOISY: begin
-                    move_cmd = MOVE_GEN_GENERATE_NOISY;
-                    move_cmd_valid = 1'b1;
-                end
-                MOVE_ORDER_GENERATE_QUIET: begin
-                    move_quiet_cmd_valid = 1'b1;
-                    move_quiet_cmd_thread = ThreadID'(0);
-                    move_quiet_cmd_ply = search_ply[0];
-                    move_quiet_cmd_board = search_board[0];
-                    move_quiet_cmd_in_check = search_board_in_check[0];
-                end
-                MOVE_ORDER_GOOD_NOISY, MOVE_ORDER_QUIET,
-                MOVE_ORDER_BAD_NOISY, MOVE_ORDER_LOW_QUIET: begin
-                    move_pop_valid = 1'b1;
-                end
-                default: begin end
-            endcase
-        end else if (search_move_issue_valid) begin
+        if (search_move_issue_valid) begin
             move_cmd_suppress_valid = search_stack_top[search_move_issue_thread].direct_attempted;
             move_cmd_suppress_move = search_stack_top[search_move_issue_thread].tt_move;
             move_cmd_valid = 1'b1;
@@ -811,8 +750,6 @@ module search_scheduler #(
         tt_store_req = local_stores[search_tt_store_issue_thread];
     end
 
-    assign move_pop_ready = move_pop_ready_vec[move_pop_thread];
-
     // Independent bucket readers and move-storage initialization.
     always_comb begin
         // Each search thread can launch a bucket pop independently. The
@@ -827,12 +764,7 @@ module search_scheduler #(
                 move_node_init_ply[tid] = search_ply[tid];
             end
             move_pop_valid_vec[tid] = search_running && actions[tid].pop;
-            // Every pop addresses its own thread's current ply, including shared
-            // perft; keep command selection out of this payload.
             move_pop_ply_vec[tid] = search_ply[tid];
-            if (move_pop_valid && move_pop_thread == ThreadID'(tid)) begin
-                move_pop_valid_vec[tid] = 1'b1;
-            end
             move_pop_resp_ready_vec[tid] = move_pop_resp_valid
                 && move_pop_response_thread == ThreadID'(tid);
         end

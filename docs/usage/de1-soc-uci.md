@@ -55,7 +55,7 @@ The port may instead be set through `FPGA_CHESS_PORT`. When neither an argument 
 
 The `uci` handshake is hardware-independent and advertises `Ponder` and `Move Overhead`. Overhead is subtracted from fixed-time and clock-search deadlines. The first `isready` connects, resets the protocol, waits for initialization, and starts a new game. Connection settings use `--port`, `FPGA_CHESS_PORT`, and `--baud`.
 
-The host reads the search stack depth from the connected FPGA. The root occupies one slot, so the maximum `go depth` is the reported capacity minus one. The host handles the first ply of `go perft` locally, allowing one more ply. After perft, a reset, or a reconnect, the host restores the position and move history before the next search. Use `debug sync` to force a full replay.
+The host reads the search stack depth from the connected FPGA. The root occupies one slot, so the maximum `go depth` is the reported capacity minus one. After a reset or reconnect, the host restores the position and move history before the next search. Use `debug sync` to force a full replay.
 
 `go ponder` searches the speculative position to the hardware depth ceiling without spending the normal clock budget. A `ponderhit` restarts an active search with the saved limit and a warm transposition table, or releases an already completed result. Stopping speculation before a legal result exists produces an empty completion. Completed searches select legal moves even when the root qualifies for a draw.
 

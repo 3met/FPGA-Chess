@@ -38,15 +38,12 @@ Kill stops an active search and produces one Status response after the controlle
 | `0x11` | Search fixed time | `movetime`, `move_overhead`; two `TimeType` values, 6 bytes total | Search result when complete. |
 | `0x12` | Search on clock | Side-to-move remaining time and increment, unsigned 16-bit `movestogo`, and `move_overhead`; 11 bytes total | Search result when complete. |
 | `0x13` | Search nodes | `NodeCountType`, 5 bytes | Search result when complete. |
-| `0x14` | Perft | Depth, 1 byte | Perft result when complete. |
 | `0x1f` | Kill | None | Status response after search is stopped. |
 | `0x20` | Get search result | None | Most recent search result. |
 | `0x21` | Get debug statistic | Statistic address, 1 byte | Debug statistic response. |
 | `0x22` | Get build information | None | Build information response. |
 
 The command payload encodings are defined in [binary-encoding.md](binary-encoding.md).
-
-Perft is a supported hardware command in the engine/controller protocol and is enabled in every RTL target.
 
 `Set board` replaces the active position atomically.
 
@@ -73,7 +70,6 @@ Every response starts with a response-type byte followed by a fixed-size payload
 | `0x80` | Status | Status byte, error byte, active operation byte. |
 | `0x81` | Ack | Status byte. |
 | `0x82` | Search result | Best move, score, node count, completed depth, end reason, and predicted reply. |
-| `0x83` | Perft result | Node count and completed depth. |
 | `0x84` | Debug statistic | Requested address followed by an unsigned 40-bit little-endian value. |
 | `0x85` | Build information | Build ID, search-thread count, engine clock frequency, and search stack depth. |
 | `0xff` | Error | Error byte and status byte. |
@@ -113,7 +109,7 @@ Search result payload:
 | End reason | 1 byte | `0` normal, `1` depth limit, `2` time limit, `3` node limit, `4` killed, `5` error. |
 | Ponder move | 2 bytes | `Move` containing the second move of the completed primary-thread PV, or the null move when unavailable. |
 
-Search and perft both replace the cached result. Board setup, make-move, and metadata commands preserve it. Reset and New Game clear it.
+Search replaces the cached result. Board setup, make-move, and metadata commands preserve it. Reset and New Game clear it.
 
 Kill retains the best completed iteration and any associated predicted reply in the cached search result. If no iteration completed, it may retain a legal root move from partial work and omits the predicted reply when none is safely associated with that move.
 

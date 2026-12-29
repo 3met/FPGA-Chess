@@ -35,9 +35,10 @@ python -m tools.hardware_build list
 python -m tools.hardware_build validate
 ```
 
-Run generated-data checks, Python tests, and all RTL simulations:
+Install the move verification dependency and run generated-data checks, Python tests, and all RTL simulations.
 
 ```text
+python -m pip install python-chess
 python -m tools.hardware_build check
 ```
 
@@ -55,7 +56,7 @@ Run a specific RTL test:
 python -m tools.hardware_build test --name <test-name>
 ```
 
-Python 3.10 or newer is required. RTL tests use Verilator or ModelSim/Questa; `compile` requires ModelSim/Questa. The Python build CLI itself uses only the standard library and supports Windows and Linux. See [tool requirements and options](docs/development/build-test-synthesis.md) for setup.
+Python 3.10 or newer is required. RTL tests use Verilator or ModelSim/Questa; `compile` requires ModelSim/Questa. The build CLI supports Windows and Linux. The [simulation-only perft bench](docs/development/build-test-synthesis.md#verify-move-generation) uses python-chess. See [tool requirements and options](docs/development/build-test-synthesis.md) for setup.
 
 ## Synthesis and Hardware
 
@@ -99,4 +100,4 @@ When `--port` is omitted, the host uses `FPGA_CHESS_PORT` or attempts to identif
 
 See [Engine Runtime Profiling](docs/development/engine-profiling.md) for simulation measurements, [Evaluation Tuning](docs/development/evaluation-tuning.md) for training and parameter export, [Stockfish Benchmark](docs/development/stockfish-benchmark.md) for hardware matches, and [Search-Parameter Tuning](docs/development/search-parameter-tuning.md) for automated policy experiments.
 
-`python -m tests.live_fpga` runs timing, repetition, fifty-move rule, and perft checks against a connected FPGA. This hardware-dependent command is not part of the normal `check` workflow. It accepts `--port <serial-port>`; when it is omitted, the host uses `FPGA_CHESS_PORT` or USB-UART auto-detection.
+`python -m tests.live_fpga` runs timing, repetition, and fifty-move rule checks against a connected FPGA. This hardware-dependent command is not part of the normal `check` workflow. It accepts `--port <serial-port>`; when it is omitted, the host uses `FPGA_CHESS_PORT` or USB-UART auto-detection.

@@ -26,7 +26,6 @@ module search_thread #(
     input ZobristKey board_update_zobrist_out,
     input PstEvalPair board_update_pst_out,
     input PieceCount board_update_piece_count_out,
-    input logic board_update_side_in_check,
     input MoveGenCommand move_cmd,
     input Move move_cmd_suppress_move,
     input logic move_cmd_resp_valid,
@@ -69,8 +68,6 @@ module search_thread #(
     input ThreadID eval_tid,
     input logic terminal_no_move,
     input logic search_running,
-    input logic perft_push,
-    input logic perft_reverse,
     input logic initialize_search,
     input logic tt_rfp_eligible,
     input logic tt_null_eligible,
@@ -278,52 +275,6 @@ module search_thread #(
                         search_tt_response_pending <= 1'b1;
                     end
                 end else search_repetition_seen_before <= repetition_resp_count != 0;
-            end
-
-            // Perft borrows the primary context without modifying its accumulator.
-            if (THREAD_ID == 0) begin
-                if (state == CTRL_IDLE && req_valid && req.operation == ENGINE_CTRL_PERFT) begin
-                    search_board <= active_board;
-                    search_board_in_check <= active_board_in_check;
-                    search_zobrist_key <= active_zobrist_key;
-                    search_pst_eval <= active_pst_eval;
-                    search_piece_count <= active_piece_count;
-                    search_ply <= '0;
-                    search_stack_top <= empty_search_stack_entry();
-                    search_stack_top.move_order_state <= MOVE_ORDER_GENERATE_NOISY;
-                    search_pending_move <= NULL_MOVE;
-                end
-                if (state == CTRL_PERFT_GEN_WAIT) begin
-                    if (move_cmd_resp_valid) search_stack_top.move_order_state <= MOVE_ORDER_GOOD_NOISY;
-                    else if (move_quiet_resp_valid) search_stack_top.move_order_state <= MOVE_ORDER_QUIET;
-                    else if (on_pop && move_pop_resp_found) search_pending_move <= move_pop_resp_move;
-                    else if (on_pop) begin
-                        // Move-order state comparisons select distinct enum values.
-                        unique case (1'b1)
-                            (search_stack_top.move_order_state == MOVE_ORDER_GOOD_NOISY):
-                                search_stack_top.move_order_state <= MOVE_ORDER_GENERATE_QUIET;
-                            (search_stack_top.move_order_state == MOVE_ORDER_QUIET):
-                                search_stack_top.move_order_state <= MOVE_ORDER_BAD_NOISY;
-                            (search_stack_top.move_order_state == MOVE_ORDER_BAD_NOISY):
-                                search_stack_top.move_order_state <= MOVE_ORDER_LOW_QUIET;
-                            default:
-                                search_stack_top.move_order_state <= MOVE_ORDER_DONE;
-                        endcase
-                    end
-                end
-                if (perft_push || perft_reverse) begin
-                    search_board <= board_update_out;
-                    search_board_in_check <= board_update_side_in_check;
-                    search_zobrist_key <= board_update_zobrist_out;
-                    search_pst_eval <= board_update_pst_out;
-                    search_piece_count <= board_update_piece_count_out;
-
-                    search_ply <= perft_push ? search_ply + PlyIndex'(1) : search_ply - PlyIndex'(1);
-                    if (perft_push) begin
-                        search_stack_top <= empty_search_stack_entry();
-                        search_stack_top.move_order_state <= MOVE_ORDER_GENERATE_NOISY;
-                    end else search_stack_top <= board_result.node;
-                end
             end
 
             // First launch and subsequent retries share one context initialization path.

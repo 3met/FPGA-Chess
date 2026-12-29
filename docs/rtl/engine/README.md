@@ -6,7 +6,7 @@ The engine accepts host commands over a ready/valid byte stream and returns resp
 | --- | --- |
 | [engine.sv](../../../hardware/rtl/engine/engine.sv) | Connects the transport byte streams, command layer, search, and external TT memory interface. |
 | [engine_command_layer.sv](../../../hardware/rtl/engine/engine_command_layer.sv) | Parses bytes into typed requests and serializes responses. |
-| [search.sv](../../../hardware/rtl/engine/search/search.sv) | Applies board commands and coordinates search, perft, and the shared pipelines. |
+| [search.sv](../../../hardware/rtl/engine/search/search.sv) | Applies board commands and coordinates search and the shared pipelines. |
 
 The [search controller](search/README.md) owns the active position and the [shared pipelines](pipelines/README.md) execute work for its threads.
 

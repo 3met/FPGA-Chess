@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from software.engine.protocol import (
     STARTPOS_FEN,
     ProtocolError,
-    cmd_perft,
     cmd_search_depth,
     cmd_search_fixed_time,
     cmd_search_nodes,
@@ -31,7 +30,6 @@ GO_VALUE_KEYS = frozenset({
     "mate",
     "movetime",
     "infinite",
-    "perft",
 })
 
 
@@ -40,7 +38,6 @@ class ParsedGoCommand:
     """Encoded FPGA search request plus UCI handling metadata."""
 
     command: bytes
-    is_perft: bool
     wait_for_stop: bool
     is_ponder: bool
     resume_command: bytes | None
@@ -135,6 +132,8 @@ def parse_go_command(
 ) -> ParsedGoCommand:
     """Parse UCI go arguments and encode the supported FPGA operation."""
     values = _go_values(args)
+    if args and not values:
+        raise ProtocolError("no recognized go arguments")
     is_ponder = "ponder" in values
     wait_for_stop = "infinite" in values and not is_ponder
     warnings = []
@@ -143,10 +142,6 @@ def parse_go_command(
     if "mate" in values:
         warnings.append("mate constraints are ignored")
 
-    # Divide enumerates root moves locally. Only depth - 1 goes to hardware.
-    if "perft" in values:
-        command = cmd_perft(parse_depth(values["perft"], "perft", max_depth + 1))
-        return ParsedGoCommand(command, True, False, False, None, tuple(warnings))
     if "depth" in values:
         command = cmd_search_depth(parse_depth(values["depth"], "depth", max_depth))
     elif "movetime" in values:
@@ -173,9 +168,8 @@ def parse_go_command(
         return ParsedGoCommand(
             cmd_search_depth(max_depth),
             False,
-            False,
             True,
             command,
             tuple(warnings),
         )
-    return ParsedGoCommand(command, False, wait_for_stop, False, None, tuple(warnings))
+    return ParsedGoCommand(command, wait_for_stop, False, None, tuple(warnings))

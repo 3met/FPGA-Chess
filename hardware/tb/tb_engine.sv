@@ -387,12 +387,12 @@ module tb_engine;
 
     endtask : test_set_board_and_moves
 
-    task automatic test_search_and_perft();
+    task automatic test_search();
         automatic EngineControllerRequest captured;
         automatic Move best_move;
         automatic Move ponder_move;
 
-        $display("=== engine search/perft tests ===");
+        $display("=== engine search tests ===");
         best_move = make_move(Position'('d12), Position'('d28), PROMO_QUEEN);
         ponder_move = make_move(Position'('d52), Position'('d36), PROMO_QUEEN);
 
@@ -443,22 +443,7 @@ module tb_engine;
         expect_byte(ENGINE_END_DEPTH_LIMIT, "cached search end reason");
         expect_byte(8'h90, "cached search ponder move byte 0");
         expect_byte(8'h34, "cached search ponder move byte 1");
-
-        send_byte(ENGINE_CMD_PERFT);
-        send_byte(8'd3);
-        accept_request(captured);
-        check(captured.operation == ENGINE_CTRL_PERFT, "perft request op");
-        check(captured.depth_limit == 8'd3, "perft depth limit");
-        do_clock(1);
-        send_mock_response(best_move, EvalScore'(0), NodeCountType'(40'h0000_0000_2a), 8'd3, ENGINE_END_DEPTH_LIMIT, NULL_MOVE);
-        expect_byte(ENGINE_RESP_PERFT_RESULT, "perft response type");
-        expect_byte(8'h2a, "perft nodes byte 0");
-        expect_byte(8'h00, "perft nodes byte 1");
-        expect_byte(8'h00, "perft nodes byte 2");
-        expect_byte(8'h00, "perft nodes byte 3");
-        expect_byte(8'h00, "perft nodes byte 4");
-        expect_byte(8'h03, "perft completed depth");
-    endtask : test_search_and_perft
+    endtask : test_search
 
     task automatic test_search_limit_payloads();
         automatic EngineControllerRequest captured;
@@ -701,7 +686,7 @@ module tb_engine;
         reset_dut();
         test_status_and_errors();
         test_set_board_and_moves();
-        test_search_and_perft();
+        test_search();
         test_search_limit_payloads();
         test_kill_and_active_reject();
         test_stop_completion_race();

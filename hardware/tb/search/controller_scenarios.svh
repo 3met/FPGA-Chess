@@ -16,7 +16,7 @@
         check(during_nnue_write ? dut.nnue_pipeline.nnue_evaluator.state_write_enable : dut.search_board_inflight[0],
             "reset interrupts the selected board/NNUE operation");
         reset_dut();
-        run_perft(8'd2, NodeCountType'(400), "reset during search restores startpos");
+        run_search_depth(8'd1, "reset during search restores startpos");
     endtask : reset_active_search
 
     // Kill on a reverse issue edge must suppress both the operation and its
@@ -531,34 +531,6 @@
         check(!resp.error && resp.completed_depth == 1, "next search rebuilds and finishes");
     endtask : stop_during_root_setup
 
-    // Exercise cancellation while perft is borrowing the primary board.
-    task automatic kill_active_perft(input string label);
-        automatic EngineControllerRequest request = zero_request();
-        automatic EngineControllerRequest kill_request = zero_request();
-        automatic int cycles = 0;
-
-        request.operation = ENGINE_CTRL_PERFT;
-        request.depth_limit = 8'd4;
-        pulse_request(request, {label, " start"});
-        while (dut.search_ply[0] == 0 && cycles < 200000) begin
-            do_clock(1);
-            cycles++;
-        end
-        check(cycles < 200000, {label, " entered a child"});
-
-        kill_request.operation = ENGINE_CTRL_KILL;
-        req = kill_request;
-        req_valid = 1'b1;
-        #1;
-        check(req_ready, {label, " kill accepted while active"});
-        do_clock(1);
-        req_valid = 1'b0;
-        req = zero_request();
-        wait_response(label);
-        check(!resp.error, {label, " kill no error"});
-        check(resp.end_reason == ENGINE_END_KILLED, {label, " killed end reason"});
-    endtask : kill_active_perft
-
     // Hold an accepted probe through Kill and reuse its thread on another board.
     task automatic kill_and_restart_with_pending_tt();
         automatic EngineControllerRequest request = zero_request();
@@ -861,7 +833,7 @@
         aspiration_window_seen = 1'b0;
         request.operation = ENGINE_CTRL_SEARCH_NODES;
         // Complete at least one iteration, then stop under a hard node budget
-        // to exercise aspiration without relying on perft-like node accounting.
+        // to exercise aspiration without relying on exhaustive node accounting.
         request.node_limit = NodeCountType'(1000);
         pulse_request(request, label);
         wait_response(label);

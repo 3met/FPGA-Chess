@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 
 from tests.live_fpga.positions import (
     FIFTY_MOVE_CASES,
-    PERFT_POSITIONS,
     REPETITION_CASES,
     SANITY_POSITIONS,
 )
@@ -30,7 +29,7 @@ from software.engine.uci_commands import DEFAULT_MOVE_OVERHEAD_MS
 class LiveFPGAPositionTests(unittest.TestCase):
     def test_position_suites_have_unique_encodable_cases(self):
         """Keep fixture validation available even without the optional chess library."""
-        for suite, positions in (("perft", PERFT_POSITIONS), ("sanity", SANITY_POSITIONS),
+        for suite, positions in (("sanity", SANITY_POSITIONS),
                                  ("fifty_move", FIFTY_MOVE_CASES)):
             names, keys = set(), set()
             self.assertTrue(positions, suite)
@@ -39,21 +38,18 @@ class LiveFPGAPositionTests(unittest.TestCase):
                     self.assertTrue(case.name)
                     self.assertNotIn(case.name, names)
                     names.add(case.name)
-                    key = (case.fen, case.depth) if suite == "perft" else case.fen
+                    key = case.fen
                     self.assertNotIn(key, keys)
                     keys.add(key)
                     self.assertEqual(len(encode_fen(case.fen)), FULL_BOARD_BYTES)
-                    if suite == "perft":
-                        self.assertGreaterEqual(case.depth, 0)
-                        self.assertGreaterEqual(case.nodes, 0)
-                    elif suite == "sanity":
+                    if suite == "sanity":
                         self.assertEqual(len(case.fen.split()), 6)
 
     @unittest.skipUnless(importlib.util.find_spec("chess"), "python-chess is required for position validation")
-    def test_perft_and_sanity_positions_are_legal(self):
+    def test_sanity_positions_are_legal(self):
         import chess
 
-        for case in (*PERFT_POSITIONS, *SANITY_POSITIONS):
+        for case in SANITY_POSITIONS:
             with self.subTest(case=case.name):
                 board = chess.Board(case.fen)
                 self.assertTrue(board.is_valid(), f"invalid position status: {board.status()}")
@@ -189,19 +185,12 @@ class SanitySuiteTests(unittest.TestCase):
 
 
 class LiveFPGACliTests(unittest.TestCase):
-    def test_default_runs_both_suites_and_reports_either_failure(self):
-        for sanity_status, perft_status in ((0, 0), (1, 0), (0, 1), (1, 1)):
-            with self.subTest(sanity=sanity_status, perft=perft_status), \
-                    patch("tests.live_fpga.cli.run_sanity", return_value=sanity_status) as sanity, \
-                    patch("tests.live_fpga.cli.run_perft", return_value=perft_status) as perft:
-                self.assertEqual(main([]), int(bool(sanity_status or perft_status)))
+    def test_default_reports_sanity_failure(self):
+        with patch("tests.live_fpga.cli.run_sanity", return_value=1):
+            self.assertEqual(main([]), 1)
 
-            sanity.assert_called_once()
-            perft.assert_called_once_with(*sanity.call_args.args[1:])
-
-    def test_options_apply_to_both_suites(self):
-        with patch("tests.live_fpga.cli.run_sanity", return_value=0) as sanity, \
-                patch("tests.live_fpga.cli.run_perft", return_value=0) as perft:
+    def test_options_apply_to_sanity(self):
+        with patch("tests.live_fpga.cli.run_sanity", return_value=0) as sanity:
             status = main([
                 "--depth", "12", "--port", "COM5", "--startup-timeout", "7",
                 "--search-timeout", "45", "--verbose",
@@ -209,7 +198,6 @@ class LiveFPGACliTests(unittest.TestCase):
 
         self.assertEqual(status, 0)
         sanity.assert_called_once_with(12, 7.0, 45.0, True, "COM5")
-        perft.assert_called_once_with(7.0, 45.0, True, "COM5")
 
 
 @unittest.skipUnless(importlib.util.find_spec("chess"), "python-chess is required for move validation")

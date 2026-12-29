@@ -85,8 +85,6 @@ module search #(
     PieceCount active_piece_count;
     logic [6:0] new_setup_index;
 
-    // Perft borrows search context zero and tracks whether each ply starts a node.
-
     // Per-thread search context and shared-pipeline bookkeeping.
     Move search_ponder_move[0:THREAD_COUNT-1];
     NodeCountType search_thread_nodes[0:THREAD_COUNT-1];
@@ -229,8 +227,6 @@ module search #(
     logic move_quiet_resp_valid;
     ThreadID move_quiet_resp_thread;
     PlyIndex move_quiet_resp_ply;
-    logic move_pop_valid;
-    logic move_pop_ready;
     logic move_pop_resp_valid;
     ThreadID move_pop_resp_thread;
     logic move_pop_resp_found;
@@ -360,8 +356,6 @@ module search #(
     logic search_running;
     logic root_setup_complete;
     logic primary_root_improved;
-    logic perft_move_request_accepted, perft_move_response_valid, perft_move_found;
-    logic perft_push, perft_reverse;
     logic initialize_search;
     logic tt_rfp_eligible, tt_null_eligible, tt_history_required;
     IterationResult iteration;
@@ -462,14 +456,10 @@ module search #(
         .interrupt_search,
         .active_board, .active_board_in_check, .active_zobrist_key, .active_pst_eval,
         .active_piece_count, .new_setup_index, .board_update_out, .board_update_zobrist_out,
-        .board_update_pst_out, .board_update_piece_count_out, .board_update_mover_in_check,
+        .board_update_pst_out, .board_update_piece_count_out,
         .board_update_side_in_check, .board_complete, .board_result,
-        .primary_ply(search_ply[0]),
         .primary_pvs_research(search_pvs_research[0]), .primary_root_improved,
         .primary_single_legal_move(search_stack_top[0].legal_move_count == 8'd1),
-        .perft_moves_done(search_stack_top[0].move_order_state == MOVE_ORDER_DONE),
-        .perft_move_request_accepted, .perft_move_response_valid, .perft_move_found, .perft_push,
-        .perft_reverse,
         .iteration, .completed_entry, .search_max_depth,
         .search_completed_best_move, .soft_limit_reached, .time_management_done,
         .allow_partial, .result_busy, .result_valid, .result,
@@ -499,7 +489,7 @@ module search #(
     );
 
     board_pipeline board_pipeline (
-        .state, .active_req, .search_board_tag_valid_pipe, .search_board_tag_pipe,
+        .state, .search_board_tag_valid_pipe, .search_board_tag_pipe,
         .depth_ctx, .window_ctx, .commit_ctx,
         .board_update_op, .board_update_in, .board_update_zobrist_in, .board_update_pst_in,
         .board_update_piece_count_in, .board_update_move, .board_update_set_data,
@@ -509,16 +499,15 @@ module search #(
         .repetition_line_write_valid, .repetition_req_valid, .repetition_line_write_thread,
         .repetition_req_thread, .repetition_line_write_ply, .repetition_req_ply,
         .repetition_req_start_ply, .repetition_line_write_key, .repetition_req_key,
-        .board_result, .return_decision, .search_running, .perft_push,
-        .perft_reverse, .core_rst_n(rst_n), .stack_parent, .board_complete, .stack_write, .stack_tid, .clk
+        .board_result, .return_decision, .search_running,
+        .core_rst_n(rst_n), .stack_parent, .board_complete, .stack_write, .stack_tid, .clk
     );
 
     search_scheduler scheduler (
         .clk, .core_rst_n(rst_n), .state, .search_running,
 
         .active_req, .active_board, .active_zobrist_key, .active_pst_eval, .active_piece_count,
-        .new_setup_index, .perft_move_request_accepted, .perft_move_response_valid,
-        .perft_move_found,
+        .new_setup_index,
 
         .actions, .search_thread_phase, .search_ply, .search_stack_top, .search_board,
         .search_board_in_check, .search_zobrist_key, .search_pst_eval, .search_piece_count,
@@ -540,7 +529,7 @@ module search #(
 
         .move_quiet_cmd_valid, .move_quiet_cmd_ready, .move_quiet_cmd_thread, .move_quiet_cmd_ply,
         .move_quiet_cmd_board, .move_quiet_cmd_in_check, .move_quiet_cmd_suppress_valid,
-        .move_quiet_cmd_suppress_move, .move_quiet_resp_valid, .move_quiet_resp_thread,
+        .move_quiet_cmd_suppress_move,
 
         .search_node_init_pending, .move_node_init_valid, .move_node_init_ply,
         .move_bad_noisy_enable, .move_pop_valid_vec, .move_pop_ready_vec, .move_pop_ply_vec,
@@ -549,7 +538,7 @@ module search #(
         .move_pop_resp_bucket_vec,
 
         .move_pop_resp_valid, .move_pop_resp_thread, .move_pop_resp_found, .move_pop_resp_move,
-        .move_pop_resp_bucket, .move_pop_valid, .move_pop_ready,
+        .move_pop_resp_bucket,
 
         .history_update_pending, .history_update_pending_color, .history_update_pending_from,
         .history_update_pending_to, .history_update_pending_depth, .history_update_pending_failed0,
@@ -645,7 +634,7 @@ module search #(
             .search_futility_eval_pending(search_futility_eval_pending[t]),
             .terminal_result_valid_pipe, .terminal_result_thread_pipe, .terminal_result_score_pipe,
             .board_update_out, .board_update_zobrist_out, .board_update_pst_out,
-            .board_update_piece_count_out, .board_update_side_in_check, .move_cmd,
+            .board_update_piece_count_out, .move_cmd,
             .move_cmd_suppress_move, .move_cmd_resp_valid, .move_cmd_resp_thread, .move_cmd_resp_ply,
             .move_cmd_resp_direct_valid, .move_cmd_resp_direct_move, .move_quiet_resp_valid,
             .move_quiet_resp_thread, .move_quiet_resp_ply, .move_pop_resp_valid, .move_pop_resp_thread,
@@ -676,7 +665,7 @@ module search #(
             .nnue_cached_reverses(nnue_cached_reverses[t]),
             .board_result, .return_decision, .saved_return(saved_return[t]),
             .tt_policy, .eval_policy, .eval_tid, .terminal_no_move, .search_running,
-            .perft_push, .perft_reverse, .initialize_search, .tt_rfp_eligible,
+            .initialize_search, .tt_rfp_eligible,
             .tt_null_eligible, .tt_history_required, .iteration, .accepts(accepts[t]),
             .core_rst_n(rst_n), .board_complete, .clk, .req_valid, .req
         );

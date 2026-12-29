@@ -42,22 +42,14 @@ module search_master_fsm #(
     input ZobristKey board_update_zobrist_out,
     input PstEvalPair board_update_pst_out,
     input PieceCount board_update_piece_count_out,
-    input logic board_update_mover_in_check,
     input logic board_update_side_in_check,
     input logic board_complete,
     input BoardPolicyResult board_result,
 
-    // Primary thread and perft
-    input PlyIndex primary_ply,
+    // Primary thread
     input logic primary_pvs_research,
     input logic primary_root_improved,
     input logic primary_single_legal_move,
-    input logic perft_moves_done,
-    input logic perft_move_request_accepted,
-    input logic perft_move_response_valid,
-    input logic perft_move_found,
-    output logic perft_push,
-    output logic perft_reverse,
 
     // Iteration and time management
     input IterationResult iteration,
@@ -244,12 +236,7 @@ module search_master_fsm #(
     // Operation timers depend only on the controller lifecycle state.
     always_comb begin
         timer_rst = (state == CTRL_IDLE);
-        timer_run = ((state == CTRL_PERFT_GEN_ISSUE)
-            || (state == CTRL_PERFT_GEN_WAIT)
-            || (state == CTRL_PERFT_PUSH_WAIT)
-            || (state == CTRL_PERFT_REVERSE_ISSUE)
-            || (state == CTRL_PERFT_REVERSE_WAIT))
-            || (state == CTRL_SEARCH_ITER_START)
+        timer_run = (state == CTRL_SEARCH_ITER_START)
             || (state == CTRL_SEARCH_ROOT_INIT)
             || (state == CTRL_SEARCH_RUN);
         time_management_cancel = state != CTRL_SEARCH_TIME_SETUP
@@ -265,11 +252,8 @@ module search_master_fsm #(
     // Keep partial entries available for a Kill, which triggers a new tracker scan.
     assign allow_partial = !timed_search
         || (state == CTRL_SEARCH_RESULT && resp_reg.end_reason == ENGINE_END_KILLED);
-    assign perft_push = state == CTRL_PERFT_PUSH_WAIT && board_wait_count == 0
-        && !board_update_mover_in_check && int'(primary_ply) + 1 < int'(active_req.depth_limit);
-    assign perft_reverse = state == CTRL_PERFT_REVERSE_WAIT && board_wait_count == 0;
 
-    // Coordinate commands, perft traversal and the selected search response.
+    // Coordinate commands and the selected search response.
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             state <= CTRL_NEW_CLEAR_START;
@@ -335,27 +319,6 @@ module search_master_fsm #(
                                 search_nodes <= NodeCountType'(0);
                                 tt_age <= TTAge'(0);
                                 state <= CTRL_NEW_CLEAR_START;
-                            end
-
-                            ENGINE_CTRL_PERFT: begin
-                                if (req.depth_limit >= 8'(engine_config::STACK_DEPTH)) begin
-                                    resp_reg <= EngineControllerResponse'('0);
-                                    resp_reg.error <= 1'b1;
-                                    resp_reg.end_reason <= ENGINE_END_ERROR;
-                                    state <= CTRL_RESPOND;
-                                end else begin
-                                    // Perft borrows the idle first search context and leaves the game board intact.
-                                    search_nodes <= (req.depth_limit == 8'd0) ? NodeCountType'(1) : NodeCountType'(0);
-                                    if (req.depth_limit == 8'd0) begin
-                                        resp_reg <= EngineControllerResponse'('0);
-                                        resp_reg.nodes_count <= NodeCountType'(1);
-                                        resp_reg.completed_depth <= 8'd0;
-                                        resp_reg.end_reason <= ENGINE_END_DEPTH_LIMIT;
-                                        state <= CTRL_RESPOND;
-                                    end else begin
-                                        state <= CTRL_PERFT_GEN_ISSUE;
-                                    end
-                                end
                             end
 
                             ENGINE_CTRL_SEARCH_DEPTH,
@@ -462,60 +425,6 @@ module search_master_fsm #(
                     if (!tt_clear_busy && !move_init_busy) begin
                         new_setup_index <= 7'd0;
                         state <= CTRL_BOARD_ISSUE;
-                    end
-                end
-
-                CTRL_PERFT_GEN_ISSUE: begin
-                    if (perft_moves_done) begin
-                        if (primary_ply == PlyIndex'(0)) begin
-                            resp_reg <= EngineControllerResponse'('0);
-                            resp_reg.nodes_count <= search_nodes;
-                            resp_reg.completed_depth <= active_req.depth_limit;
-                            resp_reg.end_reason <= ENGINE_END_DEPTH_LIMIT;
-                            state <= CTRL_RESPOND;
-                        end else begin
-                            state <= CTRL_PERFT_REVERSE_ISSUE;
-                        end
-                    end else if (perft_move_request_accepted) begin
-                        state <= CTRL_PERFT_GEN_WAIT;
-                    end
-                end
-
-                // The scheduler issues a found move directly to the board pipeline.
-                CTRL_PERFT_GEN_WAIT: if (perft_move_response_valid) begin
-                    if (perft_move_found) begin
-                        board_wait_count <= BoardWaitCount'(BOARD_UPDATE_PIPELINE_STAGE_CNT - 1);
-                        state <= CTRL_PERFT_PUSH_WAIT;
-                    end else begin
-                        state <= CTRL_PERFT_GEN_ISSUE;
-                    end
-                end
-
-                CTRL_PERFT_PUSH_WAIT: begin
-                    if (board_wait_count == BoardWaitCount'(0)) begin
-                        if (board_update_mover_in_check) begin
-                            state <= CTRL_PERFT_GEN_ISSUE;
-                        end else if (int'(primary_ply) + 1 >= int'(active_req.depth_limit)) begin
-                            search_nodes <= search_nodes + NodeCountType'(1);
-                            state <= CTRL_PERFT_GEN_ISSUE;
-                        end else begin
-                            state <= CTRL_PERFT_GEN_ISSUE;
-                        end
-                    end else begin
-                        board_wait_count <= board_wait_count - BoardWaitCount'(1);
-                    end
-                end
-
-                CTRL_PERFT_REVERSE_ISSUE: begin
-                    board_wait_count <= BoardWaitCount'(BOARD_UPDATE_PIPELINE_STAGE_CNT - 1);
-                    state <= CTRL_PERFT_REVERSE_WAIT;
-                end
-
-                CTRL_PERFT_REVERSE_WAIT: begin
-                    if (board_wait_count == BoardWaitCount'(0)) begin
-                        state <= CTRL_PERFT_GEN_ISSUE;
-                    end else begin
-                        board_wait_count <= board_wait_count - BoardWaitCount'(1);
                     end
                 end
 

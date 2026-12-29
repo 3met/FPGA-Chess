@@ -15,7 +15,6 @@ from software.engine.protocol import (
     MATE_SCORE,
     MATE_THRESHOLD,
     Move,
-    PerftResultResponse,
     SearchResultResponse,
     StatusResponse,
     cmd_get_status,
@@ -306,22 +305,15 @@ class UCIHostSpecTests(unittest.TestCase):
             ],
         )
 
-    def test_perft_and_reconnect_restore_repetition_history(self):
+    def test_reconnect_restores_repetition_history(self):
         """A final FEN alone loses earlier occurrences of the same position."""
         host = self.make_host()
         host.client = client = mock.Mock()
         client.request.return_value = AckResponse(1)
-        client.search_request.return_value = PerftResultResponse(1, 0)
-        host.emit = mock.Mock()
         moves = ["g1f3", "g8f6", "f3g1", "f6g8"]
         host._handle_position(["startpos", "moves", *moves])
         replay = [mock.call(cmd_set_board(host.chess.STARTING_FEN))]
         replay.extend(mock.call(cmd_make_move(move)) for move in moves)
-
-        client.request.reset_mock()
-        host._perft_divide_worker(1, host.board.copy(stack=False))
-        self.assertEqual(client.request.call_args_list[-len(replay):], replay)
-        host.emit.assert_called_with("Nodes searched: 20")
 
         client.request.reset_mock()
         host._invalidate_client()

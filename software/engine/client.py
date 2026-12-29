@@ -10,7 +10,6 @@ from software.engine.protocol import (
     Command,
     DebugStatResponse,
     ErrorResponse,
-    PerftResultResponse,
     SearchResultResponse,
     StatusResponse,
     cmd_get_status,
@@ -104,8 +103,6 @@ class FPGAClient:
             Command.SEARCH_NODES,
         }:
             expected = (SearchResultResponse, StatusResponse) if search else (SearchResultResponse,)
-        elif opcode == Command.PERFT:
-            expected = (PerftResultResponse, StatusResponse) if search else (PerftResultResponse,)
         elif opcode == Command.GET_SEARCH_RESULT:
             expected = (SearchResultResponse,)
         elif opcode == Command.GET_DEBUG_STAT:

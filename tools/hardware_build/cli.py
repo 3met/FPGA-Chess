@@ -52,6 +52,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=RTL_TEST_TIMEOUT_SECONDS,
         help=f"Wall-clock seconds allowed per RTL simulation; defaults to {RTL_TEST_TIMEOUT_SECONDS}",
     )
+    test_parser.add_argument("--perft-full", metavar="CASE", nargs="?", const="all",
+                             help="Run perft at reference depths for one named case or all cases")
     test_parser.set_defaults(func=command_test)
 
     def add_profile_options(profile_command: argparse.ArgumentParser) -> None:

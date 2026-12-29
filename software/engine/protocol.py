@@ -41,7 +41,6 @@ class Command(IntEnum):
     SEARCH_FIXED_TIME = 0x11
     SEARCH_ON_CLOCK = 0x12
     SEARCH_NODES = 0x13
-    PERFT = 0x14
     KILL = 0x1F
     GET_SEARCH_RESULT = 0x20
     GET_DEBUG_STAT = 0x21
@@ -52,7 +51,6 @@ class ResponseType(IntEnum):
     STATUS = 0x80
     ACK = 0x81
     SEARCH_RESULT = 0x82
-    PERFT_RESULT = 0x83
     DEBUG_STAT = 0x84
     BUILD_INFO = 0x85
     ERROR = 0xFF
@@ -165,12 +163,6 @@ class SearchResultResponse:
 
 
 @dataclass(frozen=True)
-class PerftResultResponse:
-    nodes: int
-    completed_depth: int
-
-
-@dataclass(frozen=True)
 class ErrorResponse:
     error: EngineError
     status: int
@@ -194,7 +186,6 @@ EngineResponse = (
     StatusResponse
     | AckResponse
     | SearchResultResponse
-    | PerftResultResponse
     | DebugStatResponse
     | BuildInfoResponse
     | ErrorResponse
@@ -443,12 +434,6 @@ def cmd_search_nodes(nodes: int) -> bytes:
     return command(Command.SEARCH_NODES, encode_node_count(nodes))
 
 
-def cmd_perft(depth: int) -> bytes:
-    if not 0 <= depth <= MAX_DEPTH_BYTE:
-        raise ProtocolError(f"Perft depth must be between 0 and {MAX_DEPTH_BYTE}")
-    return command(Command.PERFT, bytes([depth]))
-
-
 def cmd_kill() -> bytes:
     return command(Command.KILL)
 
@@ -474,8 +459,6 @@ def response_payload_length(response_type: int) -> int:
         return 1
     if response_type == ResponseType.SEARCH_RESULT:
         return 13
-    if response_type == ResponseType.PERFT_RESULT:
-        return 6
     if response_type == ResponseType.DEBUG_STAT:
         return 6
     if response_type == ResponseType.BUILD_INFO:
@@ -517,11 +500,6 @@ def decode_response(packet: bytes) -> EngineResponse:
             completed_depth=payload[9],
             end_reason=_known_enum(EndReason, payload[10], "search end reason"),
             ponder_move=decode_move(payload[11:13]),
-        )
-    if response_type == ResponseType.PERFT_RESULT:
-        return PerftResultResponse(
-            nodes=int.from_bytes(payload[0:5], "little", signed=False),
-            completed_depth=payload[5],
         )
     if response_type == ResponseType.DEBUG_STAT:
         return DebugStatResponse(

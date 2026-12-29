@@ -572,16 +572,9 @@ module tb_engine_profile;
                             && dut.controller.search_tt_lookup_issue_thread == ThreadID'(tid))
                         || (dut.controller.search_eval_issue_valid
                             && dut.controller.search_eval_issue_thread == ThreadID'(tid))
-                        || (dut.controller.scheduler.search_move_issue_valid
-                            && ((dut.controller.move_cmd_valid && dut.controller.move_cmd_ready)
-                                || (dut.controller.move_pop_valid && dut.controller.move_pop_ready)
-                                || (dut.controller.move_pop_valid_vec[tid]
-                                    && dut.controller.move_pop_ready_vec[tid]))
-                            && dut.controller.scheduler.search_move_issue_thread == ThreadID'(tid))
-                        || (dut.controller.scheduler.search_quiet_issue_valid
-                            && dut.controller.move_quiet_cmd_valid
-                            && dut.controller.move_quiet_cmd_ready
-                            && dut.controller.scheduler.search_quiet_issue_thread == ThreadID'(tid))
+                        || dut.controller.accepts[tid].move_cmd
+                        || dut.controller.accepts[tid].pop
+                        || dut.controller.accepts[tid].quiet
                         || (dut.controller.scheduler.search_null_issue_valid
                             && dut.controller.search_board_issue_thread == ThreadID'(tid));
                     automatic MoveOrderState order_state =

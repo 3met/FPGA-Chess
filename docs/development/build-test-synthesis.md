@@ -1,6 +1,6 @@
 # Build, Test, and Synthesis
 
-Run `python -m tools.hardware_build` from the repository root with Python 3.10 or newer. The CLI uses the standard library and supports Windows and Linux. Generated projects, simulator output, logs, and reports live under `work/build/`.
+Run `python -m tools.hardware_build` from the repository root with Python 3.10 or newer. The CLI supports Windows and Linux. Generated projects, simulator output, logs, and reports live under `work/build/`.
 
 ## Requirements
 
@@ -9,6 +9,7 @@ Run `python -m tools.hardware_build` from the repository root with Python 3.10 o
 | List or validate build metadata; generate data | Python |
 | Compile RTL source sets | ModelSim/Questa: `vlib`, `vlog`, and `vsim` on `PATH` |
 | Run RTL tests or profiles | Verilator with a C++ build toolchain, or ModelSim/Questa, on `PATH` |
+| Run the perft bench or the full check | python-chess |
 | Synthesize Intel/Altera targets; program the DE1-SoC | Quartus tools on `PATH` |
 | Synthesize Xilinx targets | Vivado on `PATH` |
 
@@ -28,6 +29,7 @@ Run `validate` after editing [board, engine, or simulation settings](#select-eng
 Run generated-data checks, core Python tests, and all RTL tests:
 
 ```text
+python -m pip install python-chess
 python -m tools.hardware_build check
 ```
 
@@ -58,6 +60,19 @@ With the host and tuning dependencies installed, run all Python tests without in
 python -m unittest discover
 ```
 
+### Verify move generation
+
+Run `python -m tools.hardware_build test --name perft` for the routine regression included in `check`. The [simulation bench](../../hardware/tb/pipelines/tb_perft.sv) drives move generation, bucket reads, king safety and board reversal. It compares legal root moves against python-chess on directed positions and reproducible random game prefixes, checks leaf counts up to depth two, and verifies that each reversal restores the parent board.
+
+Use `--perft-full` with a [case name](../../tools/hardware_build/perft.py) to run its stored reference depth. Omit the name to run all reference trees. The full suite can take hours, so increase the simulation timeout as needed.
+
+```text
+python -m tools.hardware_build test --perft-full castling
+python -m tools.hardware_build test --perft-full --timeout 86400
+```
+
+### Verify NNUE multipliers
+
 The `nnue-multiplier-vector` bench checks registered eight-product sums against scalar arithmetic for every combination of two adjacent lanes. To check the Cyclone V implementation against ModelSim's installed `cyclonev_ver` library, run from the repository root:
 
 ```text
@@ -65,6 +80,8 @@ vlib work/build/nnue-cyclone-v
 vlog -sv -work work/build/nnue-cyclone-v +define+FPGA_CHESS_CYCLONE_V hardware/rtl/engine/pipelines/nnue/nnue_multiplier_vector.sv hardware/tb/pipelines/nnue/tb_nnue_multiplier_vector.sv
 vsim -c -lib work/build/nnue-cyclone-v -L cyclonev_ver tb_nnue_multiplier_vector -do "run -all; quit -f"
 ```
+
+## Compile source sets
 
 Compile source sets without running a testbench:
 
@@ -152,7 +169,7 @@ Install the host dependencies and program the board as described in [DE1-SoC set
 python -m tests.live_fpga --port <serial-port>
 ```
 
-This runs timing, repetition, fifty-move rule, and perft checks against hardware. If `--port` is omitted, it uses `FPGA_CHESS_PORT` or USB-UART auto-detection. Use `--startup-timeout`, `--search-timeout`, and `--verbose` to diagnose connection or search failures. `--depth` controls the repetition search depth, subject to the suite's minimum. These hardware checks are separate from `check`.
+This runs timing, repetition, and fifty-move rule checks against hardware. If `--port` is omitted, it uses `FPGA_CHESS_PORT` or USB-UART auto-detection. Use `--startup-timeout`, `--search-timeout`, and `--verbose` to diagnose connection or search failures. `--depth` controls the repetition search depth, subject to the suite's minimum. These hardware checks are separate from `check`.
 
 ## Add a Test or Target
 

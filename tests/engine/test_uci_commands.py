@@ -39,7 +39,6 @@ class UCICommandParsingTests(unittest.TestCase):
     def test_go_parsing_encodes_supported_limit_and_reports_ignored_constraints(self):
         parsed = parse_go_command(["searchmoves", "e2e4", "depth", "3"], True, self.MAX_DEPTH)
         self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, 3]))
-        self.assertFalse(parsed.is_perft)
         self.assertFalse(parsed.wait_for_stop)
         self.assertFalse(parsed.is_ponder)
         self.assertIsNone(parsed.resume_command)
@@ -69,13 +68,10 @@ class UCICommandParsingTests(unittest.TestCase):
         parsed = parse_go_command(["movetime", "250"], True, self.MAX_DEPTH, move_overhead_ms=10)
         self.assertEqual(parsed.command, bytes.fromhex("11fa00000a0000"))
 
-    def test_search_and_divide_respect_the_available_stack(self):
+    def test_search_respects_the_available_stack(self):
         depth = str(self.MAX_DEPTH + 1)
         with self.assertRaisesRegex(ProtocolError, "depth must be between"):
             parse_go_command(["depth", depth], True, self.MAX_DEPTH)
-        self.assertTrue(parse_go_command(["perft", depth], True, self.MAX_DEPTH).is_perft)
-        with self.assertRaisesRegex(ProtocolError, "perft must be between"):
-            parse_go_command(["perft", str(self.MAX_DEPTH + 2)], True, self.MAX_DEPTH)
         with self.assertRaisesRegex(ProtocolError, "nodes must be nonnegative"):
             parse_go_command(["nodes", "-1"], True, self.MAX_DEPTH)
 
@@ -88,6 +84,8 @@ class UCICommandParsingTests(unittest.TestCase):
             parse_go_command(["searchmoves", "depth", "3"], True, self.MAX_DEPTH)
 
     def test_unknown_tokens_are_ignored_and_infinite_waits_for_stop(self):
+        with self.assertRaisesRegex(ProtocolError, "no recognized"):
+            parse_go_command(["nonsense", "3"], True, self.MAX_DEPTH)
         parsed = parse_go_command(["nonsense", "depth", "3"], True, self.MAX_DEPTH)
         self.assertEqual(parsed.command, bytes([Command.SEARCH_DEPTH, 3]))
         self.assertFalse(parsed.wait_for_stop)

@@ -27,7 +27,6 @@ from software.engine.protocol import (
     DebugStatAddress,
     DebugStatResponse,
     ErrorResponse,
-    PerftResultResponse,
     SearchResultResponse,
     StatusResponse,
     cmd_get_build_info,
@@ -36,7 +35,6 @@ from software.engine.protocol import (
     cmd_get_status,
     cmd_make_move,
     cmd_new_game,
-    cmd_perft,
     cmd_set_board,
     move_to_uci,
 )
@@ -507,21 +505,9 @@ class FPGAUCIHost:
         self._stop_event.clear()
         self._ponderhit_event.clear()
 
-        target = self._perft_divide_worker if parsed.is_perft else self._search_worker
-        worker_args = (
-            (parsed.command[1], board_snapshot)
-            if parsed.is_perft
-            else (
-                parsed.command,
-                board_snapshot,
-                parsed.wait_for_stop,
-                parsed.is_ponder,
-                parsed.resume_command,
-            )
-        )
         thread = threading.Thread(
-            target=target,
-            args=worker_args,
+            target=self._search_worker,
+            args=(parsed.command, board_snapshot, parsed.wait_for_stop, parsed.is_ponder, parsed.resume_command),
             daemon=True,
         )
         with self._search_lock:
@@ -700,71 +686,6 @@ class FPGAUCIHost:
                 self._hardware_kill_requested = True
         if kill_already_requested:
             client.kill()
-
-    def _perft_divide_worker(self, depth: int, board_snapshot: Any) -> None:
-        """Run FPGA perft below each locally generated root move and print a divide table."""
-        total_nodes = 1 if depth == 0 else 0
-        perft_complete = False
-        try:
-            client = self.connect()
-            if depth > 0:
-                self.position_synced = False
-                root_moves = sorted(
-                    board_snapshot.legal_moves,
-                    key=lambda move: self._perft_root_move_key(board_snapshot, move),
-                )
-                for move in root_moves:
-                    if self._stop_event.is_set():
-                        break
-                    child_board = board_snapshot.copy(stack=False)
-                    child_board.push(move)
-                    self._request_ack(client, cmd_set_board(child_board.fen()), f"perft setup {move.uci()}")
-                    with self._search_lock:
-                        if self._stop_event.is_set():
-                            break
-                    response = client.search_request(
-                        cmd_perft(depth - 1),
-                        command_sent=lambda: self._mark_hardware_search_started(client),
-                    )
-                    self._mark_hardware_search_finished()
-                    if isinstance(response, StatusResponse) and self._stop_event.is_set():
-                        self._raise_for_hardware_error(response, "perft stop")
-                        break
-                    if not isinstance(response, PerftResultResponse):
-                        self._raise_for_hardware_error(response, f"perft {move.uci()}")
-                        raise HostError(f"perft {move.uci()} returned unexpected response: {response}")
-                    total_nodes += response.nodes
-                    self.emit(f"{move.uci()}: {response.nodes}")
-            perft_complete = not self._stop_event.is_set()
-        except Exception as exc:
-            if isinstance(exc, FPGACommunicationError):
-                self._invalidate_client()
-            self.emit(f"info string perft failed: {exc}")
-            self.logger.exception("Perft divide worker failed")
-        finally:
-            try:
-                if depth > 0:
-                    self._sync_position(self.board)
-            except Exception as exc:
-                if isinstance(exc, FPGACommunicationError):
-                    self._invalidate_client()
-                self.position_synced = False
-                self.emit(f"info string perft position restore failed: {exc}")
-                self.logger.exception("Failed to restore position after perft divide")
-            finally:
-                self._clear_search_state()
-        # Emit completion only after restoring the position and releasing the search state.
-        if perft_complete and self.position_synced:
-            self.emit(f"Nodes searched: {total_nodes}")
-
-    def _perft_root_move_key(self, board: Any, move: Any) -> tuple[int, int, int, int, int]:
-        """Keep divide output stable, listing pawn pushes before the remaining root moves."""
-        piece = board.piece_at(move.from_square)
-        if piece is not None and piece.piece_type == self.chess.PAWN:
-            distance = abs(move.to_square - move.from_square)
-            pawn_group = 0 if distance == 8 else 1 if distance == 16 else 2
-            return 0, pawn_group, move.from_square, move.to_square, move.promotion or 0
-        return 1, 0, move.from_square, move.to_square, move.promotion or 0
 
     def _emit_search_result(
         self, response: SearchResultResponse, board_snapshot: Any, elapsed_seconds: float | None = None

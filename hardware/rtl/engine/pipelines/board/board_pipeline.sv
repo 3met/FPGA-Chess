@@ -2,7 +2,6 @@
 import chess_defs::*;
 import engine_types::*;
 import board_defs::*;
-import engine_defs::*;
 import search_defs::*;
 
 module board_pipeline #(
@@ -10,7 +9,6 @@ module board_pipeline #(
     parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
     input SearchControllerState state,
-    input EngineControllerRequest active_req,
     input BoardDepthContext depth_ctx,
     input BoardWindowContext window_ctx,
     input BoardCommitContext commit_ctx,
@@ -26,8 +24,6 @@ module board_pipeline #(
     input logic search_board_issue_valid,
     input ThreadID search_board_issue_thread,
     input logic search_running,
-    input logic perft_push,
-    input logic perft_reverse,
     input logic core_rst_n,
     input SearchStackEntry stack_parent,
     input logic clk,
@@ -102,10 +98,10 @@ module board_pipeline #(
         end
     end
 
-    // Only accepted child entries freeze a parent. Perft borrows thread zero.
-    assign stack_write = perft_push || (board_complete &&
-        (board_result.action == BOARD_ENTER || board_result.action == BOARD_NULL));
-    assign stack_tid = active_req.operation == ENGINE_CTRL_PERFT ? '0 : board_result.tid;
+    // Only accepted child entries freeze a parent.
+    assign stack_write = board_complete &&
+        (board_result.action == BOARD_ENTER || board_result.action == BOARD_NULL);
+    assign stack_tid = board_result.tid;
 
     // A speculative TT history check reads repetition state but never enters the line.
     always_ff @(posedge clk) begin
@@ -127,7 +123,7 @@ module board_pipeline #(
         .search_board_tag_valid_pipe, .parent_futility_eligible_q, .parent_futility_prunes_q,
         .parent_qdelta_prunes_q, .board_update_out, .board_update_mover_in_check,
         .board_update_side_in_check,
-        .board_result, .return_decision, .perft_reverse, .core_rst_n, .stack_parent,
+        .board_result, .return_decision, .core_rst_n, .stack_parent,
         .board_complete, .clk
     );
 

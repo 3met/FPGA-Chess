@@ -60,6 +60,7 @@
       "hardware/rtl/engine/pipelines/move_generation/move_generation_lane.sv",
       "hardware/rtl/engine/pipelines/move_generation/move_generation_pipeline.sv"
     ],
+    "perft": ["@board-update-pipeline", "@move-generator"],
     "board-update-pipeline": [
       "@chess",
       "@engine-types",
@@ -261,6 +262,11 @@
       "source_set": "move-generator",
       "testbench": "hardware/tb/pipelines/move_generation/tb_move_generation_quiet_history.sv",
       "top": "tb_move_generation_quiet_history"
+    },
+    "perft": {
+      "source_set": "perft",
+      "testbench": "hardware/tb/pipelines/tb_perft.sv",
+      "top": "tb_perft"
     },
     "move-generator": {
       "source_set": "move-generator",

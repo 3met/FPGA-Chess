@@ -85,6 +85,19 @@ def compile_modelsim(name: str, sources: list[Path], run_dir: Path, sim_config: 
     }
 
 
+def _test_arguments(name: str, run_dir: Path, test: dict) -> list[str]:
+    """Prepare per-run inputs after compilation, including on cache hits."""
+    if name != "perft":
+        return []
+    try:
+        from .perft import write_vectors
+    except ModuleNotFoundError as exc:
+        raise BuildError("The perft bench requires python-chess. Run python -m pip install python-chess.") from exc
+    path = run_dir / "positions.txt"
+    write_vectors(path, test.get("perft_full"))
+    return [f"+VECTORS={path.as_posix()}"]
+
+
 def run_modelsim_top(
     name: str,
     top: str,
@@ -92,6 +105,7 @@ def run_modelsim_top(
     run_dir: Path,
     sim_config: dict,
     timeout_seconds: float,
+    plusargs: list[str],
 ) -> dict:
     tools = modelsim_tools()
     run_log = run_dir / "transcript.log"
@@ -101,6 +115,7 @@ def run_modelsim_top(
         "-lib",
         str(lib_dir),
         top,
+        *plusargs,
         "-l",
         str(run_log),
         "-do",
@@ -275,14 +290,16 @@ def _run_test_unlocked(manifest: dict, name: str, timeout_seconds: float,
         if not compile_result["ok"]:
             return compile_result, None
         log = run_dir / "transcript.log"
-        code, output, elapsed = run_command([str(compile_result["executable"])],
+        plusargs = _test_arguments(name, run_dir, test)
+        code, output, elapsed = run_command([str(compile_result["executable"]), *plusargs],
             REPO_ROOT, log, timeout_seconds=timeout_seconds)
         return compile_result, simulation_result(name, code, output, elapsed, log, timeout_seconds)
     compile_result = compile_modelsim(name, sources, run_dir, sim_config)
     if not compile_result["ok"]:
         return compile_result, None
     return compile_result, run_modelsim_top(name, test["top"], compile_result["lib_dir"],
-                                           run_dir, sim_config["modelsim"], timeout_seconds)
+                                           run_dir, sim_config["modelsim"], timeout_seconds,
+                                           _test_arguments(name, run_dir, test))
 
 
 def print_test_result(name: str, results: tuple[dict, dict | None]) -> bool:
@@ -311,7 +328,13 @@ def print_test_result(name: str, results: tuple[dict, dict | None]) -> bool:
 
 def command_test(args: argparse.Namespace) -> int:
     manifest = load_manifest()
-    test_names = list(dict.fromkeys(args.names or sorted(manifest["tests"])))
+    names = args.names
+    if getattr(args, "perft_full", None) is not None:
+        names = names or ["perft"]
+        if "perft" not in names:
+            raise BuildError("--perft-full requires the perft bench")
+        manifest["tests"]["perft"]["perft_full"] = args.perft_full
+    test_names = list(dict.fromkeys(names or sorted(manifest["tests"])))
     unknown = [name for name in test_names if name not in manifest["tests"]]
     if unknown:
         raise BuildError("Unknown test(s): " + ", ".join(unknown))

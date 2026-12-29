@@ -5,7 +5,6 @@
         reset_dut();
         // Focused variants start directly with their own new-game scenario.
         if (!MATE_ONLY && !EARLY_ONLY) begin
-            run_perft(8'd2, NodeCountType'(400), "power-up startpos perft");
             test_response_backpressure();
         end
         if (MATE_ONLY) begin
@@ -19,7 +18,7 @@
             new_game();
             run_search_depth(8'd2, "early quiet search");
             new_game();
-            setup_promotion_perft_position();
+            setup_promotion_position();
             run_search_depth(8'd2, "early noisy promotion search");
             new_game();
             clear_start_position("early noisy captures");
@@ -57,9 +56,6 @@
         `include "hardware/tb/search/controller_policy_checks.svh"
 
         new_game();
-        run_perft(8'd0, NodeCountType'(1), "startpos perft depth 0");
-        run_perft(8'd1, NodeCountType'(20), "startpos perft depth 1");
-        run_perft(8'd2, NodeCountType'(400), "startpos perft depth 2");
         run_search_depth(8'd2, "startpos search depth 2");
         check_search_stats("startpos search statistics");
         check(pvs_scout_seen, "startpos depth 2 used a PVS scout window");
@@ -68,45 +64,8 @@
         kill_search_before_root_init("early search kill");
         kill_and_restart_with_pending_tt();
 
-        // Opposite-direction moves h2h4 and h5h3 must have distinct mask identities.
-        new_game();
-        apply_game_move(make_move(Position'(12), Position'(20), PROMO_QUEEN), "perft regression e2e3");
-        apply_game_move(make_move(Position'(48), Position'(40), PROMO_QUEEN), "perft regression a7a6");
-        apply_game_move(make_move(Position'(3), Position'(39), PROMO_QUEEN), "perft regression d1h5");
-        apply_game_move(make_move(Position'(40), Position'(32), PROMO_QUEEN), "perft regression a6a5");
-        run_perft(8'd1, NodeCountType'(44), "queen sortie perft depth 1");
-
-        // Independent reference perft counts exercise cached check status at
-        // the root, on descent to an unchecked child, and after reversal.
-        new_game();
-        setup_quiet_evasion_perft_position();
-        run_perft(8'd1, NodeCountType'(6), "quiet evasion perft depth 1");
-        run_perft(8'd2, NodeCountType'(89), "quiet evasion perft depth 2");
-
-        // Independent reference counts preserve special noisy evasions and
-        // complete child move sets after leaving the checked root.
-        for (int fixture = 0; fixture < 3; fixture++) begin
-            new_game();
-            setup_noisy_evasion_perft_position(fixture);
-            case (fixture)
-                0: begin
-                    run_perft(8'd1, NodeCountType'(4), "knight capture evasion depth 1");
-                    run_perft(8'd2, NodeCountType'(84), "knight capture evasion depth 2");
-                end
-                1: begin
-                    run_perft(8'd1, NodeCountType'(8), "EP capture evasion depth 1");
-                    run_perft(8'd2, NodeCountType'(45), "EP capture evasion depth 2");
-                end
-                2: begin
-                    run_perft(8'd1, NodeCountType'(8), "blocking promotion evasion depth 1");
-                    run_perft(8'd2, NodeCountType'(106), "blocking promotion evasion depth 2");
-                end
-            endcase
-        end
-
         new_game();
         setup_kings_only();
-        run_perft(8'd1, NodeCountType'(5), "kings-only perft depth 1");
         // Choose enough depth for a weak quiet's reduced child to remain in
         // main search, where TT depth propagation can actually be observed.
         begin
@@ -144,28 +103,23 @@
         // search completing proves board-update rejection does not stall it.
 
         new_game();
-        setup_castling_perft_position();
-        run_perft(8'd1, NodeCountType'(15), "castling perft depth 1");
+        setup_castling_position();
         run_search_depth(8'd1, "castling NNUE delta search");
 
         new_game();
-        setup_en_passant_perft_position();
-        run_perft(8'd1, NodeCountType'(8), "en passant perft depth 1");
+        setup_en_passant_position();
         run_search_depth(8'd1, "en passant NNUE delta search");
 
         new_game();
-        setup_promotion_perft_position();
-        run_perft(8'd1, NodeCountType'(9), "promotion perft depth 1");
+        setup_promotion_position();
         run_search_depth(8'd1, "promotion NNUE delta search");
 
         new_game();
         setup_stalemate_position();
-        run_perft(8'd1, NodeCountType'(0), "stalemate perft depth 1");
         run_stalemate_search("stalemate search");
 
         new_game();
         setup_checkmate_position();
-        run_perft(8'd1, NodeCountType'(0), "checkmate perft depth 1");
         run_checkmate_search("checkmate search");
 
         new_game();
@@ -188,15 +142,11 @@
         apply_game_move(make_move(Position'(12), Position'(28), PROMO_QUEEN), "make e2e4");
         stop_during_root_setup(1'b0);
         stop_during_root_setup(1'b1);
-        run_perft(8'd1, NodeCountType'(20), "after e2e4 perft depth 1");
         apply_game_move(make_move(Position'(52), Position'(36), PROMO_QUEEN), "make e7e5");
         stop_during_root_setup(1'b0, 1'b1);
 
         new_game();
-        kill_active_perft("kill active perft");
-        new_game();
         kill_active_search("kill active search");
-        run_perft_error(8'd32, "oversized perft depth");
         run_search_depth_error(8'd32, "oversized search depth");
 
         new_game();

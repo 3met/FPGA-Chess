@@ -1,4 +1,4 @@
-"""FPGA UCI sanity checks and perft regressions."""
+"""FPGA UCI sanity checks."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from collections.abc import Iterable, Sequence
 from software.engine.uci_commands import DEFAULT_MOVE_OVERHEAD_MS
 from tests.live_fpga.positions import (
     FIFTY_MOVE_CASES,
-    PERFT_POSITIONS,
     REPETITION_CASES,
     SANITY_POSITIONS,
     FiftyMoveCase,
@@ -20,7 +19,6 @@ from tests.live_fpga.session import FPGAUCIError, FPGAUCISession
 
 NODES_RE = re.compile(r"\bnodes\s+(\d+)\b")
 SCORE_RE = re.compile(r"\bscore\s+(cp|mate)\s+(-?\d+)\b")
-PERFT_RE = re.compile(r"^Nodes searched:\s*(\d+)\b", re.IGNORECASE)
 MOVE_RE = re.compile(r"^(?:[a-h][1-8][a-h][1-8][qrbn]?|0000)$")
 
 
@@ -256,25 +254,6 @@ def run_sanity(depth: int, startup_timeout: float, search_timeout: float, verbos
     return 1 if timing_failures or repetition_failures or fifty_move_failures else 0
 
 
-def run_perft(startup_timeout: float, search_timeout: float, verbose: bool, port: str | None = None) -> int:
-    """Check move-generation counts against the connected FPGA."""
-    failures = 0
-    with FPGAUCISession(port=port, verbose=verbose) as engine:
-        engine.initialize(startup_timeout)
-        for case in PERFT_POSITIONS:
-            engine.send("position fen " + case.fen)
-            engine.send(f"go perft {case.depth}")
-            result = engine.wait_for(lambda line: line.lower().startswith("nodes searched:"), search_timeout, f"perft {case.name}")
-            match = PERFT_RE.search(result.lines[-1])
-            actual = int(match.group(1)) if match else None
-            passed = actual == case.nodes
-            if not passed:
-                print(f"FAIL {case.name}: got {actual}, expected {case.nodes}")
-            failures += not passed
-    print(f"perft: {len(PERFT_POSITIONS) - failures}/{len(PERFT_POSITIONS)} passed")
-    return 1 if failures else 0
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     """Run all live hardware checks with shared connection and timeout options."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -288,9 +267,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.startup_timeout <= 0 or args.search_timeout <= 0:
         parser.error("timeouts must be positive")
     try:
-        sanity_status = run_sanity(args.depth, args.startup_timeout, args.search_timeout, args.verbose, args.port)
-        perft_status = run_perft(args.startup_timeout, args.search_timeout, args.verbose, args.port)
-        return 1 if sanity_status or perft_status else 0
+        return run_sanity(args.depth, args.startup_timeout, args.search_timeout, args.verbose, args.port)
     except (OSError, FPGAUCIError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

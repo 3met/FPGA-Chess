@@ -23,7 +23,6 @@ module board_policy #(
     input FullBoard board_update_out,
     input logic board_update_mover_in_check,
     input logic board_update_side_in_check,
-    input logic perft_reverse,
     input logic core_rst_n,
     input SearchStackEntry stack_parent,
     input logic board_complete,
@@ -475,7 +474,7 @@ module board_policy #(
         board_result.node.nnue_undo.mover = board_result.plan.mover.piece_type;
         board_result.node.nnue_undo.capture_kind = board_result.plan.capture_pos != candidate.to_pos
             ? NNUE_CAPTURE_EP : board_result.plan.capture.piece_type;
-        if (op == BOARD_REVERSE_MOVE_OP || perft_reverse) begin
+        if (op == BOARD_REVERSE_MOVE_OP) begin
             board_result.action = BOARD_RESTORE;
             board_result.node = restored;
             board_result.reduced = top.remaining_depth + SearchDepth'(1) < restored.remaining_depth;

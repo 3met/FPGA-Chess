@@ -25,6 +25,6 @@ The engine shares the following SystemVerilog packages. Subsystem-specific types
 | `PstEvalPair` | The two White-relative material/PST sums carried with the board. The evaluator blends them by piece count before adding the NNUE correction. |
 | `ZobristKey` | Full position key shared by repetition tracking and TT indexing. |
 | `TimeType`, `SearchTimeBase` | Elapsed time and deadlines in milliseconds, with a wider intermediate type for budget arithmetic. |
-| `NodeCountType` | Search or perft node count. |
+| `NodeCountType` | Search node count. |
 
 The host byte protocol has its own encoding for positions, moves, scores, and metrics. [Binary encoding](../protocols/binary-encoding.md) · [Mate and draw scoring](search-design.md#mate-and-draw-scores)

@@ -24,7 +24,6 @@ The scheduler uses registered tags to select operands needed after issue. Each b
 - The thread keeps its live board, ply, and node in registers. A legal descent saves the parent in the shared stack. A reverse reads that parent while the board pipeline undoes the move.
 - Move generation produces candidates. Board update tests king safety before a candidate becomes a legal child. Repetition and NNUE updates can overlap, and the child can run once both are resolved.
 - On return, board policy compares the child score with the frozen parent. The thread applies the decision once and starts any needed re-search.
-- Perft borrows thread zero. The scheduler reports move requests and responses to the master and forwards a successful pop directly to the board pipeline in the response cycle.
 
 ## Follow a stop
 

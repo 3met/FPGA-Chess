@@ -22,7 +22,7 @@ package engine_defs;
     } EngineCommandState;
 
     // Commands submitted to the search master.
-    typedef enum logic [3:0] {
+    typedef enum logic [2:0] {
         ENGINE_CTRL_IDLE,
         ENGINE_CTRL_BOARD_UPDATE,
         ENGINE_CTRL_NEW_GAME,
@@ -30,7 +30,6 @@ package engine_defs;
         ENGINE_CTRL_SEARCH_FIXED_TIME,
         ENGINE_CTRL_SEARCH_ON_CLOCK,
         ENGINE_CTRL_SEARCH_NODES,
-        ENGINE_CTRL_PERFT,
         ENGINE_CTRL_KILL
     } EngineControllerOp;
 

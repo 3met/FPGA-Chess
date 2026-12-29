@@ -24,7 +24,7 @@ The accumulator is a simple-dual-port BRAM with a registered read output and ena
 
 The engine configuration selects a power-of-two `nnue_cache_entries`. Cache index occupies the low address bits; vector row and thread select the higher bits. Each update reads its source snapshot and writes the result directly into its destination snapshot. A zero-delta copy supports null moves and setup. No separate parent copy is needed for a normal move. Increasing cache depth uses the spare depth of the existing BRAM banks until their capacity is exhausted.
 
-Each search rebuilds slot zero of thread zero from a shared read-only bias vector stored after the snapshot rows in the same RAM. Both perspectives use the same biases. Setup scans the active board once, skips empty squares, and adds one feature per perspective for each piece. It then copies the completed root to slot zero of each helper. Perft and board commands skip this step.
+Each search rebuilds slot zero of thread zero from a shared read-only bias vector stored after the snapshot rows in the same RAM. Both perspectives use the same biases. Setup scans the active board once, skips empty squares, and adds one feature per perspective for each piece. It then copies the completed root to slot zero of each helper. Board commands skip this step.
 
 The transformer uses two BRAM banks with two registered read ports each. The bank is `square[1] ^ relative_color`. Opposing pieces on the same file select different banks, separating the arriving piece and victim for ordinary captures, capture promotions and en passant. Both standard castles touch two files per bank. Undo uses the same addresses.
 
