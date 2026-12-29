@@ -96,7 +96,7 @@ Debug statistic address ranges are:
 | `208..215` | High-water mark per bucket. |
 | `240..241` | Active board’s first-phase and endgame material/PST totals in the low `PstEvalScore` bits. |
 
-Thread and TT counters reset when a search begins. Move-generation counters and overflow accumulate until New Game or reset. With detailed statistics disabled, configuration metadata, overflow, and the active material/PST totals remain available.
+Thread and TT counters reset when a search begins. Move-generation counters and bucket high-water marks accumulate until hardware reset. New Game also clears the sticky overflow flag. With detailed statistics disabled, configuration metadata, overflow, and the active material/PST totals remain available.
 
 Search result payload:
 

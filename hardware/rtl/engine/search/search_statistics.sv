@@ -30,8 +30,7 @@ module search_statistics #(
     input logic tt_cache_hit,
     input logic core_rst_n,
     input logic clk,
-    input logic req_valid,
-    input EngineControllerRequest req,
+    input logic search_request,
     input logic [7:0] debug_stat_address,
     output logic [39:0] debug_stat_value
 );
@@ -47,11 +46,7 @@ module search_statistics #(
         if (ENABLE_SEARCH_STATS) begin : gen_search_stats
             always_ff @(posedge clk) begin
                 // Clear all counters together at reset or the start of a search.
-                if (!core_rst_n || (state == CTRL_IDLE && req_valid
-                        && (req.operation == ENGINE_CTRL_SEARCH_DEPTH
-                            || req.operation == ENGINE_CTRL_SEARCH_FIXED_TIME
-                            || req.operation == ENGINE_CTRL_SEARCH_ON_CLOCK
-                            || req.operation == ENGINE_CTRL_SEARCH_NODES))) begin
+                if (!core_rst_n || search_request) begin
                     stat_tt_lookups <= 40'd0;
                     stat_tt_hits <= 40'd0;
                     stat_cache_lookups <= 40'd0;

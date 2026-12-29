@@ -52,8 +52,7 @@ module move_generation_lane #(
     output Position history_lookup_to,
     input logic signed [HISTORY_ENTRY_BITS-1:0] history_lookup_value,
 
-    output logic [39:0] stat_noisy_count,
-    output logic [39:0] stat_quiet_count,
+    output logic [39:0] stat_move_count,
     output logic [39:0] stat_destination_count,
     output logic [39:0] stat_candidate_count,
     output logic [39:0] stat_history_lookup_count,
@@ -135,7 +134,7 @@ module move_generation_lane #(
     Direction source_lane;
 
     // Register classification before RAM addressing and destructive-pop arbitration.
-    logic store_valid, store_noisy;
+    logic store_valid;
     Move store_move;
     MoveBucketIndex store_bucket;
     MoveBucketIndex bucket_wr_select;
@@ -835,8 +834,7 @@ module move_generation_lane #(
             cmd_resp_ply <= PlyIndex'(0);
             cmd_resp_direct_valid <= 1'b0;
             cmd_resp_direct_move <= NULL_MOVE;
-            stat_noisy_count <= 40'd0;
-            stat_quiet_count <= 40'd0;
+            stat_move_count <= 40'd0;
             stat_destination_count <= 40'd0;
             stat_candidate_count <= 40'd0;
             stat_history_lookup_count <= 40'd0;
@@ -856,7 +854,6 @@ module move_generation_lane #(
                 if (candidate_valid) begin
                     store_move <= candidate_move;
                     store_bucket <= bucket_wr_select;
-                    store_noisy <= GENERATION_COMMAND == MOVE_GEN_GENERATE_NOISY;
                 end
                 if (state != GEN_IDLE && ENABLE_STATS)
                     stat_generation_cycles <= stat_generation_cycles + 40'd1;
@@ -868,10 +865,7 @@ module move_generation_lane #(
                 // the next candidate or destination is prepared.
                 if (write_valid && ENABLE_STATS) begin
                     stat_bucket_count[store_bucket] <= stat_bucket_count[store_bucket] + 40'd1;
-                    if (store_noisy)
-                        stat_noisy_count <= stat_noisy_count + 40'd1;
-                    else
-                        stat_quiet_count <= stat_quiet_count + 40'd1;
+                    stat_move_count <= stat_move_count + 40'd1;
                     if (write_top + MoveBucketTop'(1)
                             > stat_bucket_high_water[store_bucket])
                         stat_bucket_high_water[store_bucket]

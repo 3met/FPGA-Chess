@@ -1312,6 +1312,7 @@ module tb_move_generation_pipeline;
         check(!pop_resp_valid, "flushed pop produces no late response");
 
         check(!overflow_sticky, "normal tests do not overflow buckets");
+        check(stat_noisy_count != 0 && stat_quiet_count != 0, "both lanes count stored moves");
         check(stat_candidate_count != 0 && stat_destination_count != 0
             && stat_history_lookup_count != 0, "generation instrumentation increments");
 

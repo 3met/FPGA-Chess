@@ -146,8 +146,6 @@ module move_generation_pipeline #(
     logic signed [HISTORY_ENTRY_BITS-1:0] history_lookup_value;
 
     // Per-lane statistics
-    logic [39:0] lane_stat_noisy_count[2];
-    logic [39:0] lane_stat_quiet_count[2];
     logic [39:0] lane_stat_destination_count[2];
     logic [39:0] lane_stat_candidate_count[2];
     logic [39:0] lane_stat_history_lookup_count[2];
@@ -259,9 +257,7 @@ module move_generation_pipeline #(
         .update_failed_count(history_update_failed_count)
     );
 
-    // Sum lane counters and select each bucket from its owning lane.
-    assign stat_noisy_count = lane_stat_noisy_count[NOISY_LANE] + lane_stat_noisy_count[QUIET_LANE];
-    assign stat_quiet_count = lane_stat_quiet_count[NOISY_LANE] + lane_stat_quiet_count[QUIET_LANE];
+    // Each lane reports its own move count. Sum shared metrics and select each bucket from its owner.
     assign stat_destination_count =
         lane_stat_destination_count[NOISY_LANE] + lane_stat_destination_count[QUIET_LANE];
     assign stat_candidate_count = lane_stat_candidate_count[NOISY_LANE] + lane_stat_candidate_count[QUIET_LANE];
@@ -303,7 +299,7 @@ module move_generation_pipeline #(
         .history_lookup_valid(), .history_lookup_thread(), .history_lookup_color(),
         .history_lookup_from(), .history_lookup_to(),
         .history_lookup_value(history_lookup_value),
-        .stat_noisy_count(lane_stat_noisy_count[NOISY_LANE]), .stat_quiet_count(lane_stat_quiet_count[NOISY_LANE]),
+        .stat_move_count(stat_noisy_count),
         .stat_destination_count(lane_stat_destination_count[NOISY_LANE]),
         .stat_candidate_count(lane_stat_candidate_count[NOISY_LANE]),
         .stat_history_lookup_count(lane_stat_history_lookup_count[NOISY_LANE]),
@@ -341,7 +337,7 @@ module move_generation_pipeline #(
         .history_lookup_from(history_lookup_from),
         .history_lookup_to(history_lookup_to),
         .history_lookup_value(history_lookup_value),
-        .stat_noisy_count(lane_stat_noisy_count[QUIET_LANE]), .stat_quiet_count(lane_stat_quiet_count[QUIET_LANE]),
+        .stat_move_count(stat_quiet_count),
         .stat_destination_count(lane_stat_destination_count[QUIET_LANE]),
         .stat_candidate_count(lane_stat_candidate_count[QUIET_LANE]),
         .stat_history_lookup_count(lane_stat_history_lookup_count[QUIET_LANE]),

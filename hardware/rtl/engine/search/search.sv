@@ -375,7 +375,8 @@ module search #(
         .move_stat_destination_count, .move_stat_candidate_count, .move_stat_history_lookup_count,
         .move_stat_generation_cycles, .move_stat_bucket_count, .move_stat_bucket_high_water,
         .tt_lookup_resp_valid, .tt_lookup_resp, .tt_cache_access, .tt_cache_hit, .core_rst_n(rst_n), .clk,
-        .req_valid, .req, .debug_stat_address, .debug_stat_value
+        .search_request(state == CTRL_IDLE && req_valid && search_helpers::is_search_operation(req.operation)),
+        .debug_stat_address, .debug_stat_value
     );
 
     // One enable governs traversal. Only publication can proceed on the stop edge.
