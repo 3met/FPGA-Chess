@@ -3,6 +3,7 @@
 import argparse
 import re
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from .common import (
@@ -260,6 +261,24 @@ def quartus_bram_count(row: list[str], indices: list[int]) -> str:
         return "/".join(values)
 
 
+def format_quartus_utilization(value: str) -> str:
+    """Show the direct count in parentheses only when it differs from the total."""
+    number = r"\d[\d,]*(?:\.\d+)?"
+    match = re.fullmatch(rf"({number})(?:\s*\(\s*({number})\s*\))?", value)
+    if not match:
+        return value
+
+    total, direct = match.groups()
+    total_count = Decimal(total.replace(",", ""))
+    total_display = total if total_count else "0"
+    if direct is None:
+        return total_display
+    direct_count = Decimal(direct.replace(",", ""))
+    if direct_count == total_count:
+        return total_display
+    return f"{total_display} ({direct if direct_count else '0'})"
+
+
 def quartus_hierarchy(lines: list[str], fitter: bool, verbose: bool) -> list[list[str]]:
     title = "Fitter Resource Utilization by Entity" if fitter else "Analysis & Synthesis Resource Utilization by Entity"
     headers, raw_rows = quartus_table(lines, title)
@@ -281,11 +300,11 @@ def quartus_hierarchy(lines: list[str], fitter: bool, verbose: bool) -> list[lis
         selected.append(
             [
                 f"{'  ' * depth}{display_name}",
-                row[indices[logic_header]],
-                row[indices["Dedicated Logic Registers"]],
-                row[indices["Block Memory Bits"]],
+                format_quartus_utilization(row[indices[logic_header]]),
+                format_quartus_utilization(row[indices["Dedicated Logic Registers"]]),
+                format_quartus_utilization(row[indices["Block Memory Bits"]]),
                 quartus_bram_count(row, bram_indices),
-                row[indices["DSP Blocks"]],
+                format_quartus_utilization(row[indices["DSP Blocks"]]),
             ]
         )
     return selected
