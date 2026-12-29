@@ -109,7 +109,7 @@ Search result payload:
 | End reason | 1 byte | `0` normal, `1` depth limit, `2` time limit, `3` node limit, `4` killed, `5` error. |
 | Ponder move | 2 bytes | `Move` containing the second move of the completed primary-thread PV, or the null move when unavailable. |
 
-Search replaces the cached result. Board setup, make-move, and metadata commands preserve it. Reset and New Game clear it.
+Search replaces the cached result. If the controller reports a search error, the command returns an Error response and subsequent Get Search Result reads return zeroes in every field except the error end reason. Board setup, make-move, and metadata commands preserve it. Reset and New Game clear it.
 
 Kill retains the best completed iteration and any associated predicted reply in the cached search result. If no iteration completed, it may retain a legal root move from partial work and omits the predicted reply when none is safely associated with that move.
 

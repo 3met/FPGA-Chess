@@ -43,12 +43,11 @@ module engine_command_layer #(
     input logic [39:0] debug_stat_value
 );
 
-    localparam logic [5:0] RESULT_BASE_ADDR = 6'd48;
-
-    typedef enum logic [2:0] {
-        RESP_NONE, RESP_STATUS, RESP_ACK, RESP_SEARCH,
-        RESP_DEBUG, RESP_ERROR, RESP_BUILD_INFO
-    } ResponseKind;
+    // Two tiles per byte, followed by one update per metadata byte.
+    localparam logic [6:0] BOARD_SQUARES = {ENGINE_BOARD_TILE_BYTES, 1'b0};
+    localparam logic [6:0] BOARD_SETUP_STEPS = BOARD_SQUARES + 7'(ENGINE_BOARD_BYTES - ENGINE_BOARD_TILE_BYTES);
+    localparam int OPERAND_BITS = 8 * int'(ENGINE_SEARCH_ON_CLOCK_BYTES);
+    localparam logic [3:0] LAST_RESULT_INDEX = ENGINE_SEARCH_RESPONSE_BYTES - 4'd1;
 
     // Host transfers and command decoding
     EngineCommandState state;
@@ -59,10 +58,9 @@ module engine_command_layer #(
     logic [6:0] board_setup_step;
 
     // Scalar commands and debug snapshots share the largest scalar payload.
-    logic [87:0] operand_bytes;
+    logic [OPERAND_BITS-1:0] operand_bytes;
 
     // Command status and response to send when the controller completes
-    logic [7:0] active_opcode;
     logic [2:0] latched_error_code;
     logic search_active;
     ResponseKind pending_resp_kind;
@@ -73,9 +71,8 @@ module engine_command_layer #(
     ResponseKind resp_kind;
     logic [3:0] resp_status;
     logic [2:0] resp_error_code;
-    logic [7:0] resp_active_opcode;
 
-    // Command payloads and cached search results share one synchronous byte port.
+    // Payloads start at zero. The top quarter uses the response index directly, skipping the opcode.
     logic [7:0] scratch_ram [0:63];
     logic [5:0] ram_address;
     logic ram_read_enable, ram_write_enable;
@@ -85,101 +82,6 @@ module engine_command_layer #(
         if (ram_write_enable) scratch_ram[ram_address] <= ram_write_data;
         if (ram_read_enable) ram_read_data <= scratch_ram[ram_address];
     end
-
-    // Reject unknown host commands before receiving any payload.
-    function automatic logic command_known(input logic [7:0] opcode);
-        // Command opcodes are distinct; default retains handling of other bytes.
-        unique case (opcode)
-            ENGINE_CMD_GET_STATUS,
-            ENGINE_CMD_SET_BOARD,
-            ENGINE_CMD_MAKE_MOVE,
-            ENGINE_CMD_NEW_GAME,
-            ENGINE_CMD_SEARCH_DEPTH,
-            ENGINE_CMD_SEARCH_FIXED_TIME,
-            ENGINE_CMD_SEARCH_ON_CLOCK,
-            ENGINE_CMD_SEARCH_NODES,
-            ENGINE_CMD_KILL,
-            ENGINE_CMD_GET_SEARCH_RESULT: return 1'b1;
-            ENGINE_CMD_GET_DEBUG_STAT: return 1'b1;
-            ENGINE_CMD_GET_BUILD_INFO: return 1'b1;
-            default: return 1'b0;
-        endcase
-    endfunction : command_known
-
-    // Count payload bytes following the command opcode.
-    function automatic logic [5:0] payload_length(input logic [7:0] opcode);
-        // Command opcodes are distinct; default retains handling of other bytes.
-        unique case (opcode)
-            ENGINE_CMD_SET_BOARD:         return 6'd36;
-            ENGINE_CMD_MAKE_MOVE:         return 6'd2;
-            ENGINE_CMD_SEARCH_DEPTH:      return 6'd1;
-            ENGINE_CMD_SEARCH_FIXED_TIME: return 6'd6;
-            ENGINE_CMD_SEARCH_ON_CLOCK:   return 6'd11;
-            ENGINE_CMD_SEARCH_NODES:      return 6'd5;
-            ENGINE_CMD_GET_DEBUG_STAT:    return 6'd1;
-            default:                      return 6'd0;
-        endcase
-    endfunction : payload_length
-
-    // Count the full response including its leading opcode.
-    function automatic logic [3:0] response_length(input ResponseKind kind);
-        // Response kinds have distinct encodings.
-        unique case (kind)
-            RESP_STATUS: return 4'd4;
-            RESP_ACK:    return 4'd2;
-            RESP_SEARCH: return ENGINE_SEARCH_RESPONSE_BYTES;
-            RESP_DEBUG:  return 4'd7;
-            RESP_ERROR:  return 4'd3;
-            RESP_BUILD_INFO: return 4'd15;
-            default:     return 4'd0;
-        endcase
-    endfunction : response_length
-
-    // Select the first byte of the host response.
-    function automatic logic [7:0] response_opcode(input ResponseKind kind);
-        // Response kinds have distinct encodings.
-        unique case (kind)
-            RESP_STATUS: return ENGINE_RESP_STATUS;
-            RESP_ACK:    return ENGINE_RESP_ACK;
-            RESP_SEARCH: return ENGINE_RESP_SEARCH_RESULT;
-            RESP_DEBUG:  return ENGINE_RESP_DEBUG_STAT;
-            RESP_ERROR:  return ENGINE_RESP_ERROR;
-            RESP_BUILD_INFO: return ENGINE_RESP_BUILD_INFO;
-            default:     return 8'h00;
-        endcase
-    endfunction : response_opcode
-
-    // Check reserved fields as each payload byte arrives.
-    function automatic logic payload_byte_invalid(
-        input logic [7:0] opcode,
-        input logic [5:0] byte_index,
-        input logic [7:0] value
-    );
-        // Command opcodes are distinct; default retains handling of other bytes.
-        unique case (opcode)
-            ENGINE_CMD_SET_BOARD: begin
-                if (byte_index < 6'd32) begin
-                    return (value[2:0] == SPARE_PIECE) || (value[6:4] == SPARE_PIECE);
-                end
-                if (byte_index == 6'd32 || byte_index == 6'd33) begin
-                    return value[7:4] != 4'b0000;
-                end
-                if (byte_index == 6'd34) begin
-                    return value[7:1] != 7'b0000000;
-                end
-                if (byte_index == 6'd35) begin
-                    return value[7] != 1'b0;
-                end
-                return 1'b0;
-            end
-
-            ENGINE_CMD_MAKE_MOVE: begin
-                return byte_index == 6'd1 && value[7:6] != 2'b00;
-            end
-
-            default: return 1'b0;
-        endcase
-    endfunction : payload_byte_invalid
 
     // Encode directly from the controller's held completion; no duplicate result register bank.
     function automatic logic [7:0] search_result_byte(input logic [3:0] index);
@@ -196,11 +98,11 @@ module engine_command_layer #(
             4'd8: return search_resp.nodes_count[31:24];
             4'd9: return search_resp.nodes_count[39:32];
             4'd10: return search_resp.completed_depth;
-            4'd11: return {5'b0, search_resp.end_reason[2:0]};
+            ENGINE_SEARCH_END_INDEX: return {5'b0, search_resp.end_reason[2:0]};
             4'd12: return {search_resp.ponder_move.to_pos,
                 (search_resp.ponder_move.from_pos == Position'(0) && search_resp.ponder_move.to_pos == Position'(0))
                     ? 2'b00 : search_resp.ponder_move.promo_piece};
-            4'd13: return {2'b00, search_resp.ponder_move.from_pos};
+            LAST_RESULT_INDEX: return {2'b00, search_resp.ponder_move.from_pos};
             default: return '0;
         endcase
     endfunction : search_result_byte
@@ -216,22 +118,22 @@ module engine_command_layer #(
             CMD_LOAD_READ: ram_read_enable = 1'b1;
             CMD_BOARD_READ: begin
                 ram_read_enable = 1'b1;
-                if (board_setup_step < 7'd64) ram_address = board_setup_step[6:1];
+                if (board_setup_step < BOARD_SQUARES) ram_address = board_setup_step[6:1];
                 else unique case (board_setup_step[1:0])
-                    2'd0: ram_address = 6'd32;
-                    2'd1: ram_address = 6'd34;
-                    2'd2: ram_address = 6'd33;
-                    2'd3: ram_address = 6'd35;
+                    2'd0: ram_address = ENGINE_BOARD_CASTLING_INDEX;
+                    2'd1: ram_address = ENGINE_BOARD_TURN_INDEX;
+                    2'd2: ram_address = ENGINE_BOARD_EN_PASSANT_INDEX;
+                    2'd3: ram_address = ENGINE_BOARD_HALFMOVE_INDEX;
                 endcase
             end
             CMD_CACHE_RESULT: begin
-                ram_address = RESULT_BASE_ADDR + {2'b0, resp_byte_index} - 6'd1;
+                ram_address = {2'b11, resp_byte_index};
                 ram_write_data = search_result_byte(resp_byte_index);
                 ram_write_enable = search_resp_valid;
             end
             CMD_OUTPUT_READ: begin
                 ram_read_enable = 1'b1;
-                ram_address = RESULT_BASE_ADDR + {2'b0, resp_byte_index} - 6'd1;
+                ram_address = {2'b11, resp_byte_index};
             end
             default: begin end
         endcase
@@ -246,7 +148,7 @@ module engine_command_layer #(
         if (state == CMD_BOARD_UPDATE) begin
             search_req_valid = 1'b1;
             search_req.operation = ENGINE_CTRL_BOARD_UPDATE;
-            if (board_setup_step < 7'd64) begin
+            if (board_setup_step < BOARD_SQUARES) begin
                 search_req.board_op = BOARD_SET_TILE_OP;
                 search_req.move.to_pos = Position'(board_setup_step[5:0]);
                 search_req.board_wr_data = {3'b0, board_setup_step[0] ? ram_read_data[7:4] : ram_read_data[3:0]};
@@ -311,6 +213,8 @@ module engine_command_layer #(
     assign tx_valid = rst_n && state == CMD_OUTPUT;
     assign rx_accepted = rx_valid && rx_ready;
     assign tx_accepted = tx_valid && tx_ready;
+    // Replies are issued after retirement, so only ready and error can be set.
+    assign resp_status = {resp_error_code != 3'd0, 2'b00, 1'b1};
     assign error_flag = latched_error_code != '0;
 
     // Hold live search results for caching. Drain abandoned completions in all other states
@@ -319,7 +223,7 @@ module engine_command_layer #(
         search_resp_ready = 1'b1;
         if (state == CMD_WAIT_RESULT && search_active && !search_resp.error)
             search_resp_ready = 1'b0;
-        if (state == CMD_CACHE_RESULT) search_resp_ready = resp_byte_index == 4'd13;
+        if (state == CMD_CACHE_RESULT) search_resp_ready = resp_byte_index == LAST_RESULT_INDEX;
         if (state == CMD_ISSUE_KILL) search_resp_ready = 1'b0;
     end
 
@@ -331,14 +235,14 @@ module engine_command_layer #(
             RESP_STATUS: unique case (resp_byte_index)
                 4'd1: tx_data = {4'b0, resp_status};
                 4'd2: tx_data = {5'b0, resp_error_code};
-                4'd3: tx_data = resp_active_opcode;
+                4'd3: tx_data = 8'd0; // No active command when status is sent.
                 default: tx_data = 'x;
             endcase
             RESP_ACK: tx_data = {4'b0, resp_status};
             RESP_ERROR: tx_data = resp_byte_index == 4'd1 ? {5'b0, resp_error_code} : {4'b0, resp_status};
             RESP_SEARCH: begin
                 tx_data = cached_result_valid ? ram_read_data : 8'd0;
-                if (resp_byte_index == 4'd11 && cached_result_error)
+                if (resp_byte_index == ENGINE_SEARCH_END_INDEX && cached_result_error)
                     tx_data = ENGINE_END_ERROR;
             end
             RESP_DEBUG: unique case (resp_byte_index)
@@ -376,27 +280,24 @@ module engine_command_layer #(
     end
 
     // Snapshot only response control; data lives in RAM or the held controller completion.
-    task automatic start_response(input ResponseKind kind, input logic [2:0] code, input logic searching);
+    task automatic start_response(input ResponseKind kind, input logic [2:0] code);
         resp_kind <= kind;
         resp_byte_index <= 4'd0;
         resp_error_code <= code;
-        resp_active_opcode <= searching ? active_opcode : 8'd0;
-        resp_status <= {code != 3'd0, 1'b0, searching, 1'b1};
         state <= CMD_OUTPUT_READ;
     endtask : start_response
 
     // Protocol errors leave the last completed search cache intact.
     task automatic latch_error(input logic [7:0] code);
         latched_error_code <= code[2:0];
-        active_opcode <= 8'd0;
         search_active <= 1'b0;
-        start_response(RESP_ERROR, code[2:0], 1'b0);
+        start_response(RESP_ERROR, code[2:0]);
     endtask : latch_error
 
     // Advance a board replay only after the individual controller operation completes.
     task automatic finish_board_update();
         if (search_resp.error) latch_error(ENGINE_ERR_INTERNAL);
-        else if (board_setup_step == 7'd67) start_response(RESP_ACK, latched_error_code, 1'b0);
+        else if (board_setup_step == BOARD_SETUP_STEPS - 7'd1) start_response(RESP_ACK, latched_error_code);
         else begin
             board_setup_step <= board_setup_step + 7'd1;
             state <= CMD_BOARD_READ;
@@ -410,26 +311,23 @@ module engine_command_layer #(
             // and response metadata before the FSM can consume those payloads.
             state <= CMD_IDLE;
             latched_error_code <= '0;
-            active_opcode <= '0;
             search_active <= 1'b0;
             cached_result_valid <= 1'b0;
             cached_result_error <= 1'b0;
             debug_stat_address <= '0;
         end else unique case (state)
             CMD_IDLE: begin
-                active_opcode <= 8'd0;
                 if (rx_accepted) begin
                     cmd_opcode <= rx_data;
                     if (!command_known(rx_data)) latch_error(ENGINE_ERR_UNKNOWN_OPCODE);
                     else if (payload_length(rx_data) != 0) begin
                         payload_byte_index <= 6'd0;
                         payload_invalid <= 1'b0;
-                        active_opcode <= rx_data;
                         state <= CMD_RECEIVE_PAYLOAD;
                     end else unique case (rx_data)
-                        ENGINE_CMD_GET_STATUS: start_response(RESP_STATUS, latched_error_code, 1'b0);
-                        ENGINE_CMD_GET_SEARCH_RESULT: start_response(RESP_SEARCH, latched_error_code, 1'b0);
-                        ENGINE_CMD_GET_BUILD_INFO: start_response(RESP_BUILD_INFO, latched_error_code, 1'b0);
+                        ENGINE_CMD_GET_STATUS: start_response(RESP_STATUS, latched_error_code);
+                        ENGINE_CMD_GET_SEARCH_RESULT: start_response(RESP_SEARCH, latched_error_code);
+                        ENGINE_CMD_GET_BUILD_INFO: start_response(RESP_BUILD_INFO, latched_error_code);
                         ENGINE_CMD_NEW_GAME: begin
                             pending_resp_kind <= RESP_ACK;
                             state <= CMD_ISSUE_REQUEST;
@@ -457,12 +355,12 @@ module engine_command_layer #(
             end
             CMD_LOAD_READ: state <= CMD_LOAD_LATCH;
             CMD_LOAD_LATCH: begin
-                operand_bytes <= {ram_read_data, operand_bytes[87:8]};
-                if (payload_byte_index == 6'd10) begin
+                operand_bytes <= {ram_read_data, operand_bytes[OPERAND_BITS-1:8]};
+                if (payload_byte_index == ENGINE_SEARCH_ON_CLOCK_BYTES - 6'd1) begin
                     if (cmd_opcode == ENGINE_CMD_GET_DEBUG_STAT) begin
                         // Byte zero is the final low byte after this last shift.
                         debug_stat_address <= operand_bytes[15:8];
-                        start_response(RESP_DEBUG, latched_error_code, 1'b0);
+                        start_response(RESP_DEBUG, latched_error_code);
                     end else begin
                         pending_resp_kind <= cmd_opcode == ENGINE_CMD_MAKE_MOVE ? RESP_ACK : RESP_SEARCH;
                         state <= CMD_ISSUE_REQUEST;
@@ -492,13 +390,17 @@ module engine_command_layer #(
                     latch_error(ENGINE_ERR_MALFORMED_PAYLOAD);
                 else if (search_resp_valid) begin
                     if (search_resp.error) begin
-                        cached_result_error <= 1'b1;
+                        // A failed search supersedes the previous result. Other commands preserve it.
+                        if (search_active) begin
+                            cached_result_valid <= 1'b0;
+                            cached_result_error <= 1'b1;
+                        end
                         latch_error(ENGINE_ERR_INTERNAL);
                     end else if (search_active) begin
                         if (rx_accepted) pending_resp_kind <= RESP_STATUS;
                         resp_byte_index <= 4'd1;
                         state <= CMD_CACHE_RESULT;
-                    end else start_response(pending_resp_kind, latched_error_code, 1'b0);
+                    end else start_response(pending_resp_kind, latched_error_code);
                 end else if (rx_accepted) begin
                     pending_resp_kind <= RESP_STATUS;
                     state <= CMD_ISSUE_KILL;
@@ -506,11 +408,11 @@ module engine_command_layer #(
             end
             CMD_ISSUE_KILL: if (search_req_ready || search_resp_valid) state <= CMD_WAIT_RESULT;
             CMD_CACHE_RESULT: if (search_resp_valid) begin
-                if (resp_byte_index == 4'd13) begin
+                if (resp_byte_index == LAST_RESULT_INDEX) begin
                     cached_result_valid <= 1'b1;
                     cached_result_error <= 1'b0;
                     search_active <= 1'b0;
-                    start_response(pending_resp_kind, latched_error_code, 1'b0);
+                    start_response(pending_resp_kind, latched_error_code);
                 end else resp_byte_index <= resp_byte_index + 4'd1;
             end
             CMD_OUTPUT_READ: begin

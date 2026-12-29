@@ -8,7 +8,7 @@ The engine shares the following SystemVerilog packages. Subsystem-specific types
 | [chess_helpers](../../hardware/rtl/engine/chess_helpers.sv) | Board geometry, move classification, Zobrist feature encoding and score arithmetic. |
 | [engine_types](../../hardware/rtl/engine/engine_types.sv) | Thread and ply indices, time and node counters. |
 | [engine_defs](../../hardware/rtl/engine/engine_defs.sv) | Command state, search requests, results and termination reasons. |
-| [engine_protocol_defs](../../hardware/rtl/engine/engine_protocol_defs.sv) | Host opcodes, response identifiers, errors and debug addresses. |
+| [engine_protocol_defs](../../hardware/rtl/engine/engine_protocol_defs.sv) | Host opcodes, packet lengths, payload validation, response encoding, errors and debug addresses. |
 
 ## Board state
 

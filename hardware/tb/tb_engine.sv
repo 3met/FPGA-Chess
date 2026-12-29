@@ -160,13 +160,15 @@ module tb_engine;
         check(!output_seen, label);
     endtask : expect_no_output
 
+    // Hold a mock completion until the command layer accepts it.
     task automatic send_mock_response(
         input Move best_move,
         input EvalScore score,
         input NodeCountType nodes,
         input logic [7:0] depth,
         input logic [7:0] end_reason,
-        input Move ponder_move
+        input Move ponder_move,
+        input logic failed = 1'b0
     );
         search_resp = EngineControllerResponse'('0);
         search_resp.best_move = best_move;
@@ -175,6 +177,7 @@ module tb_engine;
         search_resp.nodes_count = nodes;
         search_resp.completed_depth = depth;
         search_resp.end_reason = end_reason;
+        search_resp.error = failed;
         search_resp_valid = 1'b1;
         #1;
         while (!search_resp_ready) do_clock(1);
@@ -420,6 +423,14 @@ module tb_engine;
 
         // Reusing the command RAM must preserve the last search result.
         test_set_board_and_moves();
+
+        // A controller error on a move must preserve every cached search field.
+        send_byte(ENGINE_CMD_MAKE_MOVE);
+        send_byte(8'h70);
+        send_byte(8'h0c);
+        capture_request_without_response(captured);
+        send_mock_response(NULL_MOVE, '0, '0, '0, ENGINE_END_ERROR, NULL_MOVE, 1'b1);
+        expect_error_response(ENGINE_ERR_INTERNAL);
         send_byte(ENGINE_CMD_GET_SEARCH_RESULT);
         expect_byte(ENGINE_RESP_SEARCH_RESULT, "cached search response type");
         expect_byte(8'h70, "cached search best move byte 0");
@@ -443,6 +454,19 @@ module tb_engine;
         expect_byte(ENGINE_END_DEPTH_LIMIT, "cached search end reason");
         expect_byte(8'h90, "cached search ponder move byte 0");
         expect_byte(8'h34, "cached search ponder move byte 1");
+
+        // A failed search replaces the prior result with only an error end reason.
+        send_byte(ENGINE_CMD_SEARCH_DEPTH);
+        send_byte(8'd5);
+        accept_request(captured);
+        send_mock_response(NULL_MOVE, '0, '0, '0, ENGINE_END_ERROR, NULL_MOVE, 1'b1);
+        expect_error_response(ENGINE_ERR_INTERNAL);
+        send_byte(ENGINE_CMD_GET_SEARCH_RESULT);
+        expect_byte(ENGINE_RESP_SEARCH_RESULT, "failed search response type");
+        repeat (10) expect_byte(8'd0, "failed search clears move, score, nodes and depth");
+        expect_byte(ENGINE_END_ERROR, "failed search end reason");
+        repeat (2) expect_byte(8'd0, "failed search clears ponder move");
+        clear_error_with_new_game();
     endtask : test_search
 
     task automatic test_search_limit_payloads();
