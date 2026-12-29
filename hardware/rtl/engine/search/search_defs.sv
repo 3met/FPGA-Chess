@@ -151,6 +151,63 @@ package search_defs;
         logic [1:0] failed_quiet_count;
     } SearchStackEntry;
 
+    // Pending evaluation operands come from the registered request owner.
+    typedef struct packed {
+        ThreadID thread_id;
+        nnue_defs::NnueSlot slot;
+        Color turn;
+        PieceCount piece_count;
+        PstEvalPair pst;
+    } NnueEvalRequest;
+
+    // Each board stage reads its own tagged thread without registering wide data.
+    typedef struct packed {
+        SearchDepth depth;
+        logic [7:0] legal_move_count;
+        PlyIndex ply;
+        logic research;
+        move_generation_defs::MoveBucketIndex bucket;
+    } BoardDepthContext;
+
+    typedef struct packed {
+        SearchStackEntry node;
+        FullBoard board;
+        Move candidate;
+        PlyIndex ply;
+        logic in_check, research;
+        EvalScore return_score;
+    } BoardWindowContext;
+
+    typedef struct packed {
+        SearchStackEntry node;
+        FullBoard board;
+        Move candidate;
+        logic research, validation_pending;
+        nnue_defs::NnueSlot cached_reverses;
+    } BoardCommitContext;
+
+    // Probe issue, response arrival and consumption can each have a different owner.
+    typedef struct packed {
+        SearchDepth depth;
+        PlyIndex ply;
+        HalfmoveClock halfmove_clock;
+        EvalScore alpha, beta;
+        logic zero_window, entered_by_null, in_check, seen_before;
+        logic validation_forced, history_required, validation_passed;
+    } TTPolicyContext;
+
+    typedef struct packed {
+        SearchDepth depth;
+        EvalScore alpha, beta;
+        logic stand_pat, rfp, futility;
+    } EvalPolicyContext;
+
+    typedef struct packed {
+        PlyIndex ply;
+        EvalScore best_score;
+        logic has_legal, qsearch, in_check;
+    } TerminalPolicyContext;
+
     // Round-robin arbitration cursors
     typedef struct packed {
         ThreadID main;

@@ -177,7 +177,7 @@
         new_game();
         saved_depth = PlyIndex'(dut.search_stack_top[0].remaining_depth);
         #1;
-        check(!dut.node_policy_pipeline.tt_score_cutoff_eligible(ThreadID'(0)),
+        check(!dut.node_policy_pipeline.tt_score_cutoff_eligible(dut.scheduler.tt_context[0]),
             {label, " root score is cutoff-ineligible"});
         dut.threads[0].context_regs.search_ply = PlyIndex'(1);
         dut.threads[0].context_regs.search_repetition_seen_before = 1'b0;
@@ -185,11 +185,11 @@
         // These direct policy checks complete without a clock edge; restore the fixture afterward.
         dut.threads[0].context_regs.search_stack_top.remaining_depth = 5'd1;
         #1;
-        check(dut.node_policy_pipeline.tt_score_cutoff_eligible(ThreadID'(0)),
+        check(dut.node_policy_pipeline.tt_score_cutoff_eligible(dut.scheduler.tt_context[0]),
             {label, " child score remains cutoff-eligible"});
         dut.threads[0].context_regs.search_repetition_seen_before = 1'b1;
         #1;
-        check(!dut.node_policy_pipeline.tt_score_cutoff_eligible(ThreadID'(0)),
+        check(!dut.node_policy_pipeline.tt_score_cutoff_eligible(dut.scheduler.tt_context[0]),
             {label, " repeated child rejects TT score cutoffs"});
         dut.threads[0].context_regs.search_stack_top.remaining_depth = saved_depth;
         dut.threads[0].context_regs.search_ply = PlyIndex'(0);

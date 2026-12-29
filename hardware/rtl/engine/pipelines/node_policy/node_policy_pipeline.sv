@@ -10,30 +10,25 @@ import search_helpers::*;
 module node_policy_pipeline #(
     parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
-    input logic search_repetition_seen_before[0:THREAD_COUNT-1],
-    input logic search_tt_validation_passed[0:THREAD_COUNT-1],
-    input logic search_tt_validation_forced[0:THREAD_COUNT-1],
-    input logic search_tt_history_required[0:THREAD_COUNT-1],
-    input FullBoard search_board[0:THREAD_COUNT-1],
-    input logic search_board_in_check[0:THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
-    input PlyIndex search_ply[0:THREAD_COUNT-1],
-    input logic [THREAD_COUNT-1:0] search_terminal_no_move_mask,
-    input logic search_eval_is_stand_pat[0:THREAD_COUNT-1],
-    input logic search_eval_is_rfp[0:THREAD_COUNT-1],
-    input logic search_eval_is_futility[0:THREAD_COUNT-1],
+    input logic clk,
+    input logic core_rst_n,
+    input logic search_running,
+
+    // Independent requests, arrivals and buffered responses.
+    input TTPolicyContext lookup_ctx,
+    input TTPolicyContext response_ctx,
+    input TTPolicyContext consume_ctx,
+    input EvalPolicyContext eval_ctx,
+    input TerminalPolicyContext terminal_ctx,
+    input logic terminal_no_move,
     input EvalScore nnue_result,
     input logic tt_lookup_resp_valid,
     input TTLookupResponse tt_lookup_resp,
     input logic search_tt_consume_valid,
-    input ThreadID search_tt_lookup_issue_thread,
     input ThreadID search_tt_consume_thread,
     input TTLookupResponse search_tt_consume_response,
-    input ThreadID eval_tid,
     input ThreadID terminal_tid,
-    input logic search_running,
-    input logic core_rst_n,
-    input logic clk,
+
     output logic terminal_result_valid_pipe,
     output ThreadID terminal_result_thread_pipe,
     output EvalScore terminal_result_score_pipe,
@@ -75,61 +70,50 @@ module node_policy_pipeline #(
             && beta < MATE_THRESHOLD;
     endfunction : rfp_node_eligible
 
-    // Even depth-zero requests select a root move; only descendants enter quiescence.
-    function automatic logic search_in_qsearch(input ThreadID thread);
-        return search_ply[thread] != PlyIndex'(0)
-            && search_stack_top[thread].remaining_depth == SearchDepth'(0);
-    endfunction : search_in_qsearch
-
     // Cache position/depth eligibility together with the beta-bound test in the
     // saved node when launching the TT lookup. Alpha can change on TT response,
     // so unit-window eligibility stays live.
-    function automatic logic search_thread_null_candidate(input int thread_index);
-        automatic SearchDepth depth = search_stack_top[thread_index].remaining_depth;
+    function automatic logic null_candidate(input TTPolicyContext ctx);
+        automatic SearchDepth depth = ctx.depth;
         automatic SearchDepth reduction = depth < SearchDepth'(NULL_DEEP_DEPTH_THRESHOLD)
             ? SearchDepth'(NULL_SHALLOW_REDUCTION) : SearchDepth'(NULL_DEEP_REDUCTION);
         automatic logic [7:0] halfmove_depth_sum;
         // halfmove + null_child_depth + 1 < FIFTY_MOVE_PLIES is equivalent to this
         // single-adder form because null_child_depth = depth - 1 - reduction.
-        halfmove_depth_sum = {1'b0, search_board[thread_index].halfmove_clock}
+        halfmove_depth_sum = {1'b0, ctx.halfmove_clock}
             + 8'(depth);
-        return search_ply[thread_index] != PlyIndex'(0)
-            && search_stack_top[thread_index].remaining_depth >= SearchDepth'(NULL_MINIMUM_DEPTH)
-            && !search_board_in_check[thread_index]
-            && !search_stack_top[thread_index].entered_by_null
+        return ctx.ply != PlyIndex'(0)
+            && ctx.depth >= SearchDepth'(NULL_MINIMUM_DEPTH)
+            && !ctx.in_check
+            && !ctx.entered_by_null
             && halfmove_depth_sum < 8'(FIFTY_MOVE_PLIES + int'(reduction));
-    endfunction : search_thread_null_candidate
-
-    function automatic TTDepth search_remaining_depth(input ThreadID thread);
-        return TTDepth'(search_stack_top[thread].remaining_depth);
-    endfunction : search_remaining_depth
+    endfunction : null_candidate
 
     // Root and previously seen nodes use TT hits for ordering only; their
     // scores depend on the current search or repetition history.
-    function automatic logic tt_score_cutoff_eligible(input ThreadID thread);
+    function automatic logic tt_score_cutoff_eligible(input TTPolicyContext ctx);
         // The key omits the halfmove clock: a horizon reaching the draw boundary
         // cannot reuse a score computed with a different reversible history.
-        return search_ply[thread] != PlyIndex'(0)
-            && !search_repetition_seen_before[thread]
-            && (int'(search_board[thread].halfmove_clock) + int'(search_remaining_depth(thread)) < FIFTY_MOVE_PLIES);
+        return ctx.ply != PlyIndex'(0)
+            && !ctx.seen_before
+            && (int'(ctx.halfmove_clock) + int'(TTDepth'(ctx.depth)) < FIFTY_MOVE_PLIES);
     endfunction : tt_score_cutoff_eligible
 
     // Repetition history can affect a TT score only after enough reversible
     // moves have accumulated; forced validation extends the depth check only.
-    function automatic logic tt_history_validation_required(input ThreadID thread);
-        return search_board[thread].halfmove_clock
+    function automatic logic tt_history_validation_required(input TTPolicyContext ctx);
+        return ctx.halfmove_clock
                 > HalfmoveClock'(TT_VALIDATE_BYPASS_HALFMOVES)
-            && (search_tt_validation_forced[thread]
-                || search_remaining_depth(thread) >= TTDepth'(TT_VALIDATE_MINIMUM_DEPTH));
+            && (ctx.validation_forced
+                || TTDepth'(ctx.depth) >= TTDepth'(TT_VALIDATE_MINIMUM_DEPTH));
     endfunction : tt_history_validation_required
 
     // Cache invariant comparisons while the probe is in flight.
     always_comb begin
-        automatic ThreadID tid = search_tt_lookup_issue_thread;
-        tt_rfp_eligible = rfp_node_eligible(search_stack_top[tid].remaining_depth,
-            search_stack_top[tid].zero_window_node, search_board_in_check[tid], search_stack_top[tid].beta);
-        tt_null_eligible = search_thread_null_candidate(tid) && null_beta_eligible(search_stack_top[tid].beta);
-        tt_history_required = tt_history_validation_required(tid);
+        tt_rfp_eligible = rfp_node_eligible(lookup_ctx.depth, lookup_ctx.zero_window,
+            lookup_ctx.in_check, lookup_ctx.beta);
+        tt_null_eligible = null_candidate(lookup_ctx) && null_beta_eligible(lookup_ctx.beta);
+        tt_history_required = tt_history_validation_required(lookup_ctx);
     end
 
     // Capture depth and position checks alongside the response, before consume
@@ -138,18 +122,18 @@ module node_policy_pipeline #(
     always_ff @(posedge clk) begin
         if (tt_lookup_resp_valid)
             score_eligible[tt_lookup_resp.thread_id] <=
-                tt_lookup_resp.depth >= search_remaining_depth(tt_lookup_resp.thread_id)
-                && tt_score_cutoff_eligible(tt_lookup_resp.thread_id);
+                tt_lookup_resp.depth >= TTDepth'(response_ctx.depth)
+                && tt_score_cutoff_eligible(response_ctx);
     end
 
     // Validation status can change while the response is held.
     always_comb begin
         automatic ThreadID tid = search_tt_consume_thread;
         automatic TTLookupResponse hit = search_tt_consume_response;
-        automatic EvalScore alpha = search_stack_top[tid].alpha;
-        automatic EvalScore beta = search_stack_top[tid].beta;
+        automatic EvalScore alpha = consume_ctx.alpha;
+        automatic EvalScore beta = consume_ctx.beta;
         automatic logic eligible = hit.hit && score_eligible[tid];
-        automatic logic validate = search_tt_history_required[tid] && !search_tt_validation_passed[tid];
+        automatic logic validate = consume_ctx.history_required && !consume_ctx.validation_passed;
         tt_policy = '0;
         tt_policy.score = hit.score;
         tt_policy.validate = eligible && validate && hit.score > DRAW_EVAL_SCORE
@@ -163,25 +147,24 @@ module node_policy_pipeline #(
 
     // Eval responses are unstallable and can coincide with a different thread's probe.
     always_comb begin
-        automatic SearchStackEntry node = search_stack_top[eval_tid];
         automatic EvalScore score = nnue_result;
         eval_policy = '0;
         eval_policy.score = score;
-        eval_policy.raises = search_eval_is_stand_pat[eval_tid] && score > node.alpha;
-        eval_policy.unit_window = node.beta == score_successor(score);
-        eval_policy.cutoff = search_eval_is_stand_pat[eval_tid] ? score >= node.beta
-            : search_eval_is_rfp[eval_tid] ? rfp_prunes(score, node.beta, node.remaining_depth)
-            : !search_eval_is_futility[eval_tid];
+        eval_policy.raises = eval_ctx.stand_pat && score > eval_ctx.alpha;
+        eval_policy.unit_window = eval_ctx.beta == score_successor(score);
+        eval_policy.cutoff = eval_ctx.stand_pat ? score >= eval_ctx.beta
+            : eval_ctx.rfp ? rfp_prunes(score, eval_ctx.beta, eval_ctx.depth)
+            : !eval_ctx.futility;
     end
 
     // Stage terminal scoring separately so move exhaustion cannot lengthen dispatch.
     always_ff @(posedge clk) begin
-        terminal_result_valid_pipe <= core_rst_n && search_running && |search_terminal_no_move_mask;
+        terminal_result_valid_pipe <= core_rst_n && search_running && terminal_no_move;
         terminal_result_thread_pipe <= terminal_tid;
-        terminal_result_score_pipe <= search_stack_top[terminal_tid].has_legal
-            || (search_in_qsearch(terminal_tid) && !search_board_in_check[terminal_tid])
-            ? search_stack_top[terminal_tid].best_score
-            : terminal_no_move_score(search_board_in_check[terminal_tid], search_ply[terminal_tid]);
+        terminal_result_score_pipe <= terminal_ctx.has_legal
+            || (terminal_ctx.qsearch && !terminal_ctx.in_check)
+            ? terminal_ctx.best_score
+            : terminal_no_move_score(terminal_ctx.in_check, terminal_ctx.ply);
     end
 
 `ifndef SYNTHESIS
@@ -190,12 +173,12 @@ module node_policy_pipeline #(
         if (search_tt_consume_valid) begin
             if (search_tt_consume_response.hit)
                 assert (score_eligible[search_tt_consume_thread]
-                    == (search_tt_consume_response.depth >= search_remaining_depth(search_tt_consume_thread)
-                        && tt_score_cutoff_eligible(search_tt_consume_thread)));
-            assert (search_tt_history_required[search_tt_consume_thread]
-                == tt_history_validation_required(search_tt_consume_thread));
-            if (tt_policy.cutoff && search_tt_history_required[search_tt_consume_thread])
-                assert (search_tt_validation_passed[search_tt_consume_thread]);
+                    == (search_tt_consume_response.depth >= TTDepth'(consume_ctx.depth)
+                        && tt_score_cutoff_eligible(consume_ctx)));
+            assert (consume_ctx.history_required
+                == tt_history_validation_required(consume_ctx));
+            if (tt_policy.cutoff && consume_ctx.history_required)
+                assert (consume_ctx.validation_passed);
         end
     end
 `endif

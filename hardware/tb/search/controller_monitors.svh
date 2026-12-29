@@ -46,6 +46,14 @@
             dut.move_quiet_cmd_board, dut.move_quiet_cmd_in_check, dut.move_quiet_cmd_suppress_valid,
             dut.move_quiet_cmd_suppress_move}));
 
+    // NNUE requests retain their selected live operands across evaluator stalls.
+    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
+        dut.nnue_eval_req_valid && !dut.nnue_eval_req_ready
+        |=> dut.nnue_eval_req_valid && $stable(dut.nnue_eval_req));
+    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
+        dut.nnue_plan_valid && !dut.nnue_plan_issued
+        |=> dut.nnue_plan_valid && $stable({dut.nnue_plan_thread, dut.nnue_selected_plan}));
+
     // Predict each rotation from the accepted operations on this edge.
     // Primary service and backpressure must leave the helper cursor unchanged.
     SearchDispatchCursors expected_cursors;
@@ -326,10 +334,10 @@
                 if (dut.state == CTRL_SEARCH_ROOT_INIT) begin
                     nnue_rebuild_seen = 1'b1;
 
-                end else if (dut.nnue_pipeline.nnue_delta_busy
+                end else if (dut.nnue_plan_valid
                         && !dut.nnue_plan[dut.nnue_plan_thread].copy)
                     nnue_delta_seen = 1'b1;
-                if (dut.nnue_pipeline.nnue_delta_busy
+                if (dut.nnue_plan_valid
                         && !dut.nnue_plan[dut.nnue_plan_thread].copy
                         && dut.nnue_plan[dut.nnue_plan_thread].mover.piece_type == KING
                         && dut.nnue_plan[dut.nnue_plan_thread].from_pos[2:0] == BoardFile'(4)
@@ -672,7 +680,8 @@
                     // Observe the candidate source, independently of the local
                     // depth-write implementation inside the controller.
                     lmr_expected_child_depth[lmr_tid] = 8'(dut.board_pipeline.policy.lmr_child_depth(
-                        dut.search_board_issue_thread,
+                        dut.search_stack_top[lmr_tid].remaining_depth,
+                        dut.search_stack_top[lmr_tid].legal_move_count,
                         dut.scheduler.move_board_bypass_valid
                             ? (dut.move_pop_resp_valid && dut.move_pop_resp_found
                                 ? dut.move_pop_resp_bucket : QUIET_MEDIUM_BUCKET)
@@ -793,7 +802,7 @@
                             dut.search_board_in_check[tid], dut.search_stack_top[tid].beta),
                         "cached RFP eligibility matches the node entry window");
                     check(dut.search_stack_top[tid].null_eligible
-                            == (dut.node_policy_pipeline.search_thread_null_candidate(tid)
+                            == (dut.node_policy_pipeline.null_candidate(dut.scheduler.tt_context[tid])
                                 && search_helpers::null_beta_eligible(dut.search_stack_top[tid].beta)),
                         "cached null-move eligibility matches the current node");
                 end
@@ -817,7 +826,7 @@
                 "cached pop issues no NNUE request");
             #1;
             check(dut.nnue_cached_reverses[tid] == before_count-1
-                    && dut.nnue_pipeline.nnue_slot[tid] == nnue_defs::NnueSlot'(parent)
+                    && nnue_defs::NnueSlot'(dut.search_ply[tid]) == nnue_defs::NnueSlot'(parent)
                     && dut.nnue_state_valid[tid] && !dut.nnue_plan_pending[tid],
                 "cached pop selects its parent and decrements the counter");
             check(dut.nnue_pipeline.nnue_evaluator.read_state(int'(tid), nnue_defs::NnueSlot'(parent)) === expected,
@@ -839,7 +848,7 @@
     always @(posedge clk) if (rst_n
             && dut.search_board_issue_valid && dut.search_board_issue_is_null) begin
         automatic int tid = int'(dut.search_board_issue_thread);
-        assert (dut.node_policy_pipeline.search_thread_null_candidate(tid)
+        assert (dut.node_policy_pipeline.null_candidate(dut.scheduler.tt_context[tid])
                 && search_helpers::null_beta_eligible(dut.search_stack_top[tid].beta))
             else $fatal(1, "null probe violates current node eligibility");
     end

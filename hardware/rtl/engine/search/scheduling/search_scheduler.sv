@@ -6,47 +6,125 @@ import board_defs::*;
 import engine_defs::*;
 import search_defs::*;
 import move_generation_defs::*;
+import nnue_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
 module search_scheduler #(
     parameter int THREAD_COUNT = engine_config::THREAD_COUNT
 ) (
+    // Control
+    input logic clk,
+    input logic core_rst_n,
     input SearchControllerState state,
+    input logic search_running,
+
+    // Active command and perft
     input EngineControllerRequest active_req,
     input FullBoard active_board,
     input ZobristKey active_zobrist_key,
     input PstEvalPair active_pst_eval,
     input PieceCount active_piece_count,
     input logic [6:0] new_setup_index,
+    output logic perft_move_request_accepted,
+    output logic perft_move_response_valid,
+    output logic perft_move_found,
+
+    // Thread requests and live positions
     input ThreadActions actions[THREAD_COUNT],
-    input TTLookupResponse search_tt_response[0:THREAD_COUNT-1],
-    input Move search_pending_move[0:THREAD_COUNT-1],
+    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
+    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
     input FullBoard search_board[0:THREAD_COUNT-1],
     input logic search_board_in_check[0:THREAD_COUNT-1],
     input ZobristKey search_zobrist_key[0:THREAD_COUNT-1],
     input PstEvalPair search_pst_eval[0:THREAD_COUNT-1],
     input PieceCount search_piece_count[0:THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
-    input PlyIndex search_ply[0:THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
+    input Move search_pending_move[0:THREAD_COUNT-1],
+    input MoveBucketIndex search_pending_move_bucket[0:THREAD_COUNT-1],
+    input logic search_pvs_research[0:THREAD_COUNT-1],
     input EvalScore search_return_score[0:THREAD_COUNT-1],
+    output ThreadAccepts accepts[THREAD_COUNT],
+    output ThreadID return_tid,
+
+    // Board issue
+    output logic search_board_issue_valid,
+    output ThreadID search_board_issue_thread,
+    output logic search_board_issue_is_null,
+    output BoardOp board_update_op,
+    output ThreadID board_update_thread_id,
+    output PlyIndex board_update_ply,
+    output FullBoard board_update_in,
+    output ZobristKey board_update_zobrist_in,
+    output PstEvalPair board_update_pst_in,
+    output PieceCount board_update_piece_count_in,
+    output Move board_update_move,
+    output logic [6:0] board_update_set_data,
+
+    // Board policy and stack write
+    input ThreadID search_board_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
+    input logic search_tt_validation_pending[0:THREAD_COUNT-1],
+    input NnueSlot nnue_cached_reverses[THREAD_COUNT],
+    output BoardDepthContext depth_ctx,
+    output BoardWindowContext window_ctx,
+    output BoardCommitContext commit_ctx,
+    input ThreadID stack_tid,
+    output PlyIndex stack_ply,
+    output SearchStackEntry stack_data,
+
+    // Noisy generation and direct move bypass
+    output logic move_cmd_valid,
     input logic move_cmd_ready,
+    output MoveGenCommand move_cmd,
+    output ThreadID move_cmd_thread,
+    output PlyIndex move_cmd_ply,
+    output FullBoard move_cmd_board,
+    output logic move_cmd_in_check,
+    output logic move_cmd_suppress_valid,
+    output Move move_cmd_suppress_move,
     input logic move_cmd_resp_valid,
     input ThreadID move_cmd_resp_thread,
     input logic move_cmd_resp_direct_valid,
     input Move move_cmd_resp_direct_move,
+
+    // Quiet generation
+    output logic move_quiet_cmd_valid,
     input logic move_quiet_cmd_ready,
+    output ThreadID move_quiet_cmd_thread,
+    output PlyIndex move_quiet_cmd_ply,
+    output FullBoard move_quiet_cmd_board,
+    output logic move_quiet_cmd_in_check,
+    output logic move_quiet_cmd_suppress_valid,
+    output Move move_quiet_cmd_suppress_move,
     input logic move_quiet_resp_valid,
     input ThreadID move_quiet_resp_thread,
-    input logic move_pop_ready_vec[THREAD_COUNT],
+
+    // Per-thread move storage
     input logic search_node_init_pending[THREAD_COUNT],
-    input PlyIndex move_pop_resp_ply_vec[THREAD_COUNT],
-    input logic move_pop_resp_valid_vec[THREAD_COUNT],
-    input logic move_pop_resp_found_vec[THREAD_COUNT],
+    output logic move_node_init_valid[THREAD_COUNT],
+    output PlyIndex move_node_init_ply[THREAD_COUNT],
+    output logic move_bad_noisy_enable[THREAD_COUNT],
+    output logic move_pop_valid_vec[THREAD_COUNT],
+    input logic move_pop_ready_vec[THREAD_COUNT],
+    output PlyIndex move_pop_ply_vec[THREAD_COUNT],
     input logic move_pop_resp_pending_vec[THREAD_COUNT],
+    input logic move_pop_resp_valid_vec[THREAD_COUNT],
+    output logic move_pop_resp_ready_vec[THREAD_COUNT],
+    input PlyIndex move_pop_resp_ply_vec[THREAD_COUNT],
+    input logic move_pop_resp_found_vec[THREAD_COUNT],
     input Move move_pop_resp_move_vec[THREAD_COUNT],
     input MoveBucketIndex move_pop_resp_bucket_vec[THREAD_COUNT],
+
+    // Shared pop response and perft reader
+    output logic move_pop_resp_valid,
+    output ThreadID move_pop_resp_thread,
+    output logic move_pop_resp_found,
+    output Move move_pop_resp_move,
+    output MoveBucketIndex move_pop_resp_bucket,
+    output logic move_pop_valid,
+    output logic move_pop_ready,
+
+    // Pending history updates
     input logic history_update_pending[0:THREAD_COUNT-1],
     input Color history_update_pending_color[0:THREAD_COUNT-1],
     input Position history_update_pending_from[0:THREAD_COUNT-1],
@@ -56,59 +134,8 @@ module search_scheduler #(
     input logic [11:0] history_update_pending_failed1[0:THREAD_COUNT-1],
     input logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1],
     input logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1],
-    input logic nnue_eval_pending,
-    input logic nnue_state_valid[0:THREAD_COUNT-1],
-    input logic tt_store_bank_valid,
-    input logic tt_store_bank,
-    input logic tt_lookup_req_ready,
-    input logic tt_lookup_resp_valid,
-    input TTLookupResponse tt_lookup_resp,
-    input logic tt_store_req_ready,
-    input TTAge tt_age,
-    input logic search_running,
-    input logic core_rst_n,
-    input logic clk,
-    output logic [THREAD_COUNT-1:0] search_terminal_no_move_mask,
-    output BoardOp board_update_op,
-    output FullBoard board_update_in,
-    output ZobristKey board_update_zobrist_in,
-    output PstEvalPair board_update_pst_in,
-    output PieceCount board_update_piece_count_in,
-    output Move board_update_move,
-    output logic [6:0] board_update_set_data,
-    output ThreadID board_update_thread_id,
-    output PlyIndex board_update_ply,
-    output logic perft_move_request_accepted,
-    output logic perft_move_response_valid,
-    output logic perft_move_found,
-    output logic move_cmd_valid,
-    output MoveGenCommand move_cmd,
-    output ThreadID move_cmd_thread,
-    output PlyIndex move_cmd_ply,
-    output FullBoard move_cmd_board,
-    output logic move_cmd_in_check,
-    output logic move_cmd_suppress_valid,
-    output Move move_cmd_suppress_move,
-    output logic move_quiet_cmd_valid,
-    output ThreadID move_quiet_cmd_thread,
-    output PlyIndex move_quiet_cmd_ply,
-    output FullBoard move_quiet_cmd_board,
-    output logic move_quiet_cmd_in_check,
-    output logic move_quiet_cmd_suppress_valid,
-    output Move move_quiet_cmd_suppress_move,
-    output logic move_pop_valid,
-    output logic move_pop_ready,
-    output logic move_pop_resp_valid,
-    output ThreadID move_pop_resp_thread,
-    output logic move_pop_resp_found,
-    output Move move_pop_resp_move,
-    output MoveBucketIndex move_pop_resp_bucket,
-    output logic move_pop_valid_vec[THREAD_COUNT],
-    output logic move_node_init_valid[THREAD_COUNT],
-    output PlyIndex move_node_init_ply[THREAD_COUNT],
-    output logic move_bad_noisy_enable[THREAD_COUNT],
-    output PlyIndex move_pop_ply_vec[THREAD_COUNT],
-    output logic move_pop_resp_ready_vec[THREAD_COUNT],
+
+    // Selected history update
     output logic move_history_update_valid,
     output ThreadID move_history_update_thread,
     output Color move_history_update_color,
@@ -119,24 +146,65 @@ module search_scheduler #(
     output logic [11:0] move_history_update_failed1,
     output logic [11:0] move_history_update_failed2,
     output logic [1:0] move_history_update_failed_count,
-    output logic tt_lookup_req_valid,
-    output TTLookupRequest tt_lookup_req,
-    output logic tt_store_req_valid,
-    output TTStoreRequest tt_store_req,
-    output logic search_board_issue_valid,
+
+    // NNUE updates and board completion bypass
+    input logic nnue_plan_pending[0:THREAD_COUNT-1],
+    input logic nnue_plan_inflight[0:THREAD_COUNT-1],
+    input SearchNnuePlan nnue_plan[0:THREAD_COUNT-1],
+    input logic board_complete,
+    input logic board_refresh,
+    input ThreadID board_result_thread,
+    output logic nnue_plan_valid,
+    output ThreadID nnue_plan_thread,
+    output SearchNnuePlan nnue_selected_plan,
+    input logic nnue_plan_issued,
+
+    // NNUE evaluation
+    input logic nnue_state_valid[0:THREAD_COUNT-1],
     output logic search_eval_issue_valid,
-    output logic search_tt_consume_valid,
-    output logic search_board_issue_is_null,
-    output ThreadID search_board_issue_thread,
     output ThreadID search_eval_issue_thread,
+    output logic nnue_eval_req_valid,
+    input logic nnue_eval_req_ready,
+    output NnueEvalRequest nnue_eval_req,
+
+    // TT lookup and store
+    input TTAge tt_age,
+    input logic tt_store_bank_valid,
+    input logic tt_store_bank,
     output ThreadID search_tt_lookup_issue_thread,
+    output logic tt_lookup_req_valid,
+    input logic tt_lookup_req_ready,
+    output TTLookupRequest tt_lookup_req,
+    input logic tt_lookup_resp_valid,
+    input TTLookupResponse tt_lookup_resp,
+    output logic tt_store_req_valid,
+    input logic tt_store_req_ready,
+    output TTStoreRequest tt_store_req,
+
+    // TT response consumption and policy
+    input TTLookupResponse search_tt_response[0:THREAD_COUNT-1],
+    input logic search_tt_validation_passed[0:THREAD_COUNT-1],
+    input logic search_tt_validation_forced[0:THREAD_COUNT-1],
+    input logic search_tt_history_required[0:THREAD_COUNT-1],
+    input logic search_repetition_seen_before[0:THREAD_COUNT-1],
+    output logic search_tt_consume_valid,
     output ThreadID search_tt_consume_thread,
     output TTLookupResponse search_tt_consume_response,
-    output ThreadID return_tid,
+    output TTPolicyContext lookup_ctx,
+    output TTPolicyContext response_ctx,
+    output TTPolicyContext consume_ctx,
+
+    // Evaluation and terminal policy
+    input ThreadID eval_tid,
+    input logic search_eval_is_stand_pat[0:THREAD_COUNT-1],
+    input logic search_eval_is_rfp[0:THREAD_COUNT-1],
+    input logic search_eval_is_futility[0:THREAD_COUNT-1],
+    output EvalPolicyContext eval_ctx,
     output ThreadID terminal_tid,
     output logic terminal_no_move,
-    output ThreadAccepts accepts[THREAD_COUNT]
+    output TerminalPolicyContext terminal_ctx
 );
+    logic [THREAD_COUNT-1:0] search_terminal_no_move_mask;
     logic [THREAD_COUNT-1:0] tt_transport_pending;
     SearchDispatchCursors search_dispatch;
     logic [THREAD_COUNT-1:0] search_store_mask;
@@ -272,7 +340,7 @@ module search_scheduler #(
         search_quiet_issue_valid = search_running
             && |search_quiet_mask;
         search_eval_issue_valid = search_running
-            && !nnue_eval_pending
+            && !nnue_eval_req_valid
             && |search_eval_mask;
         search_tt_lookup_issue_valid = search_running
             && |search_tt_lookup_mask;
@@ -318,6 +386,7 @@ module search_scheduler #(
         return index;
     endfunction : search_wrap_thread_index
 
+    // Wrap the rotation for non-power-of-two thread counts.
     function automatic ThreadID search_thread_after(input ThreadID thread);
         if (int'(thread) >= THREAD_COUNT - 1) begin
             return ThreadID'(0);
@@ -325,13 +394,13 @@ module search_scheduler #(
         return ThreadID'(int'(thread) + 1);
     endfunction : search_thread_after
 
-    // The primary thread has priority whenever it is eligible; helper threads
-    // are selected round-robin from the subsystem-specific cursor.
+    // Board work favors the primary thread. NNUE updates rotate across all owners.
     function automatic ThreadID search_select_thread(
         input SearchThreadMask ready_mask,
-        input ThreadID cursor
+        input ThreadID cursor,
+        input logic primary_first
     );
-        if (ready_mask[0]) return ThreadID'(0);
+        if (primary_first && ready_mask[0]) return ThreadID'(0);
         for (int offset = 0; offset < THREAD_COUNT; offset++) begin
             automatic int idx = search_wrap_thread_index(int'(cursor) + offset);
             if (ready_mask[idx]) return ThreadID'(idx);
@@ -341,8 +410,8 @@ module search_scheduler #(
 
     ThreadID board_cursor;
     assign search_dispatch.board = board_cursor;
-    assign search_board_work_thread = search_select_thread(search_board_mask, search_dispatch.board);
-    assign search_null_issue_thread = search_select_thread(search_null_mask, search_dispatch.board);
+    assign search_board_work_thread = search_select_thread(search_board_mask, search_dispatch.board, 1'b1);
+    assign search_null_issue_thread = search_select_thread(search_null_mask, search_dispatch.board, 1'b1);
     always_ff @(posedge clk) begin
         if (!core_rst_n || !search_running) board_cursor <= '0;
         else if (search_board_issue_valid && search_board_issue_thread != 0)
@@ -402,6 +471,139 @@ module search_scheduler #(
         .valid(|terminal_choices), .ready(1'b1),
         .selected(terminal_tid), .cursor(search_dispatch.main)
     );
+
+    // Register only the evaluation owner. The thread keeps its operands stable
+    // in EVAL_WAIT until the tagged score returns.
+    ThreadID nnue_eval_thread;
+    always_ff @(posedge clk) begin
+        if (!core_rst_n || !search_running)
+            nnue_eval_req_valid <= 1'b0;
+        else if (search_eval_issue_valid) begin
+            nnue_eval_req_valid <= 1'b1;
+            nnue_eval_thread <= search_eval_issue_thread;
+        end else if (nnue_eval_req_ready)
+            nnue_eval_req_valid <= 1'b0;
+    end
+
+    assign nnue_eval_req = '{
+        thread_id: nnue_eval_thread,
+        slot: NnueSlot'(search_ply[nnue_eval_thread]),
+        turn: search_board[nnue_eval_thread].turn,
+        piece_count: search_piece_count[nnue_eval_thread],
+        pst: search_pst_eval[nnue_eval_thread]
+    };
+
+    // A plan owns the encoder through its final feature. Exclude that owner
+    // before its in-flight flag is set so another plan can start immediately.
+    SearchThreadMask plan_choices;
+    ThreadID plan_cursor, plan_next_thread;
+    logic plan_start;
+    always_comb begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++)
+            plan_choices[tid] = nnue_plan_pending[tid] && !nnue_plan_inflight[tid]
+                && (!nnue_plan_valid || nnue_plan_thread != ThreadID'(tid));
+
+        // A fresh board result may bypass only into an idle encoder. The
+        // thread captures its plan on the same edge that we capture its ID.
+        plan_next_thread = |plan_choices
+            ? search_select_thread(plan_choices, plan_cursor, 1'b0) : board_result_thread;
+        plan_start = nnue_plan_valid
+            ? nnue_plan_issued && |plan_choices
+            : !nnue_eval_req_valid && (|plan_choices || (board_complete && board_refresh));
+    end
+
+    // Advance on acquisition, including bypasses, and hold through stalls.
+    always_ff @(posedge clk) begin
+        if (!core_rst_n || !search_running) begin
+            nnue_plan_valid <= 1'b0;
+            nnue_plan_thread <= '0;
+            plan_cursor <= '0;
+        end else if (plan_start) begin
+            nnue_plan_valid <= 1'b1;
+            nnue_plan_thread <= plan_next_thread;
+            plan_cursor <= search_thread_after(plan_next_thread);
+        end else if (nnue_plan_issued)
+            nnue_plan_valid <= 1'b0;
+    end
+    assign nnue_selected_plan = nnue_plan[nnue_plan_thread];
+
+    // Read the live owner of each board stage after its tag register. This
+    // includes the move and bucket saved on the edge of a bypassed push.
+    always_comb begin
+        automatic ThreadID depth_tid = search_board_tag_pipe[0];
+        automatic ThreadID window_tid = search_board_tag_pipe[1];
+        automatic ThreadID commit_tid = search_board_tag_pipe[2];
+        depth_ctx = '{
+            depth: search_stack_top[depth_tid].remaining_depth,
+            legal_move_count: search_stack_top[depth_tid].legal_move_count,
+            ply: search_ply[depth_tid],
+            research: search_pvs_research[depth_tid],
+            bucket: search_pending_move_bucket[depth_tid]
+        };
+        window_ctx = '{
+            node: search_stack_top[window_tid],
+            board: search_board[window_tid],
+            candidate: search_pending_move[window_tid],
+            ply: search_ply[window_tid],
+            in_check: search_board_in_check[window_tid],
+            research: search_pvs_research[window_tid],
+            return_score: search_return_score[window_tid]
+        };
+        commit_ctx = '{
+            node: search_stack_top[commit_tid],
+            board: search_board[commit_tid],
+            candidate: search_pending_move[commit_tid],
+            research: search_pvs_research[commit_tid],
+            validation_pending: search_tt_validation_pending[commit_tid],
+            cached_reverses: nnue_cached_reverses[commit_tid]
+        };
+    end
+    assign stack_ply = search_ply[stack_tid];
+    assign stack_data = search_stack_top[stack_tid];
+
+    // Assemble policy inputs directly from the live fields so updates are
+    // visible even when successive events belong to the same thread.
+    TTPolicyContext tt_context[THREAD_COUNT];
+    always_comb begin
+        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
+            tt_context[tid] = '{
+                depth: search_stack_top[tid].remaining_depth,
+                ply: search_ply[tid],
+                halfmove_clock: search_board[tid].halfmove_clock,
+                alpha: search_stack_top[tid].alpha,
+                beta: search_stack_top[tid].beta,
+                zero_window: search_stack_top[tid].zero_window_node,
+                entered_by_null: search_stack_top[tid].entered_by_null,
+                in_check: search_board_in_check[tid],
+                seen_before: search_repetition_seen_before[tid],
+                validation_forced: search_tt_validation_forced[tid],
+                history_required: search_tt_history_required[tid],
+                validation_passed: search_tt_validation_passed[tid]
+            };
+        end
+    end
+
+    // A returning score, incoming probe and buffered hit may all differ from
+    // the thread selected for a new lookup or a terminal result.
+    assign lookup_ctx = tt_context[search_tt_lookup_issue_thread];
+    assign response_ctx = tt_context[tt_lookup_resp.thread_id];
+    assign consume_ctx = tt_context[search_tt_consume_thread];
+    assign eval_ctx = '{
+        depth: search_stack_top[eval_tid].remaining_depth,
+        alpha: search_stack_top[eval_tid].alpha,
+        beta: search_stack_top[eval_tid].beta,
+        stand_pat: search_eval_is_stand_pat[eval_tid],
+        rfp: search_eval_is_rfp[eval_tid],
+        futility: search_eval_is_futility[eval_tid]
+    };
+    assign terminal_ctx = '{
+        ply: search_ply[terminal_tid],
+        best_score: search_stack_top[terminal_tid].best_score,
+        has_legal: search_stack_top[terminal_tid].has_legal,
+        qsearch: actions[terminal_tid].qsearch,
+        in_check: search_board_in_check[terminal_tid]
+    };
+
     // Board operations use the selected context without reading pipeline readiness.
     always_comb begin
         board_update_op = BOARD_IDLE_OP;

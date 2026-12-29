@@ -4,11 +4,11 @@ The pipeline shares one evaluator across search threads. The evaluator keeps a c
 
 ## Search interface
 
-[nnue_pipeline](../../../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) owns root setup, round-robin selection of pending update plans and evaluation response routing. It uses [nnue_update_encoder](../../../../hardware/rtl/engine/pipelines/nnue/nnue_update_encoder.sv) to turn each plan into feature requests for one shared [nnue_evaluator](../../../../hardware/rtl/engine/pipelines/nnue/nnue_evaluator.sv).
+[nnue_pipeline](../../../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) owns root setup, feature sequencing, and evaluation response routing. It uses [nnue_update_encoder](../../../../hardware/rtl/engine/pipelines/nnue/nnue_update_encoder.sv) to turn each selected plan into feature requests for one shared [nnue_evaluator](../../../../hardware/rtl/engine/pipelines/nnue/nnue_evaluator.sv).
 
-When the evaluator accepts the final feature, `nnue_plan_issued` marks the plan for `nnue_plan_thread` as in flight. The thread waits for `nnue_update_done_valid` with its thread ID before using the updated accumulator.
+The [search scheduler](../search/README.md) rotates among pending plans and can forward a fresh board completion to an idle encoder when no older plan or evaluation is pending. It holds the selected plan through the final accepted feature. On that edge, `nnue_plan_issued` marks the plan in flight and the scheduler can select the next waiting owner. The thread waits for `nnue_update_done_valid` with its thread ID before using the updated accumulator.
 
-The search scheduler selects evaluation requests. The pipeline holds a pending request until the evaluator accepts it, then queues the thread ID to route the in-order score back to search.
+The scheduler registers the evaluation owner and selects its slot, turn, piece count, and PST data until the pipeline accepts the request. The pipeline queues the thread ID to route the in-order score back to search.
 
 ## Model and Parameters
 

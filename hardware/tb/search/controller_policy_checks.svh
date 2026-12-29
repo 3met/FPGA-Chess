@@ -163,25 +163,13 @@
                     EvalScore'(-128), EvalScore'(384), PAWN,
                     1'b0, 1'b0, 1'b0, 1'b1, 1'b1),
             "qsearch delta pruning exempts promotions, non-captures, and recaptures");
-        // Untimed function checks temporarily seed register fields without simulator-specific force/release.
-        begin
-            automatic PlyIndex saved_depth = PlyIndex'(dut.search_stack_top[0].remaining_depth);
-            automatic logic [7:0] saved_count = dut.search_stack_top[0].legal_move_count;
-            dut.threads[0].context_regs.search_stack_top.remaining_depth = 5'd6;
-            #1;
-            check(dut.board_pipeline.policy.null_child_depth(ThreadID'(0)) == 5'd3,
-                "null reduction is two plies below depth seven");
-            dut.threads[0].context_regs.search_stack_top.remaining_depth = 5'd7;
-            #1;
-            check(dut.board_pipeline.policy.null_child_depth(ThreadID'(0)) == 5'd3,
-                "null reduction is three plies from depth seven");
-            dut.threads[0].context_regs.search_stack_top.remaining_depth = 5'd3;
-            dut.threads[0].context_regs.search_stack_top.legal_move_count = 8'hff;
-            #1;
-            check(dut.board_pipeline.policy.lmr_child_depth(ThreadID'(0), move_generation_defs::QUIET_MEDIUM_BUCKET) <= 8'd2, "LMR clamps reduction to d-1 at saturated move count");
-            dut.threads[0].context_regs.search_stack_top.remaining_depth = saved_depth;
-            dut.threads[0].context_regs.search_stack_top.legal_move_count = saved_count;
-        end
+        check(dut.board_pipeline.policy.null_child_depth(5'd6) == 5'd3,
+            "null reduction is two plies below depth seven");
+        check(dut.board_pipeline.policy.null_child_depth(5'd7) == 5'd3,
+            "null reduction is three plies from depth seven");
+        check(dut.board_pipeline.policy.lmr_child_depth(5'd3, 8'hff,
+                move_generation_defs::QUIET_MEDIUM_BUCKET) <= 8'd2,
+            "LMR clamps reduction to d-1 at saturated move count");
         for (int depth_bucket = 0; depth_bucket < dut.board_pipeline.policy.LMR_DEPTH_BUCKETS; depth_bucket++) begin
             for (int move_bucket = 1; move_bucket < 8; move_bucket++) begin
                 check(dut.board_pipeline.policy.lmr_reduction(3'(depth_bucket), 3'(move_bucket))
