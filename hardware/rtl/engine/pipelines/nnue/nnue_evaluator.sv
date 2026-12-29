@@ -40,7 +40,9 @@ module nnue_evaluator #(
     localparam int WORD_BITS = NNUE_OUTPUT_MAC_LANES * NNUE_ACCUMULATOR_BITS;
     localparam int FEATURE_WORD_BITS = NNUE_OUTPUT_MAC_LANES * NNUE_FEATURE_WEIGHT_BITS;
     localparam int BANK_ROWS = NNUE_FEATURE_BANK_ROW_COUNT * SIDE_ROWS;
-    localparam int MEMORY_ROWS = THREAD_COUNT * STATE_ROWS * NNUE_CACHE_ENTRIES;
+    // Both perspectives share one read-only bias vector at the end of the RAM.
+    localparam int BIAS_BASE = THREAD_COUNT * STATE_ROWS * NNUE_CACHE_ENTRIES;
+    localparam int MEMORY_ROWS = BIAS_BASE + SIDE_ROWS;
     localparam int WEIGHT_BITS = NNUE_OUTPUT_MAC_LANES * NNUE_OUTPUT_WEIGHT_BITS;
     localparam int PRODUCT_GROUPS = (NNUE_OUTPUT_MAC_LANES + 7) / 8;
     localparam int TREE_LEAVES = 1 << $clog2(PRODUCT_GROUPS);
@@ -101,6 +103,10 @@ module nnue_evaluator #(
                         = feature_rom[feature][row*FEATURE_WORD_BITS +: FEATURE_WORD_BITS];
                 endcase
             end
+        for (int row = 0; row < SIDE_ROWS; row++)
+            for (int lane = 0; lane < NNUE_OUTPUT_MAC_LANES; lane++)
+                accumulator_memory[BIAS_BASE+row][lane*NNUE_ACCUMULATOR_BITS +: NNUE_ACCUMULATOR_BITS]
+                    = NNUE_ACCUMULATOR_BITS'(accumulator_bias[row*NNUE_OUTPUT_MAC_LANES+lane]);
         for (int thread = 0; thread < THREAD_COUNT; thread++)
             for (int slot = 0; slot < NNUE_CACHE_ENTRIES; slot++)
                 for (int row = 0; row < STATE_ROWS; row++)
@@ -236,6 +242,10 @@ module nnue_evaluator #(
         state_read_address = eval_read_issue
             ? StateAddress'((int'(issue_thread)*STATE_ROWS + int'(issue_row))*NNUE_CACHE_ENTRIES
                 + int'(eval_read_busy ? active_eval_slot : eval_slot))
+            : active_update.root_copy
+                ? (active_update.thread_id == 0
+                    ? StateAddress'(BIAS_BASE + int'(update_rom_row)%SIDE_ROWS)
+                    : StateAddress'(int'(update_rom_row)*NNUE_CACHE_ENTRIES))
             : StateAddress'((int'(active_update.thread_id)*STATE_ROWS + int'(update_rom_row))*NNUE_CACHE_ENTRIES
                 + int'(active_update.source_slot));
         state_write_address = StateAddress'((int'(active_update.thread_id)*STATE_ROWS + int'(update_write_row))*NNUE_CACHE_ENTRIES
@@ -479,6 +489,9 @@ module nnue_evaluator #(
     // Configuration-only hook: replacing the model also reinitializes its RAM images.
     task automatic load_bias(input int lane, input logic signed [NNUE_ACCUMULATOR_BIAS_BITS-1:0] value);
         accumulator_bias[lane] = value;
+        accumulator_memory[BIAS_BASE+lane/NNUE_OUTPUT_MAC_LANES]
+            [(lane%NNUE_OUTPUT_MAC_LANES)*NNUE_ACCUMULATOR_BITS +: NNUE_ACCUMULATOR_BITS]
+            = NNUE_ACCUMULATOR_BITS'(value);
         for (int thread = 0; thread < THREAD_COUNT; thread++)
             for (int slot = 0; slot < NNUE_CACHE_ENTRIES; slot++)
                 for (int perspective = 0; perspective < 2; perspective++)

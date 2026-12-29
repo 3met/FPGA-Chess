@@ -93,7 +93,7 @@ module board_pipeline #(
         .side_in_check_out(board_update_side_in_check)
     );
 
-    // The physical board lane never stalls. Drain all accepted tags on stop.
+    // The physical board lane never stalls. Discard outstanding tags on stop.
     assign board_complete = search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
     always_ff @(posedge clk) begin
         if (!core_rst_n || !search_running) begin

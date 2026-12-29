@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import os
 import sys
 import threading
 import time
@@ -566,6 +567,16 @@ class FPGAUCIHost:
         is_ponder: bool,
         resume_command: bytes | None,
     ) -> None:
+        response = None
+
+        def log_failure(reason: str, *, exc_info: bool = False) -> None:
+            """Record failed searches even when the match runner discards UCI diagnostics."""
+            self.logger.error(
+                "%s fen=%s command=%s response=%r", reason,
+                board_snapshot.fen() if board_snapshot is not None else "unavailable",
+                command.hex(), response, exc_info=exc_info,
+            )
+
         released = False
 
         def release_search() -> None:
@@ -610,23 +621,26 @@ class FPGAUCIHost:
                 else:
                     self._emit_search_result(response, board_snapshot, search_elapsed)
             elif response is None:
+                log_failure("Missing search result")
                 self.emit("bestmove 0000")
             elif isinstance(response, ErrorResponse):
+                log_failure("Hardware search error")
                 self.emit(f"info string hardware error: {response.error}")
                 self.emit("bestmove 0000")
             else:
+                log_failure("Unexpected search response")
                 self.emit(f"info string unexpected search response: {response}")
                 self.emit("bestmove 0000")
         except FPGACommunicationError as exc:
             self._invalidate_client()
             release_search()
             self.emit(f"info string search failed: {exc}")
-            self.logger.exception("Search worker lost FPGA synchronization")
+            log_failure("Search worker lost FPGA synchronization", exc_info=True)
             self.emit("bestmove 0000")
         except Exception as exc:
             release_search()
             self.emit(f"info string search failed: {exc}")
-            self.logger.exception("Search worker failed")
+            log_failure("Search worker failed", exc_info=True)
             self.emit("bestmove 0000")
         finally:
             release_search()
@@ -923,7 +937,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baud", type=int, default=BAUD_RATE, help=f"Serial baud rate. Default: {BAUD_RATE}.")
     parser.add_argument("--timeout", type=float, default=10.0, help="Non-search response timeout in seconds.")
     parser.add_argument("--list-ports", action="store_true", help="List detected serial ports and exit.")
-    parser.add_argument("--log", help="Optional log file.")
+    parser.add_argument("--log", default=os.environ.get("FPGA_CHESS_LOG"), help="Log file (defaults to FPGA_CHESS_LOG).")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging to stderr when --log is omitted.")
     args = parser.parse_args(argv)
 

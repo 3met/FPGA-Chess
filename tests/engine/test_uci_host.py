@@ -408,6 +408,20 @@ class UCIHostSpecTests(unittest.TestCase):
         self.assertEqual(lines, ["bestmove 0000"])
         self.assertFalse(host._is_search_active())
 
+    def test_search_errors_log_the_failed_position_and_command(self):
+        """A tournament can diagnose an unscored null move without engine stdout."""
+        host = self.make_host()
+        host.client = mock.Mock()
+        host.client.search_request.return_value = ErrorResponse(EngineError.INTERNAL, 1)
+        host.emit = (lines := []).append
+        command = cmd_search_depth(2)
+        with self.assertLogs(host.logger, level="ERROR") as logs:
+            host._search_worker(command, host.board.copy(), False, False, None)
+        self.assertEqual(lines[-1], "bestmove 0000")
+        self.assertIn(host.board.fen(), logs.output[0])
+        self.assertIn(command.hex(), logs.output[0])
+        self.assertIn("INTERNAL", logs.output[0])
+
     def test_completed_ponder_still_rejects_a_null_move(self):
         """A real ponderhit result keeps the same legal-move contract as an ordinary search."""
         for stopped in (False, True):

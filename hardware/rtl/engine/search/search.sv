@@ -89,7 +89,6 @@ module search #(
 
     // Per-thread search context and shared-pipeline bookkeeping.
     Move search_ponder_move[0:THREAD_COUNT-1];
-    NodeCountType search_nodes;
     NodeCountType search_thread_nodes[0:THREAD_COUNT-1];
     logic search_board_inflight[0:THREAD_COUNT-1];
     logic search_move_inflight[0:THREAD_COUNT-1];
@@ -140,10 +139,7 @@ module search #(
     PlyIndex search_ply[0:THREAD_COUNT-1];
     SearchDepth search_thread_target_depth[0:THREAD_COUNT-1];
     SearchDepth search_max_depth;
-    SearchDepth search_completed_depth;
     Move search_completed_best_move;
-    Move search_root_fallback_move;
-    EvalScore search_completed_score;
     EvalScore search_thread_root_alpha[0:THREAD_COUNT-1];
     EvalScore search_thread_root_beta[0:THREAD_COUNT-1];
     AspirationDelta search_thread_aspiration_delta[0:THREAD_COUNT-1];
@@ -277,9 +273,6 @@ module search #(
     logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1];
 
     logic nnue_eval_pending;
-    logic nnue_roots_initialized, nnue_setup_commit;
-    ThreadID nnue_root_init_thread;
-    Position nnue_root_init_pos;
     logic nnue_plan_issued;
     logic nnue_update_done_valid;
     ThreadID nnue_update_done_thread;
@@ -292,7 +285,6 @@ module search #(
     ThreadID nnue_plan_thread;
 
     // Declare reset and cancellation before the first clocked process.
-    logic kill_pending;
     // Shared transposition-table frontend request and result signals.
     logic tt_clear;
     logic tt_clear_busy;
@@ -311,24 +303,8 @@ module search #(
     TTAge tt_age;
 
     // Operation timer and scheduler-selected pipeline issues.
-    logic timer_rst;
-    logic timer_run;
-    TimeType elapsed_ms;
-    SearchTimeBase search_base_ms;
-    TimeType search_next_depth_ms;
-    TimeType search_hard_ms;
-    logic time_management_cancel;
-    logic time_setup_start;
-    logic time_adaptive_start;
+    logic soft_limit_reached;
     logic time_management_done;
-    SearchTimeBase allocated_base_ms;
-    TimeType allocated_next_depth_ms;
-    TimeType allocated_hard_ms;
-    logic [3:0] pending_soft_factor;
-    logic pending_single_legal_move;
-    logic [7:0] best_move_stable_depths;
-    NodeCountType total_root_nodes;
-    NodeCountType current_best_move_root_nodes;
     logic search_board_issue_valid;
     logic search_eval_issue_valid;
     logic search_tt_consume_valid;
@@ -363,8 +339,6 @@ module search #(
 
     // One saturating counter per thread; slot selection reuses the existing ply.
     NnueSlot nnue_cached_reverses[THREAD_COUNT];
-    Tile nnue_setup_new_tile;
-    logic nnue_quiescent, nnue_draining;
 
     BoardPolicyResult board_result;
     ReturnPolicy return_decision;
@@ -372,8 +346,10 @@ module search #(
     NodePolicyResult tt_policy, eval_policy;
     ThreadID eval_tid, return_tid, terminal_tid;
     logic terminal_no_move;
-    logic search_live, search_running;
-    logic root_setup_advance, root_setup_complete;
+    logic search_running;
+    logic root_setup_complete;
+    logic primary_root_improved;
+    logic perft_move_request_accepted, perft_move_response_valid, perft_move_found;
     logic perft_push, perft_reverse;
     logic initialize_search;
     logic tt_rfp_eligible, tt_null_eligible, tt_history_required;
@@ -386,7 +362,6 @@ module search #(
     logic root_improved, partial_valid;
     SearchThreadMask invalidate_partial;
     SearchResultEntry partial_entry, completed_entry;
-    logic reset_requested, core_rst_n;
     SearchStackEntry stack_parent;
     logic board_complete;
     logic stack_write;
@@ -402,12 +377,15 @@ module search #(
         .move_overflow_sticky, .move_stat_noisy_count, .move_stat_quiet_count,
         .move_stat_destination_count, .move_stat_candidate_count, .move_stat_history_lookup_count,
         .move_stat_generation_cycles, .move_stat_bucket_count, .move_stat_bucket_high_water,
-        .tt_lookup_resp_valid, .tt_lookup_resp, .tt_cache_access, .tt_cache_hit, .core_rst_n, .clk,
+        .tt_lookup_resp_valid, .tt_lookup_resp, .tt_cache_access, .tt_cache_hit, .core_rst_n(rst_n), .clk,
         .req_valid, .req, .debug_stat_address, .debug_stat_value
     );
 
-    // Snoop the accepted root fold before thread writeback. Drain work cannot change the result.
-    assign root_improved = search_live && !interrupt_search && accepts[return_tid].fold
+    // One enable governs traversal. Only publication can proceed on the stop edge.
+    assign search_running = rst_n && state == CTRL_SEARCH_RUN && !interrupt_search;
+
+    // Snoop the accepted root fold before thread writeback.
+    assign root_improved = search_running && accepts[return_tid].fold
         && search_ply[return_tid] == 0 && !search_return_was_null[return_tid]
         && !saved_return[return_tid].research && saved_return[return_tid].better;
     assign partial_valid = root_improved && saved_return[return_tid].exact;
@@ -438,7 +416,7 @@ module search #(
     end
 
     search_result_tracker results (
-        .clk, .rst_n(core_rst_n), .search_start(initialize_search),
+        .clk, .rst_n, .search_start(initialize_search),
         .partial_valid, .partial_tid(return_tid), .partial_entry,
         .completed_valid(iteration.publish), .completed_tid(iteration.tid), .completed_entry,
         .invalidate_partial,
@@ -451,59 +429,53 @@ module search #(
     );
 
     search_iteration_controller iterations (
-        .active_req, .search_thread_target_depth, .search_max_depth, .search_completed_depth,
+        .active_req, .search_thread_target_depth, .search_max_depth,
         .search_thread_root_alpha, .search_thread_root_beta, .search_thread_aspiration_delta,
-        .search_thread_aspiration_active, .search_stack_top, .search_return_score,
-        .search_thread_phase, .elapsed_ms, .search_next_depth_ms,
-        .time_management_done, .previous_depth_best_move(search_completed_best_move), .best_move_stable_depths,
-        .previous_depth_score(search_completed_score), .total_root_nodes, .current_best_move_root_nodes,
-        .search_live, .interrupt_search,
-        .iteration, .core_rst_n, .done_mask, .clk
+        .search_thread_aspiration_active, .search_return_score,
+        .search_thread_phase, .soft_limit_reached,
+        .time_management_done,
+        .search_live(search_running), .interrupt_search,
+        .iteration, .core_rst_n(rst_n), .done_mask, .clk
     );
 
-    search_master_fsm master (
-        .state, .active_req, .active_board, .active_board_in_check,
-        .active_zobrist_key, .active_pst_eval, .active_piece_count, .new_setup_index,
-        .search_nodes, .search_pending_move,
-        .search_stack_top, .search_ply, .completed_entry, .search_max_depth,
-        .search_completed_depth, .search_completed_best_move, .search_root_fallback_move,
-        .search_completed_score, .search_thread_phase,
-        .search_return_was_null, .search_pvs_research, .board_update_out,
-        .board_update_zobrist_out, .board_update_pst_out, .board_update_piece_count_out,
-        .board_update_mover_in_check, .board_update_side_in_check, .move_cmd_valid,
-        .move_cmd_ready, .move_cmd_resp_valid, .move_cmd_resp_thread, .move_quiet_cmd_valid,
-        .move_quiet_cmd_ready, .move_quiet_resp_valid, .move_quiet_resp_thread, .move_pop_valid,
-        .move_pop_ready, .move_pop_resp_valid, .move_pop_resp_thread, .move_pop_resp_found,
-        .move_init_busy, .nnue_roots_initialized, .kill_pending, .tt_clear, .tt_clear_busy,
-        .tt_age, .timer_rst, .timer_run, .elapsed_ms, .search_base_ms, .search_next_depth_ms,
-        .search_hard_ms, .time_management_cancel, .time_setup_start, .time_adaptive_start,
-        .time_management_done, .allocated_base_ms, .allocated_next_depth_ms, .allocated_hard_ms,
-        .pending_soft_factor, .pending_single_legal_move,
-        .best_move_stable_depths, .total_root_nodes,
-        .current_best_move_root_nodes, .repetition_epoch,
-        .repetition_init_start, .repetition_init_done, .repetition_history_reset,
-        .repetition_history_write, .repetition_history_key, .nnue_quiescent, .nnue_draining, .board_result, .saved_return, .search_live,
-        .search_running, .root_setup_complete, .perft_push, .perft_reverse,
-        .initialize_search, .iteration, .accepts, .interrupt_search, .allow_partial,
-        .result_busy, .result_valid, .result,
-        .reset_requested, .core_rst_n, .board_complete, .clk, .rst_n, .req_valid, .req_ready, .req,
-        .resp_valid, .resp_ready, .resp
+    // Only a resolved, improving primary root move updates the adaptive node share.
+    assign primary_root_improved = accepts[0].fold && search_ply[0] == 0
+        && saved_return[0].better && !saved_return[0].research && !search_return_was_null[0];
+
+    search_master_fsm #(
+        .CLOCK_FREQ(CLOCK_FREQ)
+    ) master (
+        .clk, .rst_n,
+        .req_valid, .req_ready, .req, .resp_valid, .resp_ready, .resp,
+        .state, .active_req, .initialize_search,
+        .interrupt_search,
+        .active_board, .active_board_in_check, .active_zobrist_key, .active_pst_eval,
+        .active_piece_count, .new_setup_index, .board_update_out, .board_update_zobrist_out,
+        .board_update_pst_out, .board_update_piece_count_out, .board_update_mover_in_check,
+        .board_update_side_in_check, .board_complete, .board_result,
+        .primary_ply(search_ply[0]),
+        .primary_pvs_research(search_pvs_research[0]), .primary_root_improved,
+        .primary_single_legal_move(search_stack_top[0].legal_move_count == 8'd1),
+        .perft_moves_done(search_stack_top[0].move_order_state == MOVE_ORDER_DONE),
+        .perft_move_request_accepted, .perft_move_response_valid, .perft_move_found, .perft_push,
+        .perft_reverse,
+        .iteration, .completed_entry, .search_max_depth,
+        .search_completed_best_move, .soft_limit_reached, .time_management_done,
+        .allow_partial, .result_busy, .result_valid, .result,
+        .move_init_busy, .tt_clear, .tt_clear_busy, .tt_age,
+        .root_setup_complete,
+        .repetition_epoch, .repetition_init_start, .repetition_init_done, .repetition_history_reset,
+        .repetition_history_write, .repetition_history_key
     );
 
     nnue_pipeline nnue_pipeline (
-        .clk, .core_rst_n,
+        .clk, .core_rst_n(rst_n),
 
-        .state, .search_running, .initialize_search,
-        .req_valid, .req,
-
-        .kill_pending, .reset_requested, .search_board_tag_valid_pipe,
-        .nnue_draining, .nnue_quiescent,
-
+        .state, .search_running,
         .search_board, .search_ply, .search_piece_count, .search_pst_eval,
 
         .active_board,
-        .nnue_root_init_thread, .nnue_root_init_pos, .nnue_setup_new_tile,
-        .nnue_setup_commit, .root_setup_advance, .root_setup_complete, .nnue_roots_initialized,
+        .root_setup_complete,
 
         .board_complete, .board_result,
         .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan,
@@ -523,7 +495,7 @@ module search #(
         .tt_lookup_resp_valid, .tt_lookup_resp,
         .search_tt_consume_valid, .search_tt_lookup_issue_thread, .search_tt_consume_thread,
         .search_tt_consume_response, .tt_policy, .eval_policy, .eval_tid, .terminal_tid,
-        .search_running, .tt_rfp_eligible, .tt_null_eligible, .tt_history_required, .core_rst_n,
+        .search_running, .tt_rfp_eligible, .tt_null_eligible, .tt_history_required, .core_rst_n(rst_n),
         .clk
     );
 
@@ -540,11 +512,13 @@ module search #(
         .repetition_req_thread, .repetition_line_write_ply, .repetition_req_ply,
         .repetition_req_start_ply, .repetition_line_write_key, .repetition_req_key,
         .nnue_cached_reverses, .board_result, .return_decision, .search_running, .perft_push,
-        .perft_reverse, .core_rst_n, .stack_parent, .board_complete, .stack_write, .stack_tid,
+        .perft_reverse, .core_rst_n(rst_n), .stack_parent, .board_complete, .stack_write, .stack_tid,
         .stack_ply, .stack_data, .clk
     );
 
     search_scheduler scheduler (
+        .perft_move_request_accepted, .perft_move_response_valid, .perft_move_found,
+        .move_quiet_resp_valid, .move_quiet_resp_thread,
         .state, .active_req, .active_board, .active_zobrist_key, .active_pst_eval,
         .active_piece_count, .new_setup_index, .actions,
         .search_tt_response, .search_pending_move, .search_board, .search_board_in_check,
@@ -575,8 +549,8 @@ module search #(
         .history_update_pending_failed2, .history_update_pending_failed_count, .nnue_eval_pending,
         .nnue_state_valid, .tt_store_bank_valid, .tt_store_bank, .tt_lookup_req_valid, .tt_lookup_req_ready, .tt_lookup_req, .tt_lookup_resp_valid,
         .tt_lookup_resp, .tt_store_req_valid, .tt_store_req_ready, .tt_store_req, .tt_age,
-        .search_board_issue_valid, .search_eval_issue_valid, .search_tt_consume_valid, .search_board_issue_is_null, .search_board_issue_thread, .search_eval_issue_thread, .search_tt_lookup_issue_thread, .search_tt_consume_thread, .search_tt_consume_response, .return_tid, .terminal_tid, .terminal_no_move, .search_live, .search_running, .accepts,
-        .core_rst_n, .clk, .req_valid, .req
+        .search_board_issue_valid, .search_eval_issue_valid, .search_tt_consume_valid, .search_board_issue_is_null, .search_board_issue_thread, .search_eval_issue_thread, .search_tt_lookup_issue_thread, .search_tt_consume_thread, .search_tt_consume_response, .return_tid, .terminal_tid, .terminal_no_move, .search_running, .accepts,
+        .core_rst_n(rst_n), .clk
     );
 
     genvar t;
@@ -601,7 +575,7 @@ module search #(
         search_thread #(
             .THREAD_ID(t)
         ) context_regs (
-            .state, .active_req, .active_board, .active_board_in_check, .active_zobrist_key,
+            .state, .active_board, .active_board_in_check, .active_zobrist_key,
             .active_pst_eval, .active_piece_count,
             .search_ponder_move(search_ponder_move[t]),
             .search_thread_nodes(search_thread_nodes[t]),
@@ -663,21 +637,20 @@ module search #(
             .history_update_pending_failed1(history_update_pending_failed1[t]),
             .history_update_pending_failed2(history_update_pending_failed2[t]),
             .history_update_pending_failed_count(history_update_pending_failed_count[t]),
-            .nnue_roots_initialized, .nnue_setup_commit, .nnue_root_init_thread,
-            .nnue_root_init_pos, .nnue_plan_issued, .nnue_plan_thread,
+            .nnue_plan_issued, .nnue_plan_thread,
             .nnue_update_done_valid, .nnue_update_done_thread,
             .nnue_result_valid, .nnue_state_valid(nnue_state_valid[t]),
             .nnue_plan_pending(nnue_plan_pending[t]), .nnue_plan_inflight(nnue_plan_inflight[t]),
-            .nnue_plan(nnue_plan[t]), .kill_pending,
+            .nnue_plan(nnue_plan[t]),
             .tt_lookup_resp_valid, .tt_lookup_resp, .search_board_issue_is_null, .repetition_epoch,
             .repetition_resp_valid, .repetition_resp_is_draw, .repetition_resp_thread,
             .repetition_resp_epoch, .repetition_resp_count,
-            .nnue_cached_reverses(nnue_cached_reverses[t]), .nnue_setup_new_tile,
-            .nnue_quiescent, .board_result, .return_decision, .saved_return(saved_return[t]),
-            .tt_policy, .eval_policy, .eval_tid, .terminal_no_move, .search_live, .search_running,
-            .root_setup_advance, .perft_push, .perft_reverse, .initialize_search, .tt_rfp_eligible,
+            .nnue_cached_reverses(nnue_cached_reverses[t]),
+            .board_result, .return_decision, .saved_return(saved_return[t]),
+            .tt_policy, .eval_policy, .eval_tid, .terminal_no_move, .search_running,
+            .perft_push, .perft_reverse, .initialize_search, .tt_rfp_eligible,
             .tt_null_eligible, .tt_history_required, .iteration, .accepts(accepts[t]),
-            .reset_requested, .core_rst_n, .board_complete, .clk, .req_valid, .req_ready, .req
+            .core_rst_n(rst_n), .board_complete, .clk, .req_valid, .req
         );
         assign done_mask[t] = search_thread_phase[t] == SEARCH_PHASE_DONE
             || search_thread_phase[t] == SEARCH_PHASE_TIME_CHECK;
@@ -687,7 +660,7 @@ module search #(
     repetition_pipeline #(
         .EPOCH_BITS(REPETITION_EPOCH_BITS)
     ) repetition_pipeline (
-        .clk(clk), .rst_n(core_rst_n), .flush(state == CTRL_FLUSH_RESPOND),
+        .clk(clk), .rst_n, .flush(state == CTRL_FLUSH_RESPOND),
         .active_history_reset(repetition_history_reset), .active_history_write(repetition_history_write),
         .active_history_key(repetition_history_key), .init_start(repetition_init_start),
         .init_done(repetition_init_done),
@@ -706,7 +679,7 @@ module search #(
         .ENABLE_STATS(engine_config::ENABLE_SEARCH_STATS)
     ) move_generation_pipeline (
         .clk(clk),
-        .rst_n(core_rst_n),
+        .rst_n,
         .clear(state == CTRL_NEW_CLEAR_START),
         .flush((req_valid && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE)
             || state == CTRL_NEW_CLEAR_START || state == CTRL_FLUSH_RESPOND),
@@ -755,8 +728,7 @@ module search #(
         .stat_bucket_count(move_stat_bucket_count), .stat_bucket_high_water(move_stat_bucket_high_water)
     );
 
-    // TT transport resets with its external memory domain; NNUE draining
-    // delays only controller ownership and position-dependent pipelines.
+    // TT transport resets with its external memory domain.
     tt_pipeline tt_pipeline (
         .clk(clk), .rst_n(rst_n), .memory_clk(tt_memory_clk), .memory_rst_n(tt_memory_rst_n), .memory_ready(tt_memory_ready), .memory_error(tt_memory_error),
         .clear(tt_clear), .clear_busy(tt_clear_busy),
@@ -777,40 +749,6 @@ module search #(
         .mem_done_valid(tt_mem_done_valid),
         .mem_done_ready(tt_mem_done_ready),
         .mem_done_error(tt_mem_done_error)
-    );
-
-    // Elapsed time can continue advancing while budget arithmetic runs or is canceled.
-    timer #(
-        .CLOCK_FREQ(CLOCK_FREQ)
-    ) elapsed_timer (
-        .clk(clk),
-        .rst(timer_rst),
-        .run(timer_run),
-        .time_ms(elapsed_ms)
-    );
-
-    // The master sequences all budget requests and samples the results on done.
-    search_time_allocator time_allocator (
-        .clk(clk),
-        .rst_n(core_rst_n),
-        .cancel(time_management_cancel),
-        .setup_start(time_setup_start),
-        .setup_fixed_time(active_req.operation == ENGINE_CTRL_SEARCH_FIXED_TIME),
-        .setup_clock_time(active_req.operation == ENGINE_CTRL_SEARCH_ON_CLOCK),
-        .time_limit(active_req.time_limit),
-        .move_overhead(active_req.move_overhead),
-        .remaining_time(active_req.remaining_time),
-        .clock_increment(active_req.increment),
-        .moves_to_go(active_req.moves_to_go),
-        .adaptive_start(time_adaptive_start),
-        .adaptive_base_ms(search_base_ms),
-        .adaptive_hard_ms(search_hard_ms),
-        .adaptive_factor(pending_soft_factor),
-        .adaptive_single_legal_move(pending_single_legal_move),
-        .done(time_management_done),
-        .base_ms(allocated_base_ms),
-        .next_depth_ms(allocated_next_depth_ms),
-        .hard_ms(allocated_hard_ms)
     );
 
 `ifndef SYNTHESIS

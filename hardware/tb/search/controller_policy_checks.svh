@@ -71,17 +71,17 @@
         dut.master.search_completed_best_move = make_move(Position'(8), Position'(16), PROMO_QUEEN);
         dut.master.search_completed_score = EvalScore'(100);
         #1;
-        check(dut.iterations.adaptive_soft_factor(
+        check(dut.master.adaptive_soft_factor(
                 make_move(Position'(9), Position'(17), PROMO_QUEEN), EvalScore'(100),
                 8'd1, NodeCountType'(100), NodeCountType'(40)) == 4'd6,
             "unstable low-share best move selects the 1.5x factor");
         #1;
-        check(dut.iterations.adaptive_soft_factor(
+        check(dut.master.adaptive_soft_factor(
                 make_move(Position'(8), Position'(16), PROMO_QUEEN), EvalScore'(100),
                 8'd3, NodeCountType'(100), NodeCountType'(80)) == 4'd2,
             "stable dominant best move selects the 0.5x factor");
         #1;
-        check(dut.iterations.adaptive_soft_factor(
+        check(dut.master.adaptive_soft_factor(
                 make_move(Position'(9), Position'(17), PROMO_QUEEN), EvalScore'(35),
                 8'd1, NodeCountType'(100), NodeCountType'(40)) == 4'd8,
             "a score drop expands and clamps the factor to 2.0x");

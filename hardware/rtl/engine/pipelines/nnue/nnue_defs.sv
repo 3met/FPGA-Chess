@@ -86,13 +86,14 @@ package nnue_defs;
         // Physical snapshot addresses are supplied by the search cache controller.
         NnueSlot source_slot;
         NnueSlot destination_slot;
-        // Logical cache operations; the arithmetic evaluator only uses copy.
+        // Root copies read shared biases for thread zero or its finished root for helpers.
+        logic root_copy;
         logic copy;
         NnueFeatureIndex white_feature;
         NnueFeatureIndex black_feature;
         // False denotes an ordered completion marker with no accumulator write.
         // Feature deltas and zero-delta copies update both perspectives together.
-        // Consecutive move or square-replacement deltas form one transaction.
+        // Consecutive move deltas form one transaction.
         logic combine;
         logic apply;
         logic add;

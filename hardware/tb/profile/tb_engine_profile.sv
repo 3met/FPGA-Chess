@@ -487,8 +487,8 @@ module tb_engine_profile;
             // Fail a stuck search well before the global wall-clock timeout.
             // A million cycles without entering a node exceeds normal pipeline,
             // memory, generation, and complete-stack unwind latency by far.
-            if (dut.controller.search_nodes != last_progress_nodes) begin
-                last_progress_nodes = dut.controller.search_nodes;
+            if (dut.controller.master.search_nodes != last_progress_nodes) begin
+                last_progress_nodes = dut.controller.master.search_nodes;
                 last_progress_cycle = search_cycles;
             end else if (search_cycles - last_progress_cycle >= 1_000_000) begin
                 for (int tid = 0; tid < THREAD_COUNT; tid++)
@@ -962,13 +962,13 @@ module tb_engine_profile;
             if (tt_mem_read_valid && !tt_mem_read_ready) cdc_read_stalls <= cdc_read_stalls + 1;
             if (tt_mem_done_valid && !tt_mem_done_ready) cdc_done_stalls <= cdc_done_stalls + 1;
 
-            if (events_fd != 0 && dut.controller.search_nodes != previous_nodes)
+            if (events_fd != 0 && dut.controller.master.search_nodes != previous_nodes)
                 $fdisplay(events_fd, "{\"cycle\":%0d,\"event\":\"node\",\"nodes\":%0d}",
-                    search_cycles, dut.controller.search_nodes);
-            if (dut.controller.search_nodes > previous_nodes)
+                    search_cycles, dut.controller.master.search_nodes);
+            if (dut.controller.master.search_nodes > previous_nodes)
                 depth_nodes[iteration_depth] <= depth_nodes[iteration_depth]
-                    + (dut.controller.search_nodes - previous_nodes);
-            previous_nodes <= dut.controller.search_nodes;
+                    + (dut.controller.master.search_nodes - previous_nodes);
+            previous_nodes <= dut.controller.master.search_nodes;
             if (dut.controller.profile_beta_cutoff_event) begin
                 automatic int cutoff_tid = int'(dut.controller.profile_beta_cutoff_thread);
                 automatic int cutoff_ply = int'(dut.controller.profile_beta_cutoff_ply);

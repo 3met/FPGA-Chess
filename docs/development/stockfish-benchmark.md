@@ -40,7 +40,7 @@ Alternatively, supply both `--sprt-elo0 <Elo>` and `--sprt-elo1 <Elo>` for logis
 
 ## Results and Resume
 
-Results default to `work/benchmark-results/<name>/` and include PGN, logs, autosave state, a summary, and run metadata. An existing run name is rejected; `--force` replaces an existing run created by the tool.
+Results default to `work/benchmark-results/<name>/` and include PGN, logs, autosave state, a summary, and run metadata. For an illegal move or missing score, check `fpga-host.log` in the run directory for the position, encoded search command, and response or exception. An existing run name is rejected; `--force` replaces an existing run created by the tool.
 
 Ctrl+C requests a checkpoint, stops the engine processes, and prints a resume command when an autosave exists:
 

@@ -37,6 +37,8 @@ module search_scheduler #(
     input logic move_cmd_resp_direct_valid,
     input Move move_cmd_resp_direct_move,
     input logic move_quiet_cmd_ready,
+    input logic move_quiet_resp_valid,
+    input ThreadID move_quiet_resp_thread,
     input logic move_pop_ready_vec[THREAD_COUNT],
     input logic search_node_init_pending[THREAD_COUNT],
     input PlyIndex move_pop_resp_ply_vec[THREAD_COUNT],
@@ -63,12 +65,9 @@ module search_scheduler #(
     input TTLookupResponse tt_lookup_resp,
     input logic tt_store_req_ready,
     input TTAge tt_age,
-    input logic search_live,
     input logic search_running,
     input logic core_rst_n,
     input logic clk,
-    input logic req_valid,
-    input EngineControllerRequest req,
     output logic [THREAD_COUNT-1:0] search_terminal_no_move_mask,
     output BoardOp board_update_op,
     output FullBoard board_update_in,
@@ -79,6 +78,9 @@ module search_scheduler #(
     output logic [6:0] board_update_set_data,
     output ThreadID board_update_thread_id,
     output PlyIndex board_update_ply,
+    output logic perft_move_request_accepted,
+    output logic perft_move_response_valid,
+    output logic perft_move_found,
     output logic move_cmd_valid,
     output MoveGenCommand move_cmd,
     output ThreadID move_cmd_thread,
@@ -240,10 +242,10 @@ module search_scheduler #(
         // Always consume a registered response. Keeping backend response
         // routing separate from score/window decisions breaks the bypass path
         // through TT classification into the board and move schedulers.
-        search_tt_consume_valid = search_live && |search_tt_response_mask;
+        search_tt_consume_valid = search_running && |search_tt_response_mask;
         search_tt_consume_response = search_tt_response[search_tt_consume_thread];
 
-        move_board_bypass_valid = search_live
+        move_board_bypass_valid = search_running
             && ((move_pop_resp_valid && move_pop_resp_found)
                 || (move_cmd_resp_valid && move_cmd_resp_direct_valid));
         // Payload selection uses only registered response ownership. The valid
@@ -257,27 +259,24 @@ module search_scheduler #(
 
         // Response continuations become ordinary ready work on the next cycle;
         // downstream admission never feeds the current response's state write.
-        search_null_issue_valid = (search_live)
+        search_null_issue_valid = search_running
             && !move_board_bypass_valid
             && !(|search_board_mask)
             && |search_null_mask;
-        search_board_issue_valid = (search_live)
-            // Match the physical board port's immediate Kill suppression:
-            // drain must never receive a valid tag for an idle operation.
-            && !(req_valid && req.operation == ENGINE_CTRL_KILL)
+        search_board_issue_valid = search_running
             && (move_board_bypass_valid
                 || |search_board_mask
                 || search_null_issue_valid);
-        search_move_issue_valid = (search_live)
+        search_move_issue_valid = search_running
             && |search_move_mask;
-        search_quiet_issue_valid = (search_live)
+        search_quiet_issue_valid = search_running
             && |search_quiet_mask;
-        search_eval_issue_valid = (search_live)
+        search_eval_issue_valid = search_running
             && !nnue_eval_pending
             && |search_eval_mask;
-        search_tt_lookup_issue_valid = (search_live)
+        search_tt_lookup_issue_valid = search_running
             && |search_tt_lookup_mask;
-        search_tt_store_issue_valid = (search_live)
+        search_tt_store_issue_valid = search_running
             && |search_store_mask;
         // Keep null eligibility out of the normal move payload mux. A null
         // board operation ignores move_in, but allowing its thread choice to
@@ -450,14 +449,11 @@ module search_scheduler #(
             end else begin
                 board_update_op = active_req.board_op;
             end
-        end else if (state == CTRL_PERFT_GEN_WAIT
-                && move_pop_resp_valid && move_pop_resp_thread == ThreadID'(0)
-                && move_pop_resp_found) begin
+        end else if (state == CTRL_PERFT_GEN_WAIT && perft_move_found) begin
             board_update_op = BOARD_PUSH_MOVE_OP;
-        end else if (state == CTRL_PERFT_PUSH_ISSUE || state == CTRL_PERFT_REVERSE_ISSUE) begin
-            board_update_op = (state == CTRL_PERFT_REVERSE_ISSUE) ? BOARD_REVERSE_MOVE_OP : BOARD_PUSH_MOVE_OP;
-        end else if (state == CTRL_SEARCH_RUN
-                && !(req_valid && req.operation == ENGINE_CTRL_KILL)) begin
+        end else if (state == CTRL_PERFT_REVERSE_ISSUE) begin
+            board_update_op = BOARD_REVERSE_MOVE_OP;
+        end else if (search_running) begin
             // Select wide context independently of admission. Only the narrow
             // operation needs validity; idle payloads cannot publish a result.
             board_update_op = !search_board_issue_valid ? BOARD_IDLE_OP
@@ -468,6 +464,16 @@ module search_scheduler #(
                 ? BOARD_REVERSE_MOVE_OP : BOARD_PUSH_MOVE_OP;
         end
     end
+
+    // Perft uses thread zero and waits for one generation or pop response at a time.
+    assign perft_move_request_accepted = (move_cmd_valid && move_cmd_ready)
+        || (move_quiet_cmd_valid && move_quiet_cmd_ready)
+        || (move_pop_valid && move_pop_ready);
+    assign perft_move_response_valid = (move_cmd_resp_valid && move_cmd_resp_thread == ThreadID'(0))
+        || (move_quiet_resp_valid && move_quiet_resp_thread == ThreadID'(0))
+        || (move_pop_resp_valid && move_pop_resp_thread == ThreadID'(0));
+    assign perft_move_found = move_pop_resp_valid && move_pop_resp_thread == ThreadID'(0)
+        && move_pop_resp_found;
 
     // Move-generation commands and perft bucket pops.
     always_comb begin
@@ -614,11 +620,11 @@ module search_scheduler #(
             move_bad_noisy_enable[tid] = 1'b0;
             move_node_init_valid[tid] = 1'b0;
             move_node_init_ply[tid] = PlyIndex'(0);
-            if (search_live && search_node_init_pending[tid]) begin
+            if (search_running && search_node_init_pending[tid]) begin
                 move_node_init_valid[tid] = 1'b1;
                 move_node_init_ply[tid] = search_ply[tid];
             end
-            move_pop_valid_vec[tid] = search_live && actions[tid].pop;
+            move_pop_valid_vec[tid] = search_running && actions[tid].pop;
             // Every pop addresses its own thread's current ply, including shared
             // perft; keep command selection out of this payload.
             move_pop_ply_vec[tid] = search_ply[tid];

@@ -1,3 +1,4 @@
+
 // Command admission, game position, time limits and cancellation.
 import chess_defs::*;
 import engine_types::*;
@@ -6,112 +7,86 @@ import board_defs::*;
 import engine_defs::*;
 import search_defs::*;
 import search_config::*;
-import move_generation_defs::*;
 import tt_defs::*;
 import search_helpers::*;
 
 module search_master_fsm #(
-    parameter int THREAD_COUNT = engine_config::THREAD_COUNT,
-    parameter int STACK_DEPTH = engine_config::STACK_DEPTH
+    parameter int CLOCK_FREQ = 100_000_000
 ) (
-    input Move search_pending_move[0:THREAD_COUNT-1],
-    input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
-    input PlyIndex search_ply[0:THREAD_COUNT-1],
-    input SearchResultEntry completed_entry,
-    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
-    input logic search_return_was_null[0:THREAD_COUNT-1],
-    input logic search_pvs_research[0:THREAD_COUNT-1],
-    input FullBoard board_update_out,
-    input ZobristKey board_update_zobrist_out,
-    input PstEvalPair board_update_pst_out,
-    input PieceCount board_update_piece_count_out,
-    input logic board_update_mover_in_check,
-    input logic board_update_side_in_check,
-    input logic move_cmd_valid,
-    input logic move_cmd_ready,
-    input logic move_cmd_resp_valid,
-    input ThreadID move_cmd_resp_thread,
-    input logic move_quiet_cmd_valid,
-    input logic move_quiet_cmd_ready,
-    input logic move_quiet_resp_valid,
-    input ThreadID move_quiet_resp_thread,
-    input logic move_pop_valid,
-    input logic move_pop_ready,
-    input logic move_pop_resp_valid,
-    input ThreadID move_pop_resp_thread,
-    input logic move_pop_resp_found,
-    input logic move_init_busy,
-    input logic nnue_roots_initialized,
-    input logic tt_clear_busy,
-    input TimeType elapsed_ms,
-    input logic time_management_done,
-    input SearchTimeBase allocated_base_ms,
-    input TimeType allocated_next_depth_ms,
-    input TimeType allocated_hard_ms,
-    input logic repetition_init_done,
-    input logic nnue_quiescent,
-    input logic nnue_draining,
-    input BoardPolicyResult board_result,
-    input ReturnPolicy saved_return[THREAD_COUNT],
-    input logic root_setup_complete,
-    input IterationResult iteration,
-    input ThreadAccepts accepts[THREAD_COUNT],
-    input logic result_busy,
-    input logic result_valid,
-    input SearchResultEntry result,
-    input logic board_complete,
+    // Clock and reset
     input logic clk,
     input logic rst_n,
+
+    // Command and response
     input logic req_valid,
+    output logic req_ready,
     input EngineControllerRequest req,
+    output logic resp_valid,
     input logic resp_ready,
+    output EngineControllerResponse resp,
+
+    // Operation lifecycle
     output SearchControllerState state,
     output EngineControllerRequest active_req,
+    output logic initialize_search,
+    output logic interrupt_search,
+
+    // Active position and board updates
     output FullBoard active_board,
     output logic active_board_in_check,
     output ZobristKey active_zobrist_key,
     output PstEvalPair active_pst_eval,
     output PieceCount active_piece_count,
     output logic [6:0] new_setup_index,
-    output NodeCountType search_nodes,
-    output SearchDepth search_max_depth,
-    output SearchDepth search_completed_depth,
-    output Move search_completed_best_move,
-    output Move search_root_fallback_move,
-    output EvalScore search_completed_score,
-    output logic kill_pending,
-    output logic tt_clear,
-    output TTAge tt_age,
-    output logic timer_rst,
-    output logic timer_run,
-    output SearchTimeBase search_base_ms,
-    output TimeType search_next_depth_ms,
-    output TimeType search_hard_ms,
-    output logic time_management_cancel,
-    output logic time_setup_start,
-    output logic time_adaptive_start,
-    output logic [3:0] pending_soft_factor,
-    output logic pending_single_legal_move,
-    output logic [7:0] best_move_stable_depths,
-    output NodeCountType total_root_nodes,
-    output NodeCountType current_best_move_root_nodes,
-    output logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch,
-    output logic repetition_init_start,
-    output logic repetition_history_reset,
-    output logic repetition_history_write,
-    output ZobristKey repetition_history_key,
-    output logic search_live,
-    output logic search_running,
+    input FullBoard board_update_out,
+    input ZobristKey board_update_zobrist_out,
+    input PstEvalPair board_update_pst_out,
+    input PieceCount board_update_piece_count_out,
+    input logic board_update_mover_in_check,
+    input logic board_update_side_in_check,
+    input logic board_complete,
+    input BoardPolicyResult board_result,
+
+    // Primary thread and perft
+    input PlyIndex primary_ply,
+    input logic primary_pvs_research,
+    input logic primary_root_improved,
+    input logic primary_single_legal_move,
+    input logic perft_moves_done,
+    input logic perft_move_request_accepted,
+    input logic perft_move_response_valid,
+    input logic perft_move_found,
     output logic perft_push,
     output logic perft_reverse,
-    output logic initialize_search,
-    output logic interrupt_search,
+
+    // Iteration and time management
+    input IterationResult iteration,
+    input SearchResultEntry completed_entry,
+    output SearchDepth search_max_depth,
+    output Move search_completed_best_move,
+    output logic soft_limit_reached,
+    output logic time_management_done,
+
+    // Result selection
     output logic allow_partial,
-    output logic reset_requested,
-    output logic core_rst_n,
-    output logic req_ready,
-    output logic resp_valid,
-    output EngineControllerResponse resp
+    input logic result_busy,
+    input logic result_valid,
+    input SearchResultEntry result,
+
+    // Startup, cache and accumulator control
+    input logic move_init_busy,
+    output logic tt_clear,
+    input logic tt_clear_busy,
+    output TTAge tt_age,
+    input logic root_setup_complete,
+
+    // Repetition history
+    output logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch,
+    output logic repetition_init_start,
+    input logic repetition_init_done,
+    output logic repetition_history_reset,
+    output logic repetition_history_write,
+    output ZobristKey repetition_history_key
 );
 
     // The countdown includes the full board pipeline latency and zero.
@@ -123,63 +98,147 @@ module search_master_fsm #(
     logic search_time_stop_q;
     NodeCountType current_root_move_start_nodes;
     logic startup_active;
-    SearchControllerState nnue_setup_return;
     logic search_stopping, accept_kill;
 
-    // Only a quiescent accumulator and board pair may enter warm reset.
-    logic reset_active = 1, reset_pending = 0;
-    assign core_rst_n = !reset_active;
-    assign reset_requested = reset_pending || !rst_n;
-    // A warm reset drains accepted board/NNUE work before resetting ownership.
-    // The selected RAM image and its existing board survive together.
-    always_ff @(posedge clk) begin
-        if (reset_active) begin
-            reset_pending <= 1'b0;
-            if (rst_n) reset_active <= 1'b0;
-        end else begin
-            if (!rst_n) reset_pending <= 1'b1;
-            if (reset_requested && nnue_quiescent
-                    && state != CTRL_SEARCH_ROOT_INIT) begin
-                reset_active <= 1'b1;
-                reset_pending <= 1'b0;
-            end
-        end
-    end
+    NodeCountType search_nodes;
+    SearchDepth search_completed_depth;
+    EvalScore search_completed_score;
+    logic [7:0] best_move_stable_depths;
+    NodeCountType total_root_nodes;
+    NodeCountType current_best_move_root_nodes;
+    logic timed_search;
+    logic [7:0] next_stable_depths;
+
+    // Budget requests and results stay local to the operation that owns them.
+    logic timer_rst;
+    logic timer_run;
+    TimeType elapsed_ms;
+    SearchTimeBase search_base_ms;
+    TimeType search_next_depth_ms;
+    TimeType search_hard_ms;
+    logic time_management_cancel;
+    logic time_setup_start;
+    logic time_adaptive_start;
+    SearchTimeBase allocated_base_ms;
+    TimeType allocated_next_depth_ms;
+    TimeType allocated_hard_ms;
+    logic [3:0] pending_soft_factor;
+    logic pending_single_legal_move;
+
+    // Select the adaptive scale separately from the budget arithmetic so root
+    // node counters never feed the next iteration's board-register enables.
+    function automatic logic [3:0] adaptive_soft_factor(
+        input Move best_move,
+        input EvalScore score,
+        input logic [7:0] stable_depths,
+        input NodeCountType root_nodes,
+        input NodeCountType best_nodes
+    );
+        automatic integer factor;
+        automatic logic [40:0] twice_best;
+        automatic logic [41:0] four_best;
+        automatic logic [41:0] three_total;
+        automatic logic signed [16:0] score_wide;
+        automatic logic signed [16:0] previous_wide;
+
+        factor = SOFT_FACTOR_DEFAULT;
+        twice_best = {1'b0, best_nodes} * 2;
+        four_best = {2'b00, best_nodes} * 4;
+        three_total = {2'b00, root_nodes} * 3;
+        if (twice_best < {1'b0, root_nodes})
+            factor = factor + 1;
+        else if (four_best > three_total)
+            factor = factor - 1;
+        if (best_move != search_completed_best_move)
+            factor = factor + 1;
+        else if (stable_depths >= STABLE_DEPTH_THRESHOLD)
+            factor = factor - 1;
+        score_wide = score;
+        previous_wide = search_completed_score;
+        if (search_completed_depth != SearchDepth'(0)
+                && score_wide < previous_wide - SCORE_DROP_THRESHOLD)
+            factor = factor + 2;
+        if (factor < SOFT_FACTOR_MINIMUM)
+            factor = SOFT_FACTOR_MINIMUM;
+        else if (factor > SOFT_FACTOR_MAXIMUM)
+            factor = SOFT_FACTOR_MAXIMUM;
+        return 4'(factor);
+    endfunction : adaptive_soft_factor
+
+    // Compare with the previous primary pass before publishing its replacement.
+    assign next_stable_depths = completed_entry.best_move == search_completed_best_move
+        ? best_move_stable_depths + 8'd1 : 8'd1;
+    assign timed_search = active_req.operation == ENGINE_CTRL_SEARCH_FIXED_TIME
+        || active_req.operation == ENGINE_CTRL_SEARCH_ON_CLOCK;
+    assign soft_limit_reached = elapsed_ms >= search_next_depth_ms;
+
+    // Elapsed time can continue advancing while budget arithmetic runs or is canceled.
+    timer #(
+        .CLOCK_FREQ(CLOCK_FREQ)
+    ) elapsed_timer (
+        .clk(clk),
+        .rst(timer_rst),
+        .run(timer_run),
+        .time_ms(elapsed_ms)
+    );
+
+    // The master sequences all budget requests and samples the results on done.
+    search_time_allocator time_allocator (
+        .clk(clk),
+        .rst_n(rst_n),
+        .cancel(time_management_cancel),
+        .setup_start(time_setup_start),
+        .setup_fixed_time(active_req.operation == ENGINE_CTRL_SEARCH_FIXED_TIME),
+        .setup_clock_time(active_req.operation == ENGINE_CTRL_SEARCH_ON_CLOCK),
+        .time_limit(active_req.time_limit),
+        .move_overhead(active_req.move_overhead),
+        .remaining_time(active_req.remaining_time),
+        .clock_increment(active_req.increment),
+        .moves_to_go(active_req.moves_to_go),
+        .adaptive_start(time_adaptive_start),
+        .adaptive_base_ms(search_base_ms),
+        .adaptive_hard_ms(search_hard_ms),
+        .adaptive_factor(pending_soft_factor),
+        .adaptive_single_legal_move(pending_single_legal_move),
+        .done(time_management_done),
+        .base_ms(allocated_base_ms),
+        .next_depth_ms(allocated_next_depth_ms),
+        .hard_ms(allocated_hard_ms)
+    );
+
     assign resp = resp_reg;
     // Completed operations retain their response until the command sequencer consumes it.
-    assign resp_valid = core_rst_n && rst_n && !reset_pending
+    assign resp_valid = rst_n
         && (state == CTRL_DIRECT_DONE || state == CTRL_RESPOND || state == CTRL_FLUSH_RESPOND);
-    assign req_ready = core_rst_n && rst_n && !reset_pending && !kill_pending && !startup_active
-        && (state == CTRL_IDLE || (req_valid && req.operation == ENGINE_CTRL_KILL && !resp_valid));
+    assign req_ready = rst_n && !startup_active
+        && (state == CTRL_IDLE || (req_valid && req.operation == ENGINE_CTRL_KILL && !resp_valid
+            && !(state == CTRL_SEARCH_RESULT && resp_reg.end_reason == ENGINE_END_KILLED)));
     // Reset work is infrequent: register the clear pulse rather than routing
     // the controller's wide state decoder into cache-bank read controls.
     always_ff @(posedge clk) begin
-        if (!core_rst_n) tt_clear <= 1'b0;
+        if (!rst_n) tt_clear <= 1'b0;
         else tt_clear <= state == CTRL_NEW_CLEAR_START;
     end
     // Budget comparators have their own register boundary instead of gating
     // every search-state update. A reached budget is observed one clock later.
     always_ff @(posedge clk) begin
-        if (!core_rst_n || state != CTRL_SEARCH_RUN) begin
+        if (!rst_n || state != CTRL_SEARCH_RUN) begin
             search_node_stop_q <= 1'b0;
             search_time_stop_q <= 1'b0;
         end else begin
             search_node_stop_q <= active_req.operation == ENGINE_CTRL_SEARCH_NODES
                 && search_nodes >= active_req.node_limit;
-            search_time_stop_q <= (active_req.operation == ENGINE_CTRL_SEARCH_FIXED_TIME
-                    || active_req.operation == ENGINE_CTRL_SEARCH_ON_CLOCK)
-                && elapsed_ms >= search_hard_ms
-                // Before the first result, prove a legal move or a terminal root.
-                && (search_completed_depth != SearchDepth'(0)
-                    || !is_null_move(search_root_fallback_move)
-                    || search_thread_phase[0] == SEARCH_PHASE_DONE);
+            // Timed searches publish only completed passes, including terminal roots.
+            search_time_stop_q <= timed_search && elapsed_ms >= search_hard_ms && result_valid;
         end
     end
+
+    // Reserve a stack slot beyond the deepest requested ply.
     function automatic logic [7:0] requested_search_depth(input EngineControllerRequest request);
         if (request.operation == ENGINE_CTRL_SEARCH_DEPTH) begin
             return request.depth_limit;
         end
-        return 8'(STACK_DEPTH - 1);
+        return 8'(engine_config::STACK_DEPTH - 1);
     endfunction : requested_search_depth
 
     // Operation timers depend only on the controller lifecycle state.
@@ -187,7 +246,6 @@ module search_master_fsm #(
         timer_rst = (state == CTRL_IDLE);
         timer_run = ((state == CTRL_PERFT_GEN_ISSUE)
             || (state == CTRL_PERFT_GEN_WAIT)
-            || (state == CTRL_PERFT_PUSH_ISSUE)
             || (state == CTRL_PERFT_PUSH_WAIT)
             || (state == CTRL_PERFT_REVERSE_ISSUE)
             || (state == CTRL_PERFT_REVERSE_WAIT))
@@ -200,23 +258,20 @@ module search_master_fsm #(
     end
 
     assign search_stopping = search_node_stop_q || search_time_stop_q;
-    assign search_running = state == CTRL_SEARCH_RUN || state == CTRL_SEARCH_DRAIN;
-    assign search_live = state == CTRL_SEARCH_RUN && !nnue_draining && !search_stopping;
     assign initialize_search = state == CTRL_IDLE && req_valid && is_search_operation(req.operation)
-        && requested_search_depth(req) < 8'(STACK_DEPTH);
+        && requested_search_depth(req) < 8'(engine_config::STACK_DEPTH);
     assign accept_kill = req_valid && req_ready && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE;
     assign interrupt_search = state == CTRL_SEARCH_RUN && (search_stopping || accept_kill);
-    // Hold the stop policy through the final scan, including a Kill during drain.
-    assign allow_partial = state != CTRL_SEARCH_DRAIN || resp_reg.end_reason != ENGINE_END_TIME_LIMIT;
+    // Keep partial entries available for a Kill, which triggers a new tracker scan.
+    assign allow_partial = !timed_search
+        || (state == CTRL_SEARCH_RESULT && resp_reg.end_reason == ENGINE_END_KILLED);
     assign perft_push = state == CTRL_PERFT_PUSH_WAIT && board_wait_count == 0
-        && !board_update_mover_in_check && int'(search_ply[0]) + 1 < int'(active_req.depth_limit);
+        && !board_update_mover_in_check && int'(primary_ply) + 1 < int'(active_req.depth_limit);
     assign perft_reverse = state == CTRL_PERFT_REVERSE_WAIT && board_wait_count == 0;
 
     // Coordinate commands, perft traversal and the selected search response.
     always_ff @(posedge clk) begin
-        if (!core_rst_n) begin
-            kill_pending <= 1'b0;
-            nnue_setup_return <= CTRL_IDLE;
+        if (!rst_n) begin
             state <= CTRL_NEW_CLEAR_START;
             startup_active <= 1'b1;
             active_req <= EngineControllerRequest'('0);
@@ -238,7 +293,6 @@ module search_master_fsm #(
             search_max_depth <= SearchDepth'(0);
             search_completed_depth <= SearchDepth'(0);
             search_completed_best_move <= NULL_MOVE;
-            search_root_fallback_move <= NULL_MOVE;
             search_completed_score <= EvalScore'(0);
             search_base_ms <= SearchTimeBase'(0);
             search_next_depth_ms <= TimeType'(0);
@@ -284,24 +338,22 @@ module search_master_fsm #(
                             end
 
                             ENGINE_CTRL_PERFT: begin
-                                if (req.depth_limit >= 8'(STACK_DEPTH)) begin
+                                if (req.depth_limit >= 8'(engine_config::STACK_DEPTH)) begin
                                     resp_reg <= EngineControllerResponse'('0);
                                     resp_reg.error <= 1'b1;
                                     resp_reg.end_reason <= ENGINE_END_ERROR;
                                     state <= CTRL_RESPOND;
                                 end else begin
                                     // Perft borrows the idle first search context and leaves the game board intact.
-                                    nnue_setup_return <= req.depth_limit == 8'd0
-                                        ? CTRL_RESPOND : CTRL_PERFT_GEN_ISSUE;
                                     search_nodes <= (req.depth_limit == 8'd0) ? NodeCountType'(1) : NodeCountType'(0);
                                     if (req.depth_limit == 8'd0) begin
                                         resp_reg <= EngineControllerResponse'('0);
                                         resp_reg.nodes_count <= NodeCountType'(1);
                                         resp_reg.completed_depth <= 8'd0;
                                         resp_reg.end_reason <= ENGINE_END_DEPTH_LIMIT;
-                                        state <= CTRL_NNUE_SETUP_START;
+                                        state <= CTRL_RESPOND;
                                     end else begin
-                                        state <= CTRL_NNUE_SETUP_START;
+                                        state <= CTRL_PERFT_GEN_ISSUE;
                                     end
                                 end
                             end
@@ -310,7 +362,7 @@ module search_master_fsm #(
                             ENGINE_CTRL_SEARCH_FIXED_TIME,
                             ENGINE_CTRL_SEARCH_ON_CLOCK,
                             ENGINE_CTRL_SEARCH_NODES: begin
-                                if (requested_search_depth(req) >= 8'(STACK_DEPTH)) begin
+                                if (requested_search_depth(req) >= 8'(engine_config::STACK_DEPTH)) begin
                                     resp_reg <= EngineControllerResponse'('0);
                                     resp_reg.error <= 1'b1;
                                     resp_reg.end_reason <= ENGINE_END_ERROR;
@@ -319,7 +371,6 @@ module search_master_fsm #(
                                     search_max_depth <= SearchDepth'(requested_search_depth(req));
                                     search_completed_depth <= SearchDepth'(0);
                                     search_completed_best_move <= NULL_MOVE;
-                                    search_root_fallback_move <= NULL_MOVE;
                                     search_completed_score <= EvalScore'(0);
                                     search_nodes <= NodeCountType'(0);
                                     tt_age <= tt_age + TTAge'(1);
@@ -372,8 +423,8 @@ module search_master_fsm #(
                                 repetition_history_key <= board_update_zobrist_out;
                                 resp_reg <= EngineControllerResponse'('0);
                                 // Power-up uses the normal serial setup without a response.
-                                nnue_setup_return <= startup_active ? CTRL_IDLE : CTRL_DIRECT_DONE;
-                                state <= CTRL_NNUE_SETUP_START;
+                                state <= startup_active ? CTRL_IDLE : CTRL_DIRECT_DONE;
+                                startup_active <= 1'b0;
                             end else begin
                                 new_setup_index <= new_setup_index + 7'd1;
                                 state <= CTRL_BOARD_ISSUE;
@@ -415,8 +466,8 @@ module search_master_fsm #(
                 end
 
                 CTRL_PERFT_GEN_ISSUE: begin
-                    if (search_stack_top[0].move_order_state == MOVE_ORDER_DONE) begin
-                        if (search_ply[0] == PlyIndex'(0)) begin
+                    if (perft_moves_done) begin
+                        if (primary_ply == PlyIndex'(0)) begin
                             resp_reg <= EngineControllerResponse'('0);
                             resp_reg.nodes_count <= search_nodes;
                             resp_reg.completed_depth <= active_req.depth_limit;
@@ -425,39 +476,26 @@ module search_master_fsm #(
                         end else begin
                             state <= CTRL_PERFT_REVERSE_ISSUE;
                         end
-                    end else if ((move_cmd_valid && move_cmd_ready)
-                            || (move_quiet_cmd_valid && move_quiet_cmd_ready)
-                            || (move_pop_valid && move_pop_ready)) begin
+                    end else if (perft_move_request_accepted) begin
                         state <= CTRL_PERFT_GEN_WAIT;
                     end
                 end
 
-                CTRL_PERFT_GEN_WAIT: begin
-                    if (move_cmd_resp_valid && move_cmd_resp_thread == ThreadID'(0)) begin
+                // The scheduler issues a found move directly to the board pipeline.
+                CTRL_PERFT_GEN_WAIT: if (perft_move_response_valid) begin
+                    if (perft_move_found) begin
+                        board_wait_count <= BoardWaitCount'(BOARD_UPDATE_PIPELINE_STAGE_CNT - 1);
+                        state <= CTRL_PERFT_PUSH_WAIT;
+                    end else begin
                         state <= CTRL_PERFT_GEN_ISSUE;
-                    end else if (move_quiet_resp_valid
-                            && move_quiet_resp_thread == ThreadID'(0)) begin
-                        state <= CTRL_PERFT_GEN_ISSUE;
-                    end else if (move_pop_resp_valid && move_pop_resp_thread == ThreadID'(0)) begin
-                        if (move_pop_resp_found) begin
-                            board_wait_count <= BoardWaitCount'(BOARD_UPDATE_PIPELINE_STAGE_CNT - 1);
-                            state <= CTRL_PERFT_PUSH_WAIT;
-                        end else begin
-                            state <= CTRL_PERFT_GEN_ISSUE;
-                        end
                     end
-                end
-
-                CTRL_PERFT_PUSH_ISSUE: begin
-                    board_wait_count <= BoardWaitCount'(BOARD_UPDATE_PIPELINE_STAGE_CNT - 1);
-                    state <= CTRL_PERFT_PUSH_WAIT;
                 end
 
                 CTRL_PERFT_PUSH_WAIT: begin
                     if (board_wait_count == BoardWaitCount'(0)) begin
                         if (board_update_mover_in_check) begin
                             state <= CTRL_PERFT_GEN_ISSUE;
-                        end else if (int'(search_ply[0]) + 1 >= int'(active_req.depth_limit)) begin
+                        end else if (int'(primary_ply) + 1 >= int'(active_req.depth_limit)) begin
                             search_nodes <= search_nodes + NodeCountType'(1);
                             state <= CTRL_PERFT_GEN_ISSUE;
                         end else begin
@@ -501,30 +539,19 @@ module search_master_fsm #(
                     // Wait until the checker consumes start, since done may
                     // still reflect an earlier search. Only descendants probe.
                     if (repetition_init_done && !repetition_init_start)
-                        state <= CTRL_SEARCH_ITER_START;
+                        state <= CTRL_SEARCH_ROOT_INIT;
                 end
 
+                CTRL_SEARCH_ROOT_INIT: if (root_setup_complete) state <= CTRL_SEARCH_ITER_START;
                 CTRL_SEARCH_ITER_START: begin
-                    if (!nnue_roots_initialized) begin
-                        nnue_setup_return <= CTRL_SEARCH_ITER_START;
-                        state <= CTRL_NNUE_SETUP_START;
-                    end else begin
-                    total_root_nodes <= NodeCountType'(0);
-                    current_best_move_root_nodes <= NodeCountType'(0);
-                    current_root_move_start_nodes <= NodeCountType'(0);
+                    total_root_nodes <= '0;
+                    current_best_move_root_nodes <= '0;
+                    current_root_move_start_nodes <= '0;
                     state <= CTRL_SEARCH_RUN;
-                    end
-                end
-
-                CTRL_NNUE_SETUP_START: state <= CTRL_SEARCH_ROOT_INIT;
-                CTRL_SEARCH_ROOT_INIT: if (root_setup_complete) begin
-                    state <= kill_pending || reset_requested ? CTRL_SEARCH_DRAIN : nnue_setup_return;
-                    if (nnue_setup_return == CTRL_IDLE || nnue_setup_return == CTRL_DIRECT_DONE)
-                        startup_active <= 1'b0;
                 end
 
                 // Keep the primary PV and timing inputs available without waiting for a scan.
-                CTRL_SEARCH_RUN, CTRL_SEARCH_DRAIN: begin
+                CTRL_SEARCH_RUN: begin
                     time_adaptive_start <= iteration.start_timer;
                     if (iteration.timer_done) search_next_depth_ms <= allocated_next_depth_ms;
                     if (iteration.tid == 0) begin
@@ -532,9 +559,11 @@ module search_master_fsm #(
                             search_completed_depth <= completed_entry.depth;
                             search_completed_best_move <= completed_entry.best_move;
                             search_completed_score <= completed_entry.score;
-                            best_move_stable_depths <= iteration.stable_depths;
-                            pending_soft_factor <= iteration.soft_factor;
-                            pending_single_legal_move <= search_stack_top[0].legal_move_count == 8'd1;
+                            best_move_stable_depths <= next_stable_depths;
+                            pending_soft_factor <= adaptive_soft_factor(completed_entry.best_move,
+                                completed_entry.score, next_stable_depths, total_root_nodes,
+                                current_best_move_root_nodes);
+                            pending_single_legal_move <= primary_single_legal_move;
                         end
                         if (iteration.restart) begin
                             total_root_nodes <= '0;
@@ -545,49 +574,39 @@ module search_master_fsm #(
                             resp_reg <= '0;
                             resp_reg.nodes_count <= search_nodes;
                             resp_reg.end_reason <= iteration.finish ? ENGINE_END_DEPTH_LIMIT : ENGINE_END_TIME_LIMIT;
-                            state <= CTRL_SEARCH_DRAIN;
+                            state <= CTRL_SEARCH_RESULT;
                         end
                     end
 
-                    // Keep the first legal move even when the time budget expires during setup.
-                    if (board_complete && board_result.tid == 0 && board_result.ply == 0
-                            && board_result.action != BOARD_RESTORE && board_result.action != BOARD_NULL
-                            && !board_update_mover_in_check && is_null_move(search_root_fallback_move))
-                        search_root_fallback_move <= search_pending_move[0];
                     if (board_complete && board_result.action == BOARD_ENTER) begin
-                        if (search_live) search_nodes <= search_nodes + NodeCountType'(1);
+                        if (!interrupt_search) search_nodes <= search_nodes + NodeCountType'(1);
                         if (board_result.tid == 0) begin
                             total_root_nodes <= total_root_nodes + NodeCountType'(1);
-                            if (board_result.ply == 0 && !search_pvs_research[0])
+                            if (board_result.ply == 0 && !primary_pvs_research)
                                 current_root_move_start_nodes <= total_root_nodes;
                         end
                     end
-                    if (accepts[0].fold && search_ply[0] == 0 && saved_return[0].better
-                            && !saved_return[0].research && !search_return_was_null[0])
+                    if (primary_root_improved)
                         current_best_move_root_nodes <= total_root_nodes - current_root_move_start_nodes;
-                    if (state == CTRL_SEARCH_RUN && search_stopping) begin
+                    if (search_stopping) begin
                         resp_reg <= '0;
                         resp_reg.nodes_count <= search_nodes;
                         resp_reg.end_reason <= search_node_stop_q ? ENGINE_END_NODE_LIMIT : ENGINE_END_TIME_LIMIT;
-                        state <= CTRL_SEARCH_DRAIN;
+                        state <= CTRL_SEARCH_RESULT;
                     end
-                    // A search can end without a candidate. Wait for freshness, not validity.
-                    if (state == CTRL_SEARCH_DRAIN && nnue_quiescent && !result_busy) begin
-                        if (is_search_operation(active_req.operation)) begin
-                            if (result_valid) begin
-                                resp_reg.best_move <= result.best_move;
-                                resp_reg.ponder_move <= result.ponder_move;
-                                resp_reg.score <= result.score;
-                                resp_reg.completed_depth <= 8'(result.depth);
-                            end else if (resp_reg.end_reason == ENGINE_END_TIME_LIMIT) begin
-                                resp_reg.best_move <= search_root_fallback_move;
-                            end
-                        end
-                        state <= CTRL_FLUSH_RESPOND;
-                    end
-                    if (state == CTRL_SEARCH_RUN && (reset_requested || kill_pending))
-                        state <= CTRL_SEARCH_DRAIN;
                 end
+
+                // Only the result scan survives cancellation. It may have no candidate.
+                CTRL_SEARCH_RESULT: if (!result_busy) begin
+                    if (is_search_operation(active_req.operation) && result_valid) begin
+                        resp_reg.best_move <= result.best_move;
+                        resp_reg.ponder_move <= result.ponder_move;
+                        resp_reg.score <= result.score;
+                        resp_reg.completed_depth <= 8'(result.depth);
+                    end
+                    state <= CTRL_FLUSH_RESPOND;
+                end
+
                 CTRL_RESPOND: begin
                     if (resp_ready) state <= CTRL_IDLE;
                 end
@@ -603,18 +622,12 @@ module search_master_fsm #(
                     state <= CTRL_RESPOND;
                 end
             endcase
-            if (state == CTRL_FLUSH_RESPOND) kill_pending <= 1'b0;
             if (accept_kill) begin
-                kill_pending <= 1'b1;
                 repetition_epoch <= repetition_epoch + 1'b1;
                 resp_reg <= '0;
                 resp_reg.end_reason <= ENGINE_END_KILLED;
                 if (is_search_operation(active_req.operation)) resp_reg.nodes_count <= search_nodes;
-                // Finish the scan, but never launch traversal when Kill is
-                // accepted on the same edge as the final square.
-                if (root_setup_complete
-                        || (state != CTRL_SEARCH_ROOT_INIT && state != CTRL_NNUE_SETUP_START))
-                    state <= CTRL_SEARCH_DRAIN;
+                state <= CTRL_SEARCH_RESULT;
             end
         end
     end

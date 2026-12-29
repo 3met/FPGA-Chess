@@ -23,10 +23,8 @@ module search_thread_next_state #(
     input logic move_pop_resp_found,
     input logic nnue_plan_pending,
     input SearchNnuePlan nnue_plan,
-    input logic kill_pending,
     input logic repetition_resp_is_draw,
     input logic [1:0] repetition_resp_count,
-    input logic nnue_quiescent,
     input BoardPolicyResult board_result,
     input ReturnPolicy saved_return,
     input NodePolicyResult tt_policy,
@@ -113,8 +111,7 @@ module search_thread_next_state #(
             if (accepts.store) phase_d = search_ply == 0 ? SEARCH_PHASE_DONE : SEARCH_PHASE_REVERSE_WAIT;
         end
         if (root_start || restart) phase_d = SEARCH_PHASE_READY;
-        if (state == CTRL_SEARCH_DRAIN && nnue_quiescent
-                && (kill_pending || search_thread_phase != SEARCH_PHASE_DONE))
+        if (state == CTRL_SEARCH_RESULT && search_thread_phase != SEARCH_PHASE_DONE)
             phase_d = SEARCH_PHASE_IDLE;
     end
 

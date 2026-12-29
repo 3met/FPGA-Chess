@@ -18,8 +18,7 @@ package search_defs;
         CTRL_NEW_CLEAR_WAIT,
         CTRL_PERFT_GEN_ISSUE,
         CTRL_PERFT_GEN_WAIT,
-        CTRL_PERFT_PUSH_ISSUE,
-        CTRL_PERFT_PUSH_WAIT,
+        CTRL_PERFT_PUSH_WAIT = 5'd9,
         CTRL_PERFT_REVERSE_ISSUE,
         CTRL_PERFT_REVERSE_WAIT,
         CTRL_SEARCH_TIME_SETUP,
@@ -30,8 +29,7 @@ package search_defs;
         CTRL_SEARCH_RUN,
         CTRL_RESPOND,
         CTRL_FLUSH_RESPOND,
-        CTRL_SEARCH_DRAIN,
-        CTRL_NNUE_SETUP_START
+        CTRL_SEARCH_RESULT
     } SearchControllerState;
 
     typedef enum logic [3:0] {
@@ -229,8 +227,6 @@ package search_defs;
         AspirationDelta delta;
         logic unit_window;
         logic publish, restart, finish, scale, timeout, start_timer, timer_done;
-        logic [7:0] stable_depths;
-        logic [3:0] soft_factor;
     } IterationResult;
 
 endpackage : search_defs

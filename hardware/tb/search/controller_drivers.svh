@@ -146,9 +146,9 @@
         check(!resp.error, "new game response has no error");
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             nnue_metadata_clear &= !dut.nnue_plan_pending[tid];
-            nnue_metadata_clear &= dut.nnue_state_valid[tid];
+            nnue_metadata_clear &= !dut.nnue_state_valid[tid];
         end
-        check(nnue_metadata_clear, "new game drains NNUE plans and prepares valid start-position states");
+        check(nnue_metadata_clear, "new game leaves NNUE invalid until search");
         check(dut.nnue_pipeline.nnue_update_pipeline_empty && dut.nnue_pipeline.nnue_eval_ready,
             "new game leaves the NNUE datapath idle and ready");
     endtask : new_game

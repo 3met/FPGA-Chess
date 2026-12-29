@@ -1,5 +1,5 @@
 
-// Keep per-thread root results in a shared RAM and publish each scan.
+// Keep per-thread root results in a shared RAM continuously publish the best candidate move
 import chess_defs::*;
 import engine_types::*;
 import search_defs::*;

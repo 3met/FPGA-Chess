@@ -4,7 +4,7 @@
 
 | Source directory | Where to start |
 | --- | --- |
-| `master/` | [search_master_fsm.sv](../../../../hardware/rtl/engine/search/master/search_master_fsm.sv) handles startup, commands, stopping, and drain. [search_iteration_controller.sv](../../../../hardware/rtl/engine/search/master/search_iteration_controller.sv) handles completed iterations and aspiration retries. [search_result_tracker.sv](../../../../hardware/rtl/engine/search/master/search_result_tracker.sv) tracks completed and partial root results. |
+| `master/` | [search_master_fsm.sv](../../../../hardware/rtl/engine/search/master/search_master_fsm.sv) handles startup, commands, stopping, and response publication. [search_iteration_controller.sv](../../../../hardware/rtl/engine/search/master/search_iteration_controller.sv) handles completed iterations and aspiration retries. [search_result_tracker.sv](../../../../hardware/rtl/engine/search/master/search_result_tracker.sv) tracks completed and partial root results. |
 | `master/time_management/` | The [timer and allocator](time-management.md) measure elapsed time and compute search budgets. |
 | `thread/` | [search_thread.sv](../../../../hardware/rtl/engine/search/thread/search_thread.sv) holds live state. [search_thread_actions.sv](../../../../hardware/rtl/engine/search/thread/search_thread_actions.sv) decodes work requests. [search_thread_next_state.sv](../../../../hardware/rtl/engine/search/thread/search_thread_next_state.sv) advances the phase after accepts and completions. |
 | `scheduling/` | [search_scheduler.sv](../../../../hardware/rtl/engine/search/scheduling/search_scheduler.sv) selects ready work and forwards results. [search_arbiter.sv](../../../../hardware/rtl/engine/search/scheduling/search_arbiter.sv) holds a grant across backpressure. |
@@ -21,10 +21,11 @@ Each arbitrated lane favors the primary thread and rotates among eligible helper
 
 - The thread keeps its live board, ply, and node in registers. A legal descent saves the parent in the shared stack. A reverse reads that parent while the board pipeline undoes the move.
 - Move generation produces candidates. Board update tests king safety before a candidate becomes a legal child. Repetition and NNUE updates can overlap, and the child can run once both are resolved.
-- On return, board policy compares the child score with the frozen parent. The thread applies the decision once and starts any needed re-search. Perft uses the same move and board paths with thread zero.
+- On return, board policy compares the child score with the frozen parent. The thread applies the decision once and starts any needed re-search.
+- Perft borrows thread zero. The scheduler reports move requests and responses to the master and forwards a successful pop directly to the board pipeline in the response cycle.
 
 ## Follow a stop
 
-The primary thread controls when search ends. The result tracker compares completed iterations across threads and can retain resolved partial candidates for eligible stops. A hard timeout can use a validated legal root move when no iteration completed. [Result selection rules](../../../architecture/search-design.md#search-algorithm)
+Thread zero controls iterative deepening and supplies the root statistics for adaptive timing. The master counts nodes across all threads. The result tracker compares completed iterations across threads and can retain resolved partial candidates for eligible stops. A timeout waits for a completed result from any thread. [Result selection rules](../../../architecture/search-design.md#search-algorithm)
 
-On cancellation, the master stops new work and waits for accepted work that can still affect the operation. A canceled TT probe retains transport ownership until its response returns and is discarded. The master publishes a completion through ready/valid and holds it until the command layer accepts it.
+Kill stops traversal and discards outstanding board and NNUE work. The master waits for the result tracker to finish selecting a candidate. The game position, repetition history, TT and move history persist across searches. A canceled TT probe retains transport ownership until its response returns and is discarded. The master publishes a completion through ready/valid and holds it until the command layer accepts it.

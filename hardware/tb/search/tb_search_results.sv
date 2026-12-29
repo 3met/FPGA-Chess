@@ -106,8 +106,11 @@ module tb_search_results;
             "first partial has no completed depth");
         allow_partial = 0;
         settle();
-        check(!result_valid, "time stop leaves first-iteration fallback to master");
+        check(!result_valid, "timed search waits for a completed iteration");
         allow_partial = 1;
+        settle();
+        check(result_valid && result.best_move == candidate.best_move && result.depth == 0,
+            "Kill can recover the partial result from a timed search");
         completed_entry = first;
         completed_valid = 1;
         tick();

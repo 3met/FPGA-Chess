@@ -307,7 +307,9 @@ def _run_process(command: list[str], run_dir: Path, *, resume: bool, output: Tex
     with (run_dir / "raw-output.txt").open(mode, encoding="utf-8", newline="\n") as raw, \
             (run_dir / "summary.txt").open(mode, encoding="utf-8", newline="\n") as summary:
         try:
-            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            # Pass the path through Fastchess without splitting engine arguments at spaces.
+            env = dict(os.environ, FPGA_CHESS_LOG=str((run_dir / "fpga-host.log").resolve()))
+            process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        text=True, encoding="utf-8", errors="replace", bufsize=1,
                                        **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                                           else {"start_new_session": True}))

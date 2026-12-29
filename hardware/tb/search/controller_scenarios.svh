@@ -20,7 +20,7 @@
     endtask : reset_active_search
 
     // Kill on a reverse issue edge must suppress both the operation and its
-    // tag; otherwise drain mistakes an idle result for a new child board.
+    // tag so an idle operation cannot be mistaken for a new child board.
     task automatic kill_on_reverse_issue();
         automatic EngineControllerRequest request = zero_request();
         automatic int cycles = 0;
@@ -52,27 +52,16 @@
         check(!dut.search_board_tag_valid_pipe[0], "Kill admits no idle board tag");
         wait_response("reverse-issue Kill");
         check(!resp.error && resp.end_reason == ENGINE_END_KILLED,
-            "reverse-issue Kill drains successfully");
+            "reverse-issue Kill completes successfully");
         check(dut.search_ply[interrupted_thread] == interrupted_ply,
             "suppressed reverse leaves its thread at the existing ply");
         for (int tid = 0; tid < THREAD_COUNT; tid++)
-            check(dut.nnue_pipeline.nnue_evaluator.read_state(tid, dut.nnue_pipeline.nnue_slot[tid])
-                    === reference_nnue_state(dut.search_board[tid]),
-                "Kill preserves each retained board/accumulator pair");
+            check(!dut.nnue_state_valid[tid], "Kill discards all accumulator ownership");
         new_game();
-        for (int tid = 0; tid < THREAD_COUNT; tid++)
-            check(dut.nnue_pipeline.nnue_evaluator.read_state(tid, dut.nnue_pipeline.nnue_slot[tid])
-                    === reference_nnue_state(dut.active_board),
-                "NewGame after Kill reconstructs the correct root");
         reset_dut();
-        for (int tid = 0; tid < THREAD_COUNT; tid++)
-            check(dut.nnue_pipeline.nnue_evaluator.read_state(tid, dut.nnue_pipeline.nnue_slot[tid])
-                    === reference_nnue_state(dut.active_board),
-                "warm reset after Kill preserves the correct root");
     endtask : kill_on_reverse_issue
 
-    // Cancel before the classifier stage, with its old flag deliberately different
-    // from the accepted move's classification, so drain must advance that stage.
+    // Cancel while a board update is still awaiting pruning classification.
     task automatic kill_before_pruning_classification();
         automatic EngineControllerRequest request = zero_request();
         automatic int wait_cycles = 0;
@@ -105,10 +94,9 @@
         request = zero_request();
         request.operation = ENGINE_CTRL_KILL;
         pulse_request(request, "kill before pruning classification");
-        check(dut.state == CTRL_SEARCH_DRAIN, "kill enters drain before classification");
+        check(dut.state == CTRL_SEARCH_RESULT, "Kill leaves traversal before classification");
         do_clock(1);
-        check(dut.board_pipeline.parent_futility_eligible_q,
-            "drain classifies the accepted board request instead of retaining stale flags");
+        check(!dut.board_complete, "canceled board tags are discarded");
         wait_response("pruning-stage cancellation");
         check(resp.end_reason == ENGINE_END_KILLED && !resp.error,
             "pruning-stage cancellation completes without a search fault");
@@ -500,8 +488,8 @@
             if (dut.search_thread_phase[idx] == SEARCH_PHASE_DONE) begin
                 check(dut.search_thread_target_depth[idx] == 8'd1,
                     $sformatf("%s thread %0d completed depth", label, idx));
-                check(dut.nnue_state_valid[idx],
-                    $sformatf("%s thread %0d retained a valid root accumulator", label, idx));
+                check(!dut.nnue_state_valid[idx],
+                    $sformatf("%s thread %0d released its root accumulator", label, idx));
                 check(!(dut.search_stack_top[idx].best_move.from_pos == Position'(0)
                         && dut.search_stack_top[idx].best_move.to_pos == Position'(0)),
                     $sformatf("%s thread %0d completed best move non-null found %0d->%0d",
@@ -513,34 +501,35 @@
         end
     endtask : run_scheduler_lifecycle_test
 
-    // Interrupt setup before the changed tiles are scanned or on the edge
-    // that would otherwise admit traversal. Both must leave a usable root.
-    task automatic stop_during_perft_setup(input bit last_square, input bit warm_reset = 0);
+    // Cancel during a root write or on the final setup edge, then search again.
+    task automatic stop_during_root_setup(input bit last_square, input bit warm_reset = 0);
         automatic EngineControllerRequest request = zero_request();
         automatic int cycles = 0;
-        request.operation = ENGINE_CTRL_PERFT;
+        request.operation = ENGINE_CTRL_SEARCH_DEPTH;
         request.depth_limit = 8'd1;
-        pulse_request(request, "perft setup");
-        while (!(last_square ? dut.root_setup_complete : dut.state == CTRL_SEARCH_ROOT_INIT)
+        pulse_request(request, "root setup");
+        while (!(last_square ? dut.root_setup_complete : dut.nnue_pipeline.nnue_evaluator.state_write_enable)
                 && cycles < 200000) begin
             do_clock(1);
             cycles++;
         end
-        check(cycles < 200000, "reached requested perft setup boundary");
+        check(cycles < 200000, "reached requested root setup boundary");
         if (warm_reset) begin
             reset_dut();
         end else begin
             request.operation = ENGINE_CTRL_KILL;
-            pulse_request(request, "Kill during perft setup");
-            wait_response("perft setup cancellation");
+            pulse_request(request, "Kill during root setup");
+            wait_response("root setup cancellation");
             check(!resp.error && resp.end_reason == ENGINE_END_KILLED, "Kill wins over setup completion");
         end
-        check(req_ready, "perft setup cancellation releases the command port");
+        check(req_ready, "root setup cancellation releases the command port");
         for (int tid = 0; tid < THREAD_COUNT; tid++)
-            check(dut.nnue_pipeline.nnue_evaluator.read_state(tid, dut.nnue_pipeline.nnue_slot[tid])
-                    === reference_nnue_state(dut.active_board),
-                "perft setup cancellation preserves the root accumulator");
-    endtask : stop_during_perft_setup
+            check(!dut.nnue_state_valid[tid], "interrupted root is invalid");
+        request.operation = ENGINE_CTRL_SEARCH_DEPTH;
+        pulse_request(request, "rebuild after interrupted setup");
+        wait_response("rebuild after interrupted setup");
+        check(!resp.error && resp.completed_depth == 1, "next search rebuilds and finishes");
+    endtask : stop_during_root_setup
 
     // Exercise cancellation while perft is borrowing the primary board.
     task automatic kill_active_perft(input string label);
@@ -618,20 +607,20 @@
         // Interrupt after a deeper iteration has an exact resolved root
         // candidate. Its move and score may be published without claiming that
         // the deeper iteration itself completed.
-        while (!(dut.search_completed_depth != 0
+        while (!(dut.master.search_completed_depth != 0
                 && dut.search_thread_phase[0] != SEARCH_PHASE_DONE
                 && dut.results.valid[0])
                 && completion_wait_cycles < 200_000) begin
             do_clock(1);
             completion_wait_cycles += 1;
         end
-        check(dut.search_completed_depth != 0, {label, " completed an iteration before kill"});
+        check(dut.master.search_completed_depth != 0, {label, " completed an iteration before kill"});
         check(dut.results.valid[0] && dut.search_ply[0] == 0,
             {label, " exact primary candidate written at the root"});
         partial_best_move = dut.search_stack_top[0].best_move;
         partial_ponder_move = dut.search_ponder_move[0];
         partial_score = dut.search_stack_top[0].best_score;
-        cached_depth = dut.search_completed_depth;
+        cached_depth = dut.master.search_completed_depth;
 
         kill_request.operation = ENGINE_CTRL_KILL;
         req = kill_request;
@@ -893,11 +882,9 @@
         pulse_request(request, label);
         wait_response(label);
         check(!resp.error, {label, " no error"});
-        check(resp.completed_depth == 8'd0, {label, " no completed depth"});
+        check(resp.completed_depth > 0, {label, " completed an iteration despite expiry"});
         check(resp.end_reason == ENGINE_END_TIME_LIMIT, {label, " end reason"});
-        check(!is_null_move(resp.best_move), {label, " hardware retains a legal fallback"});
-        check(is_null_move(resp.ponder_move), {label, " no unsearched ponder reply"});
-        check(resp.score == EvalScore'(0), {label, " no unsearched evaluation"});
+        check(!is_null_move(resp.best_move), {label, " completed result has a move"});
     endtask : run_fixed_time_search
 
     task automatic run_clock_budget_search(input string label);
@@ -909,20 +896,19 @@
         pulse_request(request, label);
         wait_response(label);
         check(!resp.error, {label, " no error"});
-        check(resp.completed_depth == 8'd0, {label, " no completed depth"});
+        check(resp.completed_depth > 0, {label, " completed an iteration despite expiry"});
         check(resp.end_reason == ENGINE_END_TIME_LIMIT, {label, " end reason"});
-        check(!is_null_move(resp.best_move), {label, " hardware retains a legal fallback"});
-        check(is_null_move(resp.ponder_move), {label, " no unsearched ponder reply"});
-        check(resp.score == EvalScore'(0), {label, " no unsearched evaluation"});
+        check(!is_null_move(resp.best_move), {label, " completed result has a move"});
     endtask : run_clock_budget_search
 
-    // An exhausted budget must still distinguish terminal roots from a move fallback.
+    // A terminal pass is a completed result even though it has no move.
     task automatic run_expired_terminal_search(input string label, input EvalScore expected_score);
         automatic EngineControllerRequest request = zero_request();
         request.operation = ENGINE_CTRL_SEARCH_ON_CLOCK;
         pulse_request(request, label);
         wait_response(label);
         check(!resp.error, {label, " no error"});
+        check(resp.completed_depth > 0, {label, " terminal iteration completed"});
         check(is_null_move(resp.best_move), {label, " terminal root has no move"});
         check(is_null_move(resp.ponder_move), {label, " terminal root has no reply"});
         check(resp.score == expected_score, {label, " terminal score"});

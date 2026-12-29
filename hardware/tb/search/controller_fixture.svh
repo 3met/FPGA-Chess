@@ -75,8 +75,6 @@
     bit nnue_delta_seen;
     bit nnue_rebuild_seen;
     bit nnue_pending_state_invalid = 1'b1;
-    bit nnue_root_initialization_seen;
-    bit nnue_root_initialization_correct = 1'b1;
     bit nnue_king_delta_seen;
     bit nnue_king_delta_correct = 1'b1;
     bit nnue_castle_delta_seen;
@@ -192,4 +190,3 @@
     );
 
     bit [THREAD_COUNT-1:0] priority_test;
-    bit clear_contexts;

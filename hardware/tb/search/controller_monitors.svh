@@ -2,12 +2,12 @@
 // Included in tb_search_controller scope.
 
     // A board completion tag may only describe a real accepted operation,
-    // including on cancellation edges before kill_pending is registered.
+    // including on cancellation edges.
     always @(posedge clk) begin
-        if (rst_n && dut.core_rst_n && dut.search_board_issue_valid)
+        if (rst_n && dut.search_board_issue_valid)
             assert (dut.board_update_op != BOARD_IDLE_OP)
                 else $fatal(1, "valid search board issue has no physical operation");
-        if (rst_n && dut.core_rst_n && dut.board_complete) begin
+        if (rst_n && dut.board_complete) begin
             assert (dut.search_board_inflight[dut.board_result.tid]
                     && dut.search_ply[dut.board_result.tid] == dut.board_result.ply)
                 else $fatal(1, "board completion lost its thread or ply");
@@ -30,17 +30,17 @@
 
     // A stalled grant must retain both its owner and its operands until
     // acceptance. A stop can cancel an unaccepted request on any lane.
-    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_live)
+    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
         dut.tt_lookup_req_valid && !dut.tt_lookup_req_ready
         |=> dut.tt_lookup_req_valid && $stable(dut.tt_lookup_req));
-    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_live)
+    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
         dut.tt_store_req_valid && !dut.tt_store_req_ready
         |=> dut.tt_store_req_valid && $stable({dut.scheduler.search_tt_store_issue_thread, dut.tt_store_req}));
-    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_live)
+    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
         dut.move_cmd_valid && !dut.move_cmd_ready
         |=> dut.move_cmd_valid && $stable({dut.move_cmd_thread, dut.move_cmd_ply, dut.move_cmd,
             dut.move_cmd_board, dut.move_cmd_in_check, dut.move_cmd_suppress_valid, dut.move_cmd_suppress_move}));
-    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_live)
+    assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
         dut.move_quiet_cmd_valid && !dut.move_quiet_cmd_ready
         |=> dut.move_quiet_cmd_valid && $stable({dut.move_quiet_cmd_thread, dut.move_quiet_cmd_ply,
             dut.move_quiet_cmd_board, dut.move_quiet_cmd_in_check, dut.move_quiet_cmd_suppress_valid,
@@ -51,11 +51,11 @@
     SearchDispatchCursors expected_cursors;
     bit check_cursors;
     always @(posedge clk) begin
-        if (rst_n && dut.core_rst_n && check_cursors) begin
+        if (rst_n && check_cursors) begin
             assert (dut.scheduler.search_dispatch == expected_cursors)
                 else $fatal(1, "Unexpected helper rotation after pipeline admission");
         end
-        check_cursors = rst_n && dut.core_rst_n && dut.search_running;
+        check_cursors = rst_n && dut.search_running;
         expected_cursors = dut.scheduler.search_dispatch;
         if (check_cursors) begin
             for (int idx = 0; idx < THREAD_COUNT; idx++) begin
@@ -376,22 +376,16 @@
             end
             if (dut.state == CTRL_SEARCH_ROOT_INIT
                     && (previous_setup_state != CTRL_SEARCH_ROOT_INIT
-                        || previous_setup_thread != dut.nnue_root_init_thread)) begin
-                nnue_root_rebuild_count[dut.nnue_root_init_thread]++;
+                        || previous_setup_thread != dut.nnue_pipeline.nnue_root_init_thread)) begin
+                nnue_root_rebuild_count[dut.nnue_pipeline.nnue_root_init_thread]++;
                 nnue_rebuild_seen = 1'b1;
             end
+            if (dut.state == CTRL_SEARCH_RUN && previous_setup_state == CTRL_SEARCH_ITER_START)
+                for (int idx = 0; idx < THREAD_COUNT; idx++)
+                    check(dut.nnue_state_valid[idx] && dut.nnue_pipeline.nnue_evaluator.read_state(idx, '0)
+                        === reference_nnue_state(dut.active_board), "rebuilt root matches the active position");
             previous_setup_state = dut.state;
-            previous_setup_thread = dut.nnue_root_init_thread;
-            if (dut.state == CTRL_SEARCH_RUN && dut.nnue_roots_initialized
-                    && !nnue_root_initialization_seen) begin
-                nnue_root_initialization_seen = 1'b1;
-                for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    nnue_root_initialization_correct &=
-                        dut.nnue_state_valid[idx];
-                    nnue_root_initialization_correct &=
-                        dut.nnue_pipeline.nnue_evaluator.read_state(idx, dut.nnue_pipeline.nnue_slot[idx]) === reference_nnue_state(dut.active_board);
-                end
-            end
+            previous_setup_thread = dut.nnue_pipeline.nnue_root_init_thread;
             for (int idx = 0; idx < THREAD_COUNT; idx++) begin
                 if (dut.search_stack_top[idx].entered_by_null
                         && dut.search_thread_phase[idx] == SEARCH_PHASE_READY) begin
@@ -443,8 +437,8 @@
                     aspiration_window_seen = 1'b1;
                     check(dut.search_thread_root_beta[0] - dut.search_thread_root_alpha[0] == EvalScore'(30),
                         "aspiration window starts with the configured narrow delta");
-                    check(dut.search_thread_root_alpha[0] == dut.search_completed_score - EvalScore'(15)
-                            && dut.search_thread_root_beta[0] == dut.search_completed_score + EvalScore'(15),
+                    check(dut.search_thread_root_alpha[0] == dut.master.search_completed_score - EvalScore'(15)
+                            && dut.search_thread_root_beta[0] == dut.master.search_completed_score + EvalScore'(15),
                         "aspiration window is centered on the previous score");
                 end
                 // Stack payload is meaningful only after a search root is initialized.
@@ -742,6 +736,9 @@
             if (dut.search_eval_result_valid) begin
                 thread_eval_tag_seen[int'(dut.search_eval_result_thread_id)] = 1'b1;
             end
+            if (dut.search_running && dut.nnue_result_valid)
+                check(dut.search_thread_phase[dut.eval_tid] == SEARCH_PHASE_EVAL_WAIT,
+                    "evaluation returns to a waiting thread");
             if (dut.state == CTRL_SEARCH_RUN && dut.search_board_issue_valid) begin
                 automatic int issue_tid = int'(dut.search_board_issue_thread);
                 thread_move_handoff_seen[int'(dut.search_board_issue_thread)] = 1'b1;
@@ -805,8 +802,8 @@
     end
 
     // A cached pop retires on the board-result edge without touching NNUE.
-    always @(posedge clk) if (rst_n && dut.core_rst_n
-            && (dut.state == CTRL_SEARCH_RUN || dut.state == CTRL_SEARCH_DRAIN)
+    always @(posedge clk) if (rst_n
+            && dut.search_running
             && dut.search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1]
             && dut.board_pipeline.search_board_op_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1] == BOARD_REVERSE_MOVE_OP) begin
         automatic ThreadID tid = dut.board_pipeline.search_board_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
@@ -832,14 +829,14 @@
     always @(posedge clk) begin
         if ($test$plusargs("NNUE_TRACE") && dut.nnue_pipeline.nnue_update_valid && dut.nnue_pipeline.nnue_update_ready)
             $display("NNUE_REQ t=%0t state=%0d setup=%0d square=%0d step=%0d thread=%0d ply=%0d features=%0d/%0d add=%b complete=%b copy=%b", $time,
-                dut.state, dut.nnue_pipeline.nnue_setup_step, dut.nnue_root_init_pos, dut.nnue_pipeline.nnue_delta_step,
+                dut.state, dut.nnue_pipeline.root_copy, dut.nnue_pipeline.nnue_root_init_pos, dut.nnue_pipeline.nnue_delta_step,
                 dut.nnue_pipeline.nnue_update_req.thread_id, dut.nnue_pipeline.nnue_update_req.ply,
                 dut.nnue_pipeline.nnue_update_req.white_feature, dut.nnue_pipeline.nnue_update_req.black_feature,
                 dut.nnue_pipeline.nnue_update_req.add, dut.nnue_pipeline.nnue_update_req.complete, dut.nnue_pipeline.nnue_update_req.copy);
     end
 
     // A restored node must never borrow another node's cached null eligibility.
-    always @(posedge clk) if (rst_n && dut.core_rst_n
+    always @(posedge clk) if (rst_n
             && dut.search_board_issue_valid && dut.search_board_issue_is_null) begin
         automatic int tid = int'(dut.search_board_issue_thread);
         assert (dut.node_policy_pipeline.search_thread_null_candidate(tid)

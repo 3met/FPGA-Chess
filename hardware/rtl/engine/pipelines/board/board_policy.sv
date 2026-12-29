@@ -359,13 +359,12 @@ module board_policy #(
     // Classify the unchanged parent one stage before the board result arrives.
     // Only the child's check flag remains to be applied at commitment, keeping
     // move decoding and margin arithmetic off the child-state write path.
-    // Accepted board tags still need classification while cancellation drains.
     always_ff @(posedge clk) begin
         if (!core_rst_n) begin
             parent_futility_eligible_q <= 1'b0;
             parent_futility_prunes_q <= 1'b0;
             parent_qdelta_prunes_q <= 1'b0;
-        end else if ((state == CTRL_SEARCH_RUN || state == CTRL_SEARCH_DRAIN)
+        end else if (state == CTRL_SEARCH_RUN
                 && search_board_tag_valid_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 2]) begin
             automatic ThreadID thread_id =
                 search_board_tag_pipe[BOARD_UPDATE_PIPELINE_STAGE_CNT - 2];

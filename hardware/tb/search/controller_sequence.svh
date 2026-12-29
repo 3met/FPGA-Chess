@@ -186,11 +186,11 @@
 
         new_game();
         apply_game_move(make_move(Position'(12), Position'(28), PROMO_QUEEN), "make e2e4");
-        stop_during_perft_setup(1'b0);
-        stop_during_perft_setup(1'b1);
+        stop_during_root_setup(1'b0);
+        stop_during_root_setup(1'b1);
         run_perft(8'd1, NodeCountType'(20), "after e2e4 perft depth 1");
         apply_game_move(make_move(Position'(52), Position'(36), PROMO_QUEEN), "make e7e5");
-        stop_during_perft_setup(1'b0, 1'b1);
+        stop_during_root_setup(1'b0, 1'b1);
 
         new_game();
         kill_active_perft("kill active perft");
@@ -273,11 +273,6 @@
                 dut.nnue_pipeline.nnue_evaluator.output_weight_rows[row] = {NNUE_OUTPUT_MAC_LANES{4'h1}};
             for (int lane = 0; lane < NNUE_ACCUMULATOR_COUNT; lane++)
                 dut.nnue_pipeline.nnue_evaluator.load_bias(lane, 4'd2);
-            // Replacing model RAM also replaces all accumulator images with
-            // biases; reset their matching existing board contexts to empty.
-            clear_contexts = 1'b1;
-            #1;
-            clear_contexts = 1'b0;
             new_game();
             setup_kings_only();
             set_tile(WHITE_PAWN, Position'(8), "NNUE correction white pawn a2");
@@ -292,11 +287,9 @@
         check(nnue_delta_seen, "NNUE child states apply physical move deltas");
         check(nnue_cached_pop_seen,
             "NNUE restores cached parents without inverse updates");
-        check(nnue_rebuild_seen, "NNUE square replacements initialize root accumulators");
+        check(nnue_rebuild_seen, "NNUE root updates initialize root accumulators");
         check(nnue_pending_state_invalid,
             "pending NNUE child slots stay invalid until their tagged completion");
-        check(nnue_root_initialization_seen && nnue_root_initialization_correct,
-            "pre-search NNUE roots match the full active-board reference");
         check(nnue_king_delta_seen && nnue_king_delta_correct,
             "king moves use direct incremental NNUE features");
         check(nnue_castle_delta_seen,
@@ -313,12 +306,4 @@
         check(tt_store_depth_correct, "every TT store uses the node remaining depth");
 
         finish_test();
-    end
-
-    // Model replacement in the fixture clears every matching saved position.
-    for (genvar tid = 0; tid < THREAD_COUNT; tid++) begin : gen_model_reload
-        always @(posedge clear_contexts) begin
-            dut.threads[tid].context_regs.search_board <= '0;
-            dut.threads[tid].context_regs.search_ply <= '0;
-        end
     end

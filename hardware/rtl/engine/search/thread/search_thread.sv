@@ -14,7 +14,6 @@ module search_thread #(
     parameter int THREAD_ID = 0
 ) (
     input SearchControllerState state,
-    input EngineControllerRequest active_req,
     input FullBoard active_board,
     input logic active_board_in_check,
     input ZobristKey active_zobrist_key,
@@ -49,16 +48,11 @@ module search_thread #(
     input logic move_history_update_valid,
     input logic move_history_update_ready,
     input ThreadID move_history_update_thread,
-    input logic nnue_roots_initialized,
-    input logic nnue_setup_commit,
-    input ThreadID nnue_root_init_thread,
-    input Position nnue_root_init_pos,
     input logic nnue_plan_issued,
     input logic nnue_update_done_valid,
     input ThreadID nnue_update_done_thread,
     input logic nnue_result_valid,
     input ThreadID nnue_plan_thread,
-    input logic kill_pending,
     input logic tt_lookup_resp_valid,
     input TTLookupResponse tt_lookup_resp,
     input logic search_board_issue_is_null,
@@ -68,17 +62,13 @@ module search_thread #(
     input ThreadID repetition_resp_thread,
     input logic [REPETITION_EPOCH_BITS-1:0] repetition_resp_epoch,
     input logic [1:0] repetition_resp_count,
-    input Tile nnue_setup_new_tile,
-    input logic nnue_quiescent,
     input BoardPolicyResult board_result,
     input ReturnPolicy return_decision,
     input NodePolicyResult tt_policy,
     input NodePolicyResult eval_policy,
     input ThreadID eval_tid,
     input logic terminal_no_move,
-    input logic search_live,
     input logic search_running,
-    input logic root_setup_advance,
     input logic perft_push,
     input logic perft_reverse,
     input logic initialize_search,
@@ -87,12 +77,10 @@ module search_thread #(
     input logic tt_history_required,
     input IterationResult iteration,
     input ThreadAccepts accepts,
-    input logic reset_requested,
     input logic core_rst_n,
     input logic board_complete,
     input logic clk,
     input logic req_valid,
-    input logic req_ready,
     input EngineControllerRequest req,
     output Move search_ponder_move,
     output NodeCountType search_thread_nodes,
@@ -176,8 +164,8 @@ module search_thread #(
         .state, .search_repetition_done, .search_repetition_draw, .search_tt_validation_pending,
         .search_board, .search_board_in_check, .search_stack_top, .search_ply, .search_thread_phase,
         .search_return_was_null, .search_eval_is_futility, .move_cmd, .move_cmd_resp_direct_valid,
-        .move_pop_resp_found, .nnue_plan_pending, .nnue_plan, .kill_pending,
-        .repetition_resp_is_draw, .repetition_resp_count, .nnue_quiescent, .board_result,
+        .move_pop_resp_found, .nnue_plan_pending, .nnue_plan,
+        .repetition_resp_is_draw, .repetition_resp_count, .board_result,
         .saved_return, .tt_policy, .eval_policy, .terminal_no_move, .search_running, .iteration,
         .accepts, .phase_d, .root_start, .restart, .on_board, .on_eval, .on_direct, .on_pop,
         .on_terminal, .on_repetition, .on_update, .child_ready, .child_draw, .qsearch
@@ -186,7 +174,7 @@ module search_thread #(
     localparam ThreadID ID = ThreadID'(THREAD_ID);
 
     // Only events owned by this context may write its registers.
-    assign root_start = state == CTRL_SEARCH_ITER_START && nnue_roots_initialized;
+    assign root_start = state == CTRL_SEARCH_ITER_START;
     assign restart = iteration.restart && iteration.tid == ID;
     assign on_board = board_complete && board_result.tid == ID;
     assign on_eval = nnue_result_valid && eval_tid == ID;
@@ -197,15 +185,9 @@ module search_thread #(
         && repetition_resp_epoch == repetition_epoch && search_repetition_pending;
     assign on_update = nnue_update_done_valid && nnue_update_done_thread == ID;
 
-    // Board and ply survive warm reset together with the selected accumulator.
-    initial begin
-        search_board = '0;
-        search_ply = '0;
-    end
-
     // Generation can outlive its first move read and overlap a child's probe.
     always_ff @(posedge clk) begin
-        if (!core_rst_n || state != CTRL_SEARCH_RUN || (req_valid && req.operation == ENGINE_CTRL_KILL)) begin
+        if (!core_rst_n || !search_running) begin
             search_generation_inflight <= 1'b0;
             search_generation_ply <= '0;
         end else begin
@@ -298,27 +280,15 @@ module search_thread #(
                 end else search_repetition_seen_before <= repetition_resp_count != 0;
             end
 
-            // Serial root setup only replaces tiles after their features commit.
-            if (state == CTRL_SEARCH_ROOT_INIT && nnue_root_init_thread == ID) begin
-                if (nnue_setup_commit) begin
-                    search_ply <= '0;
-                    if (root_setup_advance) search_board.tiles[nnue_root_init_pos] <= nnue_setup_new_tile;
-                end
-                if (root_setup_advance && nnue_root_init_pos == Position'(63)) begin
+            // Perft borrows the primary context without modifying its accumulator.
+            if (THREAD_ID == 0) begin
+                if (state == CTRL_IDLE && req_valid && req.operation == ENGINE_CTRL_PERFT) begin
                     search_board <= active_board;
                     search_board_in_check <= active_board_in_check;
                     search_zobrist_key <= active_zobrist_key;
                     search_pst_eval <= active_pst_eval;
                     search_piece_count <= active_piece_count;
-                    nnue_cached_reverses <= '0;
                     search_ply <= '0;
-                    nnue_state_valid <= 1'b1;
-                end
-            end
-
-            // Perft borrows the primary context without modifying its accumulator.
-            if (THREAD_ID == 0) begin
-                if (state == CTRL_IDLE && req_valid && req.operation == ENGINE_CTRL_PERFT) begin
                     search_stack_top <= empty_search_stack_entry();
                     search_stack_top.move_order_state <= MOVE_ORDER_GENERATE_NOISY;
                     search_pending_move <= NULL_MOVE;
@@ -354,21 +324,16 @@ module search_thread #(
                         search_stack_top.move_order_state <= MOVE_ORDER_GENERATE_NOISY;
                     end else search_stack_top <= board_result.node;
                 end
-                // Only traversal borrows the board. During setup its tiles
-                // still describe the accumulator and must survive cancellation.
-                if (active_req.operation == ENGINE_CTRL_PERFT
-                        && state != CTRL_NNUE_SETUP_START && state != CTRL_SEARCH_ROOT_INIT
-                        && ((req_valid && req_ready && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE)
-                            || (reset_requested && nnue_quiescent))) begin
-                    search_board <= active_board;
-                    search_ply <= '0;
-                end
             end
 
             // First launch and subsequent retries share one context initialization path.
             if (root_start || restart) begin
                 automatic EvalScore alpha = restart ? iteration.alpha : search_thread_root_alpha;
                 automatic EvalScore beta = restart ? iteration.beta : search_thread_root_beta;
+                if (root_start) begin
+                    nnue_state_valid <= 1'b1;
+                    nnue_cached_reverses <= '0;
+                end
                 search_board <= active_board;
                 search_board_in_check <= active_board_in_check;
                 search_zobrist_key <= active_zobrist_key;
@@ -477,7 +442,7 @@ module search_thread #(
                             search_futility_eval_pending <= 1'b0;
                             search_return_valid <= 1'b0;
                             search_pvs_research <= 1'b0;
-                            if (board_result.action == BOARD_ENTER && search_live)
+                            if (board_result.action == BOARD_ENTER)
                                 search_thread_nodes <= search_thread_nodes + NodeCountType'(1);
                         end
                         BOARD_RESTORE: begin
@@ -708,8 +673,8 @@ module search_thread #(
                 if (accepts.store) search_return_valid <= 1'b1;
             end
 
-            // Cancellation retires ownership only after the reversible state is coherent.
-            if (state == CTRL_SEARCH_DRAIN && nnue_quiescent) begin
+            // Discard outstanding work without repairing the interrupted position.
+            if (state == CTRL_SEARCH_RESULT) begin
                 search_board_inflight <= 1'b0;
                 search_move_inflight <= 1'b0;
                 search_tt_lookup_inflight <= 1'b0;
@@ -728,7 +693,7 @@ module search_thread #(
                 history_update_pending <= 1'b0;
                 nnue_plan_pending <= 1'b0;
                 nnue_plan_inflight <= 1'b0;
-                if (kill_pending) nnue_state_valid <= 1'b0;
+                nnue_state_valid <= 1'b0;
             end
         end
     end
