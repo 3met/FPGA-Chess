@@ -20,6 +20,7 @@ module search_thread_actions #(
     // Resolve local dependencies in priority order without feedback from grants.
     always_comb begin
         logic ready, fifty_move_draw, entry_ready, null_ready, move_ready, regular_move_ready;
+        logic has_order_move;
 
         // Reset and canceled threads can be READY before the root is valid.
         ready = search_running && ctrl.state == SEARCH_STATE_READY;
@@ -56,14 +57,14 @@ module search_thread_actions #(
         actions.pop = regular_move_ready && move_state_uses_pop(ctrl.node.move_order_state);
 
         // The primary root follows the last completed PV before trying a TT hint.
-        // Decode the command kind before arbitration to avoid a comparison after the mux.
         actions.order_move = THREAD_ID == 0 && ctrl.ply == 0 ? completed_best_move : NULL_MOVE;
         if (ctrl.node.has_tt_move && is_null_move(actions.order_move))
             actions.order_move = ctrl.node.tt_move;
-        actions.direct = ctrl.node.move_order_state == MOVE_ORDER_DIRECT && !is_null_move(actions.order_move);
-        actions.init_node = !ctrl.node_init_done && (null_ready || (regular_move_ready && actions.direct));
+        has_order_move = ctrl.node.move_order_state == MOVE_ORDER_DIRECT && !is_null_move(actions.order_move);
+        actions.init_node = !ctrl.node_init_done && (null_ready || (regular_move_ready && has_order_move));
         actions.null_move = null_ready && !actions.init_node;
-        actions.move_cmd = regular_move_ready && !actions.pop && !actions.init_node;
+        actions.validate = regular_move_ready && has_order_move && !actions.init_node;
+        actions.noisy = regular_move_ready && !actions.pop && !has_order_move;
 
         // Pending continuations remain eligible until the corresponding accept.
         actions.board = ctrl.state == SEARCH_STATE_BOARD_ISSUE

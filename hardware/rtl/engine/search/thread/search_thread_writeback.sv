@@ -19,7 +19,7 @@ module search_thread_writeback (
     input ThreadPosition root,
     input NodeData root_data,
     input BoardPipelineResult board,
-    input MoveCommandResult command,
+    input MoveValidationResult validation,
     input MovePopResult pop,
     input TTProbeResult probe,
     input RepetitionResult repetition,
@@ -107,9 +107,9 @@ module search_thread_writeback (
                 end
 
                 // Retain forwarded candidates. A history proof must leave the move searchable.
-                if (events.direct && command.direct_valid) begin
+                if (events.direct && validation.pseudo_legal) begin
                     data.node.direct_attempted <= !ctrl.tt_validation_pending;
-                    data.pending_move <= command.direct_move;
+                    data.pending_move <= validation.move;
                     data.pending_move_bucket <= QUIET_MEDIUM_BUCKET;
                 end
                 if (events.pop && pop.found) begin

@@ -6,6 +6,7 @@ Each directory in [engine/pipelines](../../../../hardware/rtl/engine/pipelines/)
 | --- | --- | --- |
 | [Board](board.md) | [board_pipeline.sv](../../../../hardware/rtl/engine/pipelines/board/board_pipeline.sv) | Applies or reverses board changes and computes child or return policy alongside them. |
 | [Move generation](move-generation.md) | [move_generation_pipeline.sv](../../../../hardware/rtl/engine/pipelines/move_generation/move_generation_pipeline.sv) | Generates and orders pseudo-legal candidates. |
+| [Move validation](move-generation.md#ordering-move-validation) | [move_validation_pipeline.sv](../../../../hardware/rtl/engine/pipelines/move_validation/move_validation_pipeline.sv) | Checks the pseudo-legality of a supplied ordering move. |
 | [NNUE](nnue.md) | [nnue_pipeline.sv](../../../../hardware/rtl/engine/pipelines/nnue/nnue_pipeline.sv) | Sequences accumulator updates and routes scores from the shared evaluator. |
 | Node policy | [node_policy_pipeline.sv](../../../../hardware/rtl/engine/pipelines/node_policy/node_policy_pipeline.sv) | Computes node-entry policy from TT, evaluation, and search state. |
 | [Repetition](repetition.md) | [repetition_pipeline.sv](../../../../hardware/rtl/engine/pipelines/repetition/repetition_pipeline.sv) | Checks the active-game history and the thread's reversible line. |

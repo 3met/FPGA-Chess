@@ -1,4 +1,6 @@
+
 // Per-thread move memories own FIFO pointers, bucket phase, and destructive pops.
+
 import chess_defs::*;
 import engine_types::*;
 import move_generation_defs::*;
@@ -14,7 +16,6 @@ module move_generation_reader #(
     input PlyIndex pop_ply[THREAD_COUNT],
     input logic node_init_valid[THREAD_COUNT], output logic node_init_ready[THREAD_COUNT],
     input PlyIndex node_init_ply[THREAD_COUNT],
-    input logic bad_noisy_enable[THREAD_COUNT],
     // Registered occupancy selects payloads; valid additionally qualifies cancellation.
     output logic pop_resp_pending[THREAD_COUNT],
     output logic pop_resp_valid[THREAD_COUNT], input logic pop_resp_ready[THREAD_COUNT],
@@ -368,10 +369,6 @@ module move_generation_reader #(
                     next_state[tid].phase = exhausted_phase(next_state[tid].phase);
                     state_update[tid] = 1'b1;
                 end
-            end
-            if (bad_noisy_enable[tid]) begin
-                next_state[tid].phase = MOVE_MEMORY_BAD_NOISY;
-                state_update[tid] = 1'b1;
             end
 
             pop_ready[tid] = rst_n && !clear && !flush

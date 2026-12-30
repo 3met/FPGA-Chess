@@ -15,24 +15,21 @@ module tb_move_generation_pipeline;
     logic cmd_ready;
     logic noisy_cmd_ready;
     logic quiet_cmd_ready;
-    MoveGenCommand cmd;
+    MoveGenerationClass cmd;
     ThreadID cmd_thread;
     PlyIndex cmd_ply;
     FullBoard cmd_board;
     logic cmd_in_check;
     logic cmd_suppress_valid;
     Move cmd_suppress_move;
-    logic cmd_resp_valid;
-    ThreadID cmd_resp_thread;
-    PlyIndex cmd_resp_ply;
-    logic cmd_resp_direct_valid;
-    Move cmd_resp_direct_move;
+    logic noisy_resp_valid;
+    ThreadID noisy_resp_thread;
+    PlyIndex noisy_resp_ply;
     logic quiet_resp_valid;
     ThreadID quiet_resp_thread;
     PlyIndex quiet_resp_ply;
     logic pop_valid;
     logic pop_ready;
-    logic bad_noisy_enable;
     logic node_init_valid;
     ThreadID pop_thread;
     PlyIndex pop_ply;
@@ -42,7 +39,6 @@ module tb_move_generation_pipeline;
     Move pop_resp_move;
     MoveBucketIndex pop_resp_bucket;
     logic pop_valid_vec[2], pop_ready_vec[2], pop_resp_valid_vec[2], pop_resp_ready_vec[2];
-    logic bad_noisy_enable_vec[2];
     logic node_init_valid_vec[2];
     logic node_init_ready_vec[2];
     PlyIndex node_init_ply_vec[2];
@@ -88,15 +84,14 @@ module tb_move_generation_pipeline;
     ) dut (
         .clk, .rst_n, .clear_start(clear), .flush, .init_busy,
 
-        .noisy_req_valid(cmd_valid && cmd != MOVE_GEN_GENERATE_QUIET), .noisy_req_ready(noisy_cmd_ready),
-        .noisy_req_cmd(cmd), .noisy_req_tid(cmd_thread), .noisy_req_ply(cmd_ply),
+        .noisy_req_valid(cmd_valid && cmd == NOISY_MOVES), .noisy_req_ready(noisy_cmd_ready),
+        .noisy_req_tid(cmd_thread), .noisy_req_ply(cmd_ply),
         .noisy_req_board(cmd_board), .noisy_req_in_check(cmd_in_check),
         .noisy_req_suppress_valid(cmd_suppress_valid), .noisy_req_suppress_move(cmd_suppress_move),
 
-        .noisy_resp_valid(cmd_resp_valid), .noisy_resp_tid(cmd_resp_thread), .noisy_resp_ply(cmd_resp_ply),
-        .noisy_resp_direct_valid(cmd_resp_direct_valid), .noisy_resp_direct_move(cmd_resp_direct_move),
+        .noisy_resp_valid, .noisy_resp_tid(noisy_resp_thread), .noisy_resp_ply,
 
-        .quiet_req_valid(cmd_valid && cmd == MOVE_GEN_GENERATE_QUIET), .quiet_req_ready(quiet_cmd_ready),
+        .quiet_req_valid(cmd_valid && cmd == QUIET_MOVES), .quiet_req_ready(quiet_cmd_ready),
         .quiet_req_tid(cmd_thread), .quiet_req_ply(cmd_ply), .quiet_req_board(cmd_board),
         .quiet_req_in_check(cmd_in_check), .quiet_req_suppress_valid(cmd_suppress_valid),
         .quiet_req_suppress_move(cmd_suppress_move),
@@ -104,7 +99,7 @@ module tb_move_generation_pipeline;
         .quiet_resp_valid, .quiet_resp_tid(quiet_resp_thread), .quiet_resp_ply,
 
         .node_init_valid(node_init_valid_vec), .node_init_ready(node_init_ready_vec),
-        .node_init_ply(node_init_ply_vec), .bad_noisy_enable(bad_noisy_enable_vec),
+        .node_init_ply(node_init_ply_vec),
 
         .pop_req_valid(pop_valid_vec), .pop_req_ready(pop_ready_vec), .pop_req_ply(pop_ply_vec),
 
@@ -139,22 +134,20 @@ module tb_move_generation_pipeline;
         for (int tid = 0; tid < 2; tid++) begin
             pop_valid_vec[tid] = pop_valid && pop_thread == ThreadID'(tid);
             pop_ply_vec[tid] = pop_ply;
-            bad_noisy_enable_vec[tid]
-                = bad_noisy_enable && pop_thread == ThreadID'(tid);
             node_init_valid_vec[tid]
                 = node_init_valid && cmd_thread == ThreadID'(tid);
             node_init_ply_vec[tid] = cmd_ply;
             pop_resp_ready_vec[tid] = 1'b1;
         end
-        pop_ready = pop_ready_vec[pop_thread];
-        pop_resp_valid = pop_resp_valid_vec[pop_thread];
+        pop_ready = pop_ready_vec[int'(pop_thread)];
+        pop_resp_valid = pop_resp_valid_vec[int'(pop_thread)];
         pop_resp_thread = pop_thread;
-        pop_resp_found = pop_resp_found_vec[pop_thread];
-        pop_resp_move = pop_resp_move_vec[pop_thread];
-        pop_resp_bucket = pop_resp_bucket_vec[pop_thread];
+        pop_resp_found = pop_resp_found_vec[int'(pop_thread)];
+        pop_resp_move = pop_resp_move_vec[int'(pop_thread)];
+        pop_resp_bucket = pop_resp_bucket_vec[int'(pop_thread)];
     end
 
-    assign cmd_ready = cmd == MOVE_GEN_GENERATE_QUIET
+    assign cmd_ready = cmd == QUIET_MOVES
         ? quiet_cmd_ready : noisy_cmd_ready;
 
     function automatic Move make_move(
@@ -169,9 +162,10 @@ module tb_move_generation_pipeline;
         return move;
     endfunction
 
-    function automatic logic same_move(input Move left, input Move right);
-        return left.from_pos == right.from_pos && left.to_pos == right.to_pos
-            && left.promo_piece == right.promo_piece;
+    // Use the fixture thresholds for the shared classifier's boundary checks.
+    function automatic MoveBucketIndex quiet_bucket(input int signed score);
+        return move_generation_helpers::quiet_bucket(score,
+            dut.QUIET_THRESHOLD_1, dut.QUIET_THRESHOLD_2, dut.QUIET_THRESHOLD_3);
     endfunction
 
     task automatic tick(input int count = 1);
@@ -221,7 +215,7 @@ module tb_move_generation_pipeline;
         clear = 1'b0;
         flush = 1'b0;
         cmd_valid = 1'b0;
-        cmd = MOVE_GEN_GENERATE_NOISY;
+        cmd = NOISY_MOVES;
         cmd_thread = ThreadID'(0);
         cmd_ply = PlyIndex'(0);
         cmd_board = FullBoard'('0);
@@ -229,7 +223,6 @@ module tb_move_generation_pipeline;
         cmd_suppress_valid = 1'b0;
         cmd_suppress_move = NULL_MOVE;
         pop_valid = 1'b0;
-        bad_noisy_enable = 1'b0;
         node_init_valid = 1'b0;
         pop_thread = ThreadID'(0);
         pop_ply = PlyIndex'(0);
@@ -250,16 +243,16 @@ module tb_move_generation_pipeline;
         automatic ThreadID saved_pop_thread = pop_thread;
         automatic PlyIndex saved_pop_ply = pop_ply;
         node_init_valid = 1'b1;
-        while (!node_init_ready_vec[cmd_thread]) tick();
+        while (!node_init_ready_vec[int'(cmd_thread)]) tick();
         tick();
         node_init_valid = 1'b0;
-        cmd = MOVE_GEN_GENERATE_NOISY;
+        cmd = NOISY_MOVES;
         cmd_board = FullBoard'('0);
         while (!cmd_ready) tick();
         cmd_valid = 1'b1;
         tick();
         cmd_valid = 1'b0;
-        while (!cmd_resp_valid) tick();
+        while (!noisy_resp_valid) tick();
         tick();
         pop_thread = cmd_thread;
         pop_ply = cmd_ply;
@@ -274,14 +267,12 @@ module tb_move_generation_pipeline;
         pop_ply = saved_pop_ply;
     endtask
 
+    // Issue a generation job and wait for its tagged completion.
     task automatic run_command(
-        input MoveGenCommand operation,
+        input MoveGenerationClass operation,
         input FullBoard board,
         input logic suppress_valid,
         input Move suppress_move,
-        input MoveBucketTops tops_in,
-        output logic direct_valid,
-        output Move direct_move,
         output MoveBucketTops tops_out,
         input logic in_check = 1'b0
     );
@@ -292,10 +283,10 @@ module tb_move_generation_pipeline;
             if (board.tiles[pos].piece_type == KING)
                 tracked_board.king_positions[board.tiles[pos].piece_color] = Position'(pos);
         end
-        if (operation == MOVE_GEN_GENERATE_QUIET
-                && !(dut.reader.cache_valid[cmd_thread]
-                    && dut.reader.cache_ply[cmd_thread] == cmd_ply
-                    && dut.reader.cache_state[cmd_thread].phase
+        if (operation == QUIET_MOVES
+                && !(dut.reader.cache_valid[int'(cmd_thread)]
+                    && dut.reader.cache_ply[int'(cmd_thread)] == cmd_ply
+                    && dut.reader.cache_state[int'(cmd_thread)].phase
                         == MOVE_MEMORY_WAIT_QUIET))
             prepare_quiet_phase();
         cmd = operation;
@@ -307,21 +298,23 @@ module tb_move_generation_pipeline;
         cmd_valid = 1'b1;
         tick();
         cmd_valid = 1'b0;
-        if (operation == MOVE_GEN_GENERATE_QUIET) begin
+        if (operation == QUIET_MOVES) begin
             while (!quiet_resp_valid) tick();
-            direct_valid = 1'b0;
-            direct_move = NULL_MOVE;
-            tops_out = tops_in;
-            tops_out[0] = MoveBucketTop'(1);
+            check(quiet_resp_thread == cmd_thread && quiet_resp_ply == cmd_ply, "quiet completion tags");
         end else begin
-            while (!cmd_resp_valid) tick();
-            direct_valid = cmd_resp_direct_valid;
-            direct_move = cmd_resp_direct_move;
-            tops_out = tops_in;
-            if (operation == MOVE_GEN_GENERATE_NOISY)
-                tops_out[0] = MoveBucketTop'(1);
+            while (!noisy_resp_valid) tick();
+            check(noisy_resp_thread == cmd_thread && noisy_resp_ply == cmd_ply, "noisy completion tags");
         end
+        tops_out = dut.reader.cache_state[int'(cmd_thread)].tops;
         tick();
+    endtask
+
+    // Noisy-only tests need a quiet phase that adds no moves before bad captures.
+    task automatic generate_empty_quiets();
+        automatic FullBoard board;
+        automatic MoveBucketTops tops;
+        empty_board(board);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
     endtask
 
     task automatic pop_one(
@@ -363,15 +356,13 @@ module tb_move_generation_pipeline;
             pop_one(eligible, tops, lower, found, move, bucket);
             if (!found) begin
                 if ((eligible & BAD_NOISY_BUCKET_MASK) != MoveBucketMask'(0)
-                        && dut.reader.cache_state[pop_thread].phase
+                        && dut.reader.cache_state[int'(pop_thread)].phase
                             == MOVE_MEMORY_WAIT_QUIET) begin
-                    bad_noisy_enable = 1'b1;
-                    tick();
-                    bad_noisy_enable = 1'b0;
+                    generate_empty_quiets();
                     continue;
                 end
                 if ((eligible & BAD_NOISY_BUCKET_MASK) != MoveBucketMask'(0)
-                        && dut.reader.cache_state[pop_thread].phase
+                        && dut.reader.cache_state[int'(pop_thread)].phase
                             inside {MOVE_MEMORY_BAD_NOISY, MOVE_MEMORY_LOW_QUIET})
                     continue;
                 check(!duplicate_seen, "bucket collection returns each move once");
@@ -392,14 +383,14 @@ module tb_move_generation_pipeline;
     endtask
 
     // Compare early destructive reads with a completed-generation reference set.
-    task automatic collect_while_generating(input MoveGenCommand operation,
+    task automatic collect_while_generating(input MoveGenerationClass operation,
         input FullBoard board, input logic [16383:0] expected_seen);
         automatic logic [16383:0] seen = '0;
         automatic bit generation_done = 0;
         automatic bit outstanding = 0;
         automatic bit duplicate = 0;
         automatic bit early_response = 0;
-        if (operation == MOVE_GEN_GENERATE_QUIET)
+        if (operation == QUIET_MOVES)
             prepare_quiet_phase();
         cmd = operation;
         cmd_board = board;
@@ -418,30 +409,28 @@ module tb_move_generation_pipeline;
                 if (pop_resp_found) begin
                     duplicate |= seen[14'(pop_resp_move)];
                     seen[14'(pop_resp_move)] = 1;
-                    early_response |= !generation_done && !cmd_resp_valid && !quiet_resp_valid;
+                    early_response |= !generation_done && !noisy_resp_valid && !quiet_resp_valid;
                 end else begin
                     pop_valid = 0;
                     check(generation_done, "early reader reports exhaustion only after completion");
-                    if (dut.reader.cache_state[pop_thread].phase
+                    if (dut.reader.cache_state[int'(pop_thread)].phase
                             == MOVE_MEMORY_WAIT_QUIET) begin
-                        bad_noisy_enable = 1'b1;
-                        tick();
-                        bad_noisy_enable = 1'b0;
+                        generate_empty_quiets();
                         continue;
                     end
-                    if (dut.reader.cache_state[pop_thread].phase
+                    if (dut.reader.cache_state[int'(pop_thread)].phase
                             inside {MOVE_MEMORY_BAD_NOISY, MOVE_MEMORY_LOW_QUIET})
                         continue;
                     check(!duplicate && seen === expected_seen,
                         "early reads and generation writeback preserve every move exactly once");
-                    if (operation == MOVE_GEN_GENERATE_NOISY)
+                    if (operation == NOISY_MOVES)
                         check(early_response, "generator serves a top-bucket move before completion");
                     tick();
                     return;
                 end
             end
             // Completion is authoritative over older pop pointer snapshots.
-            if (cmd_resp_valid || quiet_resp_valid) begin
+            if (noisy_resp_valid || quiet_resp_valid) begin
                 generation_done = 1;
             end
         end
@@ -497,8 +486,6 @@ module tb_move_generation_pipeline;
     // separation. These fixtures have no castling rights (tested separately).
     task automatic check_reference_sets(input FullBoard board);
         automatic MoveBucketTops tops;
-        automatic logic direct_valid;
-        automatic Move direct_move;
         automatic logic [16383:0] expected;
         automatic logic [16383:0] seen;
         automatic int count;
@@ -518,8 +505,8 @@ module tb_move_generation_pipeline;
                 end
             end
             tops = '0;
-            run_command(phase == 0 ? MOVE_GEN_GENERATE_NOISY : MOVE_GEN_GENERATE_QUIET,
-                board, 1'b0, NULL_MOVE, tops, direct_valid, direct_move, tops);
+            run_command(phase == 0 ? NOISY_MOVES : QUIET_MOVES,
+                board, 1'b0, NULL_MOVE, tops);
             collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), count, seen);
             check(seen === expected, $sformatf("reference move set color=%0d phase=%0d", board.turn, phase));
         end
@@ -552,8 +539,6 @@ module tb_move_generation_pipeline;
         automatic FullBoard board;
         automatic FullBoard mirrored;
         automatic MoveBucketTops tops;
-        automatic logic direct_valid;
-        automatic Move direct_move;
         automatic logic [16383:0] unfiltered, filtered, legal_moves;
         automatic int count, unfiltered_count;
         automatic logic [39:0] before_cycles, unfiltered_cycles, filtered_cycles;
@@ -590,14 +575,12 @@ module tb_move_generation_pipeline;
                 check(legal_moves != '0, "checked fixture has legal quiet evasions");
                 tops = '0;
                 before_cycles = dut.quiet_lane.stat_generation_cycles;
-                run_command(MOVE_GEN_GENERATE_QUIET, mirrored, 1'b0, NULL_MOVE,
-                    tops, direct_valid, direct_move, tops, 1'b0);
+                run_command(QUIET_MOVES, mirrored, 1'b0, NULL_MOVE, tops, 1'b0);
                 unfiltered_cycles = dut.quiet_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), unfiltered_count, unfiltered);
                 tops = '0;
                 before_cycles = dut.quiet_lane.stat_generation_cycles;
-                run_command(MOVE_GEN_GENERATE_QUIET, mirrored, 1'b0, NULL_MOVE,
-                    tops, direct_valid, direct_move, tops, 1'b1);
+                run_command(QUIET_MOVES, mirrored, 1'b0, NULL_MOVE, tops, 1'b1);
                 filtered_cycles = dut.quiet_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), count, filtered);
                 check((filtered & legal_moves) == legal_moves,
@@ -616,8 +599,7 @@ module tb_move_generation_pipeline;
     task automatic check_noisy_evasions();
         automatic FullBoard board, mirrored;
         automatic MoveBucketTops tops;
-        automatic logic direct_valid;
-        automatic Move direct_move, evasion, unrelated, knight_capture;
+        automatic Move evasion, unrelated, knight_capture;
         automatic logic [16383:0] unfiltered, filtered;
         automatic int count, unfiltered_count;
         automatic logic [39:0] before_cycles, unfiltered_cycles, filtered_cycles;
@@ -666,14 +648,12 @@ module tb_move_generation_pipeline;
                 end
                 tops = '0;
                 before_cycles = dut.noisy_lane.stat_generation_cycles;
-                run_command(MOVE_GEN_GENERATE_NOISY, mirrored, 1'b0, NULL_MOVE,
-                    tops, direct_valid, direct_move, tops, 1'b0);
+                run_command(NOISY_MOVES, mirrored, 1'b0, NULL_MOVE, tops, 1'b0);
                 unfiltered_cycles = dut.noisy_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), unfiltered_count, unfiltered);
                 tops = '0;
                 before_cycles = dut.noisy_lane.stat_generation_cycles;
-                run_command(MOVE_GEN_GENERATE_NOISY, mirrored, 1'b0, NULL_MOVE,
-                    tops, direct_valid, direct_move, tops, 1'b1);
+                run_command(NOISY_MOVES, mirrored, 1'b0, NULL_MOVE, tops, 1'b1);
                 filtered_cycles = dut.noisy_lane.stat_generation_cycles - before_cycles;
                 collect(ALL_BUCKET_MASK, tops, MoveBucketTops'(0), count, filtered);
                 begin
@@ -760,68 +740,6 @@ module tb_move_generation_pipeline;
         history_update_valid = 1'b0;
     endtask
 
-    // Compare direct slider validation with an independent coordinate walk;
-    // vary every intervening blocker pattern and destination capture state.
-    task automatic check_direct_clearance();
-        automatic FullBoard board;
-        automatic logic [63:0] occupied;
-        automatic Move move;
-        automatic bit all_match = 1'b1;
-        for (int source = 0; source < 64; source++) begin
-            for (int destination = 0; destination < 64; destination++) begin
-                automatic int dr = destination / 8 - source / 8;
-                automatic int df = destination % 8 - source % 8;
-                automatic int abs_dr = dr < 0 ? -dr : dr;
-                automatic int abs_df = df < 0 ? -df : df;
-                automatic int distance = abs_dr > abs_df ? abs_dr : abs_df;
-                if (source != destination && (dr == 0 || df == 0 || abs_dr == abs_df)) begin
-                    for (int pattern = 0; pattern < 128; pattern++) begin
-                        automatic bit expected = 1'b1;
-                        empty_board(board);
-                        board.tiles[source] = WHITE_QUEEN;
-                        if ((pattern & 64) != 0) board.tiles[destination] = BLACK_ROOK;
-                        for (int step = 1; step < distance; step++) begin
-                            automatic int rank = source / 8 + (dr < 0 ? -step : dr > 0 ? step : 0);
-                            automatic int file = source % 8 + (df < 0 ? -step : df > 0 ? step : 0);
-                            if ((pattern & (1 << (step - 1))) != 0) begin
-                                board.tiles[rank * 8 + file] = (step & 1) ? BLACK_PAWN : WHITE_KNIGHT;
-                                expected = 1'b0;
-                            end
-                        end
-                        for (int square = 0; square < 64; square++)
-                            occupied[square] = board.tiles[square].piece_type != NULL_PIECE;
-                        move = Move'({Position'(source), Position'(destination), PROMO_QUEEN});
-                        all_match &= dut.noisy_lane.move_pseudo_legal(board, occupied, move) == expected;
-                        board.tiles[source] = (dr == 0 || df == 0) ? WHITE_ROOK : WHITE_BISHOP;
-                        all_match &= dut.noisy_lane.move_pseudo_legal(board, occupied, move) == expected;
-                    end
-                end
-            end
-        end
-        check(all_match, "direct sliders honor every intervening blocker pattern and destination capture");
-
-        // Both pawn colors require an empty intermediate and destination square.
-        all_match = 1'b1;
-        for (int color = 0; color < 2; color++) begin
-            for (int file = 0; file < 8; file++) begin
-                for (int pattern = 0; pattern < 4; pattern++) begin
-                    automatic int source = (color == 0 ? 8 : 48) + file;
-                    automatic int middle = (color == 0 ? 16 : 40) + file;
-                    automatic int destination = (color == 0 ? 24 : 32) + file;
-                    empty_board(board, color == 0 ? WHITE : BLACK);
-                    board.tiles[source] = color == 0 ? WHITE_PAWN : BLACK_PAWN;
-                    if ((pattern & 1) != 0) board.tiles[middle] = WHITE_KNIGHT;
-                    if ((pattern & 2) != 0) board.tiles[destination] = BLACK_ROOK;
-                    for (int square = 0; square < 64; square++)
-                        occupied[square] = board.tiles[square].piece_type != NULL_PIECE;
-                    move = Move'({Position'(source), Position'(destination), PROMO_QUEEN});
-                    all_match &= dut.noisy_lane.move_pseudo_legal(board, occupied, move) == (pattern == 0);
-                end
-            end
-        end
-        check(all_match, "both pawn double pushes require clear intermediate and destination squares");
-    endtask
-
     initial begin
         automatic FullBoard board;
         automatic MoveBucketTops tops;
@@ -831,8 +749,6 @@ module tb_move_generation_pipeline;
         automatic logic [39:0] generation_cycles_before;
         automatic logic [39:0] baseline_quiet_generation_cycles;
         automatic MoveBucketTops lower;
-        automatic logic direct_valid;
-        automatic Move direct_move;
         automatic int count;
         automatic logic [16383:0] seen;
         automatic Move target;
@@ -853,7 +769,6 @@ module tb_move_generation_pipeline;
         rst_n = 1'b1;
         while (init_busy) tick();
 
-        check_direct_clearance();
         check_quiet_evasions();
         check_noisy_evasions();
 
@@ -863,13 +778,13 @@ module tb_move_generation_pipeline;
         cmd_thread = ThreadID'(0);
         concurrent_response_seen[0] = 1'b0;
         concurrent_response_seen[1] = 1'b0;
-        cmd = MOVE_GEN_GENERATE_NOISY;
+        cmd = NOISY_MOVES;
         cmd_thread = ThreadID'(0);
         cmd_board = board;
         cmd_valid = 1'b1;
         check(cmd_ready, "noisy pipeline accepts first concurrent job");
         tick();
-        cmd = MOVE_GEN_GENERATE_QUIET;
+        cmd = QUIET_MOVES;
         #1;
         check(!quiet_cmd_ready, "same-thread generation waits for its reserved write port");
         cmd_thread = ThreadID'(1);
@@ -879,8 +794,8 @@ module tb_move_generation_pipeline;
         cmd_valid = 1'b0;
         check(!noisy_cmd_ready && !quiet_cmd_ready, "both generation pipelines operate concurrently");
         while (!concurrent_response_seen[0] || !concurrent_response_seen[1]) begin
-            if (cmd_resp_valid)
-                concurrent_response_seen[int'(cmd_resp_thread)] = 1'b1;
+            if (noisy_resp_valid)
+                concurrent_response_seen[int'(noisy_resp_thread)] = 1'b1;
             if (quiet_resp_valid)
                 concurrent_response_seen[int'(quiet_resp_thread)] = 1'b1;
             tick();
@@ -894,12 +809,26 @@ module tb_move_generation_pipeline;
         tops = '0;
         lower = '0;
         generation_cycles_before = stat_generation_cycles;
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
         $display("Start-position noisy generation cycles: %0d",
             stat_generation_cycles - generation_cycles_before);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         check(count == 0, "start position has no noisy moves");
+
+        // Qxd5 wins a loose rook, loses to ...Rxd5, then wins with exd5 available.
+        empty_board(board);
+        board.tiles[1] = WHITE_KING;
+        board.tiles[55] = BLACK_KING;
+        board.tiles[27] = WHITE_QUEEN;
+        board.tiles[35] = BLACK_ROOK;
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
+        check(tops[GOOD_NOISY_HIGH_BUCKET] == 1, "unprotected rook is a good capture");
+        board.tiles[59] = BLACK_ROOK;
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
+        check(tops[BAD_NOISY_HIGH_BUCKET] == 1, "capturing queen cannot defend itself");
+        board.tiles[28] = WHITE_PAWN;
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
+        check(tops[GOOD_NOISY_HIGH_BUCKET] == 2, "pawn reply makes both captures favorable");
 
         // Center-out destination priority and FIFO storage return central
         // moves before later edge destinations in both generator lanes.
@@ -909,10 +838,9 @@ module tb_move_generation_pipeline;
         board.tiles[27] = BLACK_PAWN;
         board.tiles[63] = BLACK_KING;
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
         pop_one(GOOD_NOISY_BUCKET_MASK, tops, lower, found, popped, popped_bucket);
-        check(found && same_move(popped, make_move(Position'(10), Position'(27))),
+        check(found && popped == make_move(Position'(10), Position'(27)),
             "noisy FIFO returns central destination before edge destination");
 
         empty_board(board);
@@ -920,10 +848,9 @@ module tb_move_generation_pipeline;
         board.tiles[56] = WHITE_KING;
         board.tiles[63] = BLACK_KING;
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         pop_one(QUIET_BUCKET_MASK, tops, lower, found, popped, popped_bucket);
-        check(found && same_move(popped, make_move(Position'(10), Position'(27))),
+        check(found && popped == make_move(Position'(10), Position'(27)),
             "quiet FIFO returns central destination before edge destination");
 
         // A legal en-passant target need not have a pawn able to capture it.
@@ -934,16 +861,14 @@ module tb_move_generation_pipeline;
         board.has_ep = 1'b1;
         board.ep_file = BoardFile'(3);
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         check(count == 0, "en-passant target without an adjacent pawn emits no move");
 
         start_board(board);
         tops = '0;
         generation_cycles_before = stat_generation_cycles;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         baseline_quiet_generation_cycles = stat_generation_cycles - generation_cycles_before;
         $display("Start-position quiet generation cycles: %0d",
             baseline_quiet_generation_cycles);
@@ -959,8 +884,7 @@ module tb_move_generation_pipeline;
         );
         tops = '0;
         generation_cycles_before = stat_generation_cycles;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         check(stat_generation_cycles - generation_cycles_before == baseline_quiet_generation_cycles,
             "background history maintenance adds no quiet-generation cycles");
         while (!history_update_ready) tick();
@@ -972,8 +896,7 @@ module tb_move_generation_pipeline;
         tops = '0;
         promotion_write_count = 0;
         monitor_promotion_writes = 1'b1;
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
         monitor_promotion_writes = 1'b0;
         check(promotion_write_count == 4, "four promotion writes observed");
         check(promotion_write_order[0] == PROMO_QUEEN,
@@ -998,8 +921,7 @@ module tb_move_generation_pipeline;
             "promotion FIFO reads bishop fourth");
 
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         check(count == 4, "all four promotion encodings generated");
         for (int promo = 0; promo < 4; promo++)
@@ -1015,8 +937,7 @@ module tb_move_generation_pipeline;
         board.ep_file = BoardFile'(6);
         target = make_move(Position'(37), Position'(46));
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         check(seen[14'(target)], "en-passant move generated");
 
@@ -1027,17 +948,12 @@ module tb_move_generation_pipeline;
         board.castling_rights.white_kingside = 1'b1;
         target = make_move(Position'(4), Position'(6));
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         check(seen[14'(target)], "safe castling generated");
 
-        run_command(MOVE_GEN_VALIDATE_DIRECT, board, 1'b1, target,
-            '0, direct_valid, direct_move, tops);
-        check(direct_valid && same_move(direct_move, target), "direct castling validation");
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b1, target,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b1, target, tops);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         check(!seen[14'(target)], "attempted direct move suppressed exactly");
 
@@ -1048,10 +964,9 @@ module tb_move_generation_pipeline;
         target = make_move(Position'(1), Position'(18));
         repeat (16) history_update(target, 6'd1);
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         pop_one(MoveBucketMask'(8'b0011_0000), tops, lower, found, popped, popped_bucket);
-        check(found && same_move(popped, target) && popped_bucket == QUIET_HIGH_BUCKET,
+        check(found && popped == target && popped_bucket == QUIET_HIGH_BUCKET,
             "positive history update raises quiet move bucket");
         repeat (8) history_update(target, 6'd63);
         check($signed(dut.quiet_history.history_table.history_ram.mem[
@@ -1076,25 +991,24 @@ module tb_move_generation_pipeline;
             "third failed quiet receives a malus");
 
         // Classify every inclusive boundary, including a negative fixture threshold.
-        check(dut.quiet_lane.quiet_bucket(dut.QUIET_THRESHOLD_1 - 1) == QUIET_LOW_BUCKET
-            && dut.quiet_lane.quiet_bucket(dut.QUIET_THRESHOLD_1) == QUIET_MEDIUM_BUCKET,
+        check(quiet_bucket(dut.QUIET_THRESHOLD_1 - 1) == QUIET_LOW_BUCKET
+            && quiet_bucket(dut.QUIET_THRESHOLD_1) == QUIET_MEDIUM_BUCKET,
             "low and medium quiet boundary is inclusive");
-        check(dut.quiet_lane.quiet_bucket(dut.QUIET_THRESHOLD_2 - 1) == QUIET_MEDIUM_BUCKET
-            && dut.quiet_lane.quiet_bucket(dut.QUIET_THRESHOLD_2) == QUIET_HIGH_BUCKET,
+        check(quiet_bucket(dut.QUIET_THRESHOLD_2 - 1) == QUIET_MEDIUM_BUCKET
+            && quiet_bucket(dut.QUIET_THRESHOLD_2) == QUIET_HIGH_BUCKET,
             "medium and high quiet boundary is inclusive");
-        check(dut.quiet_lane.quiet_bucket(dut.QUIET_THRESHOLD_3 - 1) == QUIET_HIGH_BUCKET
-            && dut.quiet_lane.quiet_bucket(dut.QUIET_THRESHOLD_3) == QUIET_HIGHEST_BUCKET,
+        check(quiet_bucket(dut.QUIET_THRESHOLD_3 - 1) == QUIET_HIGH_BUCKET
+            && quiet_bucket(dut.QUIET_THRESHOLD_3) == QUIET_HIGHEST_BUCKET,
             "high and highest quiet boundary is inclusive");
-        check(dut.quiet_lane.quiet_bucket(dut.QUIET_THRESHOLD_1 - 4 + 8) == QUIET_MEDIUM_BUCKET,
+        check(quiet_bucket(dut.QUIET_THRESHOLD_1 - 4 + 8) == QUIET_MEDIUM_BUCKET,
             "additional ordering bonus offsets low history");
-        check(dut.quiet_lane.quiet_bucket(-1) == QUIET_MEDIUM_BUCKET
-            && dut.quiet_lane.quiet_bucket(256) == QUIET_HIGHEST_BUCKET,
+        check(quiet_bucket(-1) == QUIET_MEDIUM_BUCKET
+            && quiet_bucket(256) == QUIET_HIGHEST_BUCKET,
             "combined heuristics retain signed headroom beyond stored history");
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         pop_one(ALL_BUCKET_MASK, tops, lower, found, popped, popped_bucket);
-        check(found && same_move(popped, target) && popped_bucket == QUIET_HIGHEST_BUCKET,
+        check(found && popped == target && popped_bucket == QUIET_HIGHEST_BUCKET,
             "strong signed history generates a highest-bucket quiet");
 
         history_update_thread = ThreadID'(1);
@@ -1170,8 +1084,7 @@ module tb_move_generation_pipeline;
         board.tiles[56] = BLACK_KING;
         target = make_move(Position'(12), Position'(11));
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         check(seen[14'(target)], "pinned rook move remains pseudo-legal");
 
@@ -1180,10 +1093,8 @@ module tb_move_generation_pipeline;
         parent_tops = '0;
         cmd_ply = PlyIndex'(0);
         pop_ply = PlyIndex'(0);
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            parent_tops, direct_valid, direct_move, parent_tops);
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            parent_tops, direct_valid, direct_move, parent_tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, parent_tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, parent_tops);
         pop_one(ALL_BUCKET_MASK, parent_tops, lower, found, popped, popped_bucket);
         check(found, "parent move popped before descent");
         child_tops = parent_tops;
@@ -1193,10 +1104,8 @@ module tb_move_generation_pipeline;
         board.tiles[63] = BLACK_KING;
         cmd_ply = PlyIndex'(1);
         pop_ply = PlyIndex'(1);
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            child_tops, direct_valid, direct_move, child_tops);
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            child_tops, direct_valid, direct_move, child_tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, child_tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, child_tops);
         collect(ALL_BUCKET_MASK, child_tops, parent_tops, count, seen);
         check(count != 0, "child pushes and pops above inherited lower bounds");
         tops = parent_tops;
@@ -1206,10 +1115,8 @@ module tb_move_generation_pipeline;
         child_tops = parent_tops;
         cmd_ply = PlyIndex'(1);
         pop_ply = PlyIndex'(1);
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            child_tops, direct_valid, direct_move, child_tops);
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            child_tops, direct_valid, direct_move, child_tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, child_tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, child_tops);
         collect(ALL_BUCKET_MASK, child_tops, parent_tops, count, seen);
         check(count != 0, "sibling allocates and drains its own descendant range");
         cmd_ply = PlyIndex'(0);
@@ -1265,17 +1172,13 @@ module tb_move_generation_pipeline;
         board.tiles[27] = BLACK_PAWN;
         board.tiles[0] = BLACK_PAWN;
         tops = '0;
-        run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            tops, direct_valid, direct_move, tops);
+        run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         collect(ALL_BUCKET_MASK, tops, lower, count, seen);
         begin
             automatic logic [16383:0] streaming_seen;
-            run_command(MOVE_GEN_GENERATE_NOISY, board, 1'b0, NULL_MOVE,
-                tops, direct_valid, direct_move, tops);
-            run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-                tops, direct_valid, direct_move, tops);
+            run_command(NOISY_MOVES, board, 1'b0, NULL_MOVE, tops);
+            run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
             collect_streaming(tops, streaming_seen);
             check(streaming_seen === seen,
                 "continuous cross-lane pops preserve the complete move set");
@@ -1291,10 +1194,10 @@ module tb_move_generation_pipeline;
         board.tiles[35] = BLACK_PAWN;
         for (int lane = 0; lane < 2; lane++) begin
             tops = '0;
-            run_command(lane == 0 ? MOVE_GEN_GENERATE_NOISY : MOVE_GEN_GENERATE_QUIET,
-                board, 1'b0, NULL_MOVE, tops, direct_valid, direct_move, tops);
+            run_command(lane == 0 ? NOISY_MOVES : QUIET_MOVES,
+                board, 1'b0, NULL_MOVE, tops);
             collect(ALL_BUCKET_MASK, tops, lower, count, seen);
-            collect_while_generating(lane == 0 ? MOVE_GEN_GENERATE_NOISY : MOVE_GEN_GENERATE_QUIET,
+            collect_while_generating(lane == 0 ? NOISY_MOVES : QUIET_MOVES,
                 board, seen);
         end
         // Cancel an accepted request between selection and the RAM access.
@@ -1324,8 +1227,7 @@ module tb_move_generation_pipeline;
         cmd_thread = ThreadID'(1);
         pop_thread = ThreadID'(1);
         adjacent_tops = '0;
-        run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-            adjacent_tops, direct_valid, direct_move, adjacent_tops);
+        run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, adjacent_tops);
         check(adjacent_tops != MoveBucketTops'(0), "adjacent thread region receives moves");
 
         empty_board(board);
@@ -1338,8 +1240,7 @@ module tb_move_generation_pipeline;
         tops = '0;
         for (int fill = 0; fill < 16 && !overflow_sticky; fill++) begin
             cmd_ply = PlyIndex'(fill);
-            run_command(MOVE_GEN_GENERATE_QUIET, board, 1'b0, NULL_MOVE,
-                tops, direct_valid, direct_move, tops);
+            run_command(QUIET_MOVES, board, 1'b0, NULL_MOVE, tops);
         end
         check(overflow_sticky, "overflow sets the sticky error bit");
         // Check the actual fixture partition so bucket allocation can be tuned.

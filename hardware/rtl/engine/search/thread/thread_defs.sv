@@ -123,20 +123,20 @@ package thread_defs;
         ReturnPolicy return_policy;
     } BoardPipelineResult;
 
-    // Direct validation and noisy generation share a response lane.
+    // A rejected ordering move still returns a tagged validation response.
     typedef struct packed {
         logic valid;
         ThreadID tid;
         PlyIndex ply;
-        logic direct_valid;
-        Move direct_move;
-    } MoveCommandResult;
+        logic pseudo_legal;
+        Move move;
+    } MoveValidationResult;
 
     typedef struct packed {
         logic valid;
         ThreadID tid;
         PlyIndex ply;
-    } QuietGenerationResult;
+    } MoveGenerationResult;
 
     typedef struct packed {
         logic valid;
@@ -178,8 +178,7 @@ package thread_defs;
 
     // Metadata accompanying accepted requests, separate from pipeline completions.
     typedef struct packed {
-        MoveGenCommand move_cmd;
-        Move suppress_move;
+        Move order_move;
         logic null_move, terminal_no_move;
         logic rfp_eligible, null_eligible, history_required;
         NodePolicyResult tt_policy;

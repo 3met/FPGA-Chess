@@ -25,12 +25,11 @@ module tb_perft;
         .clk, .rst_n, .clear_start(1'b0), .flush(1'b0), .init_busy,
 
         .noisy_req_valid(noisy_valid), .noisy_req_ready(noisy_ready),
-        .noisy_req_cmd(MOVE_GEN_GENERATE_NOISY), .noisy_req_tid('0), .noisy_req_ply(ply),
+        .noisy_req_tid('0), .noisy_req_ply(ply),
         .noisy_req_board(board), .noisy_req_in_check(in_check), .noisy_req_suppress_valid(1'b0),
         .noisy_req_suppress_move(NULL_MOVE),
 
-        .noisy_resp_valid(noisy_done), .noisy_resp_tid(), .noisy_resp_ply(), .noisy_resp_direct_valid(),
-        .noisy_resp_direct_move(),
+        .noisy_resp_valid(noisy_done), .noisy_resp_tid(), .noisy_resp_ply(),
 
         .quiet_req_valid(quiet_valid), .quiet_req_ready(quiet_ready), .quiet_req_tid('0),
         .quiet_req_ply(ply), .quiet_req_board(board), .quiet_req_in_check(in_check),
@@ -39,7 +38,6 @@ module tb_perft;
         .quiet_resp_valid(quiet_done), .quiet_resp_tid(), .quiet_resp_ply(),
 
         .node_init_valid(init_valid), .node_init_ready(init_ready), .node_init_ply('{ply}),
-        .bad_noisy_enable('{1'b0}),
 
         .pop_req_valid(pop_valid), .pop_req_ready(pop_ready), .pop_req_ply('{ply}),
 

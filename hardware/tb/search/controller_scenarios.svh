@@ -243,7 +243,7 @@
             check(dut.actions[tid].null_move, "fixture permits a null probe before TT validation");
             dut.threads[tid].context_regs.ctrl.tt_validation_pending = 1'b1;
             #1;
-            check(!dut.actions[tid].null_move && dut.actions[tid].move_cmd,
+            check(!dut.actions[tid].null_move && dut.actions[tid].validate,
                 "pending TT validation selects the real move before a null probe");
 
             dut.threads[tid].context_regs.ctrl.node.remaining_depth = search_config::RFP_MAXIMUM_DEPTH;
@@ -259,7 +259,7 @@
             dut.threads[tid].context_regs.ctrl.tt_validation_pending = 1'b1;
             #1;
             check(!dut.actions[tid].rfp && !dut.actions[tid].evaluate
-                    && dut.actions[tid].move_cmd,
+                    && dut.actions[tid].validate,
                 "pending TT validation selects the real move before pruning evaluation");
 
             dut.threads[tid].context_regs.ctrl = saved_ctrl;
@@ -604,8 +604,8 @@
             check(dut.search_thread_state[tid] == SEARCH_STATE_READY,
                 $sformatf("%s thread %0d ready after kill", label, tid));
             check(!dut.actions[tid].terminal && !dut.actions[tid].lookup && !dut.actions[tid].evaluate
-                    && !dut.actions[tid].init_node && !dut.actions[tid].null_move && !dut.actions[tid].move_cmd
-                    && !dut.actions[tid].quiet && !dut.actions[tid].pop,
+                    && !dut.actions[tid].init_node && !dut.actions[tid].null_move && !dut.actions[tid].validate
+                    && !dut.actions[tid].noisy && !dut.actions[tid].quiet && !dut.actions[tid].pop,
                 $sformatf("%s thread %0d requests no node work after kill", label, tid));
         end
         check(nnue_metadata_clear, {label, " invalidates NNUE state metadata"});
@@ -649,7 +649,8 @@
             check(!dut.thread_ctrl[tid].generation_inflight
                     && dut.search_thread_state[tid] != SEARCH_STATE_MOVE_WAIT, "kill clears generation and read ownership");
         do_clock(8);
-        check(!dut.move_pop_resp_valid && !dut.move_cmd_resp_valid && !dut.move_quiet_resp_valid,
+        check(!dut.move_pop_resp_valid && !dut.validation_resp_valid
+                && !dut.move_noisy_resp_valid && !dut.move_quiet_resp_valid,
             "kill leaves no late move responses");
     endtask
 

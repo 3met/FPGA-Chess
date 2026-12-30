@@ -15,7 +15,7 @@ module tb_move_generation_reader;
     PlyIndex pop_ply[THREADS];
     Move pop_resp_move[THREADS];
     MoveBucketIndex pop_resp_bucket[THREADS];
-    logic node_init_valid[THREADS], node_init_ready[THREADS], bad_noisy_enable[THREADS];
+    logic node_init_valid[THREADS], node_init_ready[THREADS];
     PlyIndex node_init_ply[THREADS];
     logic generation_request_valid[2], generation_start_valid[2];
     logic generation_start_ready[2], live_active[2];
@@ -45,7 +45,6 @@ module tb_move_generation_reader;
             pop_ply[tid] = 0;
             node_init_valid[tid] = 0;
             node_init_ply[tid] = 0;
-            bad_noisy_enable[tid] = 0;
         end
         for (int lane = 0; lane < 2; lane++) begin
             generation_start_valid[lane] = 0;
@@ -206,18 +205,21 @@ module tb_move_generation_reader;
         request(0, 0);
         expect_response(0, 1, 402, 7, "appended move becomes next FIFO entry");
 
-        // Bad noisy moves remain hidden until the explicit quiet-policy decision.
+        // Even an empty quiet phase must finish before bad captures are available.
         reset_inputs();
         start_generation(0, 0, 0);
         push(0, 1, 501);
         finish_generation(0);
         request(0, 0);
         expect_response(0, 0, 0, 0, "good noisy exhaustion");
-        bad_noisy_enable[0] = 1;
-        tick();
-        bad_noisy_enable[0] = 0;
+        start_generation(1, 0, 0);
         request(0, 0);
-        expect_response(0, 1, 501, 1, "bad noisy phase follows policy command");
+        tick(2);
+        check(!pop_resp_valid[0], "bad capture waits for quiet generation to finish");
+        finish_generation(1);
+        expect_response(0, 0, 0, 0, "empty quiet phase exhausted");
+        request(0, 0);
+        expect_response(0, 1, 501, 1, "bad capture follows empty quiet phase");
 
         // Low-score quiets wait until both unfavorable-capture groups finish.
         reset_inputs();

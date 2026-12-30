@@ -23,7 +23,7 @@ module search_thread_next_state #(
     input tt_defs::TTLookupResponse retained_tt,
 
     input BoardPipelineResult board,
-    input MoveCommandResult command,
+    input MoveValidationResult validation,
     input MovePopResult pop,
     input RepetitionResult repetition,
     input EvaluationResult evaluation,
@@ -71,7 +71,7 @@ module search_thread_next_state #(
                     default: fsm_d = SEARCH_STATE_READY;
                 endcase
             end
-            if (events.direct) fsm_d = command.direct_valid ? SEARCH_STATE_BOARD_ISSUE : SEARCH_STATE_READY;
+            if (events.direct) fsm_d = validation.pseudo_legal ? SEARCH_STATE_BOARD_ISSUE : SEARCH_STATE_READY;
             if (events.pop) fsm_d = pop.found ? SEARCH_STATE_BOARD_ISSUE : SEARCH_STATE_READY;
             if (events.eval) begin
                 fsm_d = ctrl.eval_is_futility ? SEARCH_STATE_BOARD_ISSUE : SEARCH_STATE_READY;
@@ -92,8 +92,7 @@ module search_thread_next_state #(
                 fsm_d = issue.terminal_no_move ? SEARCH_STATE_TERMINAL_WAIT : SEARCH_STATE_REVERSE_WAIT;
             if (accepts.lookup) fsm_d = SEARCH_STATE_TT_WAIT;
             if (accepts.evaluate) fsm_d = SEARCH_STATE_EVAL_WAIT;
-            if (accepts.move_cmd && issue.move_cmd == MOVE_GEN_VALIDATE_DIRECT) fsm_d = SEARCH_STATE_MOVE_WAIT;
-            if (accepts.pop) fsm_d = SEARCH_STATE_MOVE_WAIT;
+            if (accepts.validate || accepts.pop) fsm_d = SEARCH_STATE_MOVE_WAIT;
             // A forwarded move can skip BOARD_ISSUE on the response edge.
             if (accepts.board) fsm_d = SEARCH_STATE_BOARD_WAIT;
             if (accepts.store) fsm_d = ctrl.ply == 0 ? SEARCH_STATE_DONE : SEARCH_STATE_REVERSE_WAIT;
@@ -154,7 +153,7 @@ module search_thread_next_state #(
             if (events.running) begin
                 // Generation can outlive its first read and overlap a child probe.
                 if (events.generation_done) next_state.generation_inflight = 1'b0;
-                if (accepts.quiet || (accepts.move_cmd && issue.move_cmd == MOVE_GEN_GENERATE_NOISY)) begin
+                if (accepts.quiet || accepts.noisy) begin
                     next_state.generation_ply = ctrl.ply;
                     next_state.generation_inflight = 1'b1;
                 end
@@ -216,10 +215,11 @@ module search_thread_next_state #(
                     endcase
                 end
 
-                // Advance move ordering only when a bucket is exhausted.
+                // After the ordering move, resume with noisy generation. Bucket
+                // pops advance the remaining phases only on exhaustion.
                 if (events.direct) begin
                     next_state.node.move_order_state = MOVE_ORDER_GENERATE_NOISY;
-                    if (command.direct_valid) next_state.node.tt_move = command.direct_move;
+                    if (validation.pseudo_legal) next_state.node.tt_move = validation.move;
                     else next_state.tt_validation_pending = 1'b0;
                 end
                 if (events.pop) begin
@@ -279,21 +279,18 @@ module search_thread_next_state #(
                     next_state.eval_is_rfp = accepts.rfp;
                     next_state.eval_is_futility = ctrl.futility_eval_pending;
                 end
-                if (accepts.move_cmd) begin
-                    next_state.node.rfp_checked = 1'b1;
-                    if (issue.move_cmd == MOVE_GEN_GENERATE_NOISY) begin
-                        next_state.node_init_done = 1'b1;
-                        next_state.node.move_order_state = MOVE_ORDER_GOOD_NOISY;
-                    end else if (!ctrl.node.has_tt_move) begin
-                        next_state.node.tt_move = issue.suppress_move;
-                        next_state.node.has_tt_move = 1'b1;
-                    end
+                // Retain a root ordering hint until validation completes.
+                if (accepts.validate && !ctrl.node.has_tt_move) begin
+                    next_state.node.tt_move = issue.order_move;
+                    next_state.node.has_tt_move = 1'b1;
                 end
-                if (accepts.pop) next_state.node.rfp_checked = 1'b1;
-                if (accepts.quiet) begin
-                    next_state.node.move_order_state = MOVE_ORDER_QUIET;
+                if (accepts.validate || accepts.noisy || accepts.quiet || accepts.pop)
                     next_state.node.rfp_checked = 1'b1;
+                if (accepts.noisy) begin
+                    next_state.node_init_done = 1'b1;
+                    next_state.node.move_order_state = MOVE_ORDER_GOOD_NOISY;
                 end
+                if (accepts.quiet) next_state.node.move_order_state = MOVE_ORDER_QUIET;
                 if (accepts.board && issue.null_move) next_state.node.null_attempted = 1'b1;
             end
 

@@ -93,10 +93,8 @@ module search #(
 
 `ifndef SYNTHESIS
     ThreadID search_board_result_thread_id;
-    ThreadID search_move_result_thread_id;
     ThreadID search_eval_result_thread_id;
     logic search_board_result_valid;
-    logic search_move_result_valid;
     logic search_eval_result_valid;
 `endif
 
@@ -165,21 +163,30 @@ module search #(
     // board context that accepts it instead of scanning during move dispatch.
     logic board_update_side_in_check;
 
+    // Ordering move validation can run alongside either generator.
+    logic move_flush;
+    logic validation_req_valid, validation_req_ready;
+    ThreadID validation_req_tid;
+    PlyIndex validation_req_ply;
+    FullBoard validation_req_board;
+    Move validation_req_move;
+    logic validation_resp_valid, validation_resp_pseudo_legal;
+    ThreadID validation_resp_tid;
+    PlyIndex validation_resp_ply;
+    Move validation_resp_move;
+
     // Shared variable-latency move-generation and bucket-store interfaces.
-    logic move_cmd_valid;
-    logic move_cmd_ready;
-    MoveGenCommand move_cmd;
-    ThreadID move_cmd_thread;
-    PlyIndex move_cmd_ply;
-    FullBoard move_cmd_board;
-    logic move_cmd_in_check;
-    logic move_cmd_suppress_valid;
-    Move move_cmd_suppress_move;
-    logic move_cmd_resp_valid;
-    ThreadID move_cmd_resp_thread;
-    PlyIndex move_cmd_resp_ply;
-    logic move_cmd_resp_direct_valid;
-    Move move_cmd_resp_direct_move;
+    logic move_noisy_cmd_valid;
+    logic move_noisy_cmd_ready;
+    ThreadID move_noisy_cmd_thread;
+    PlyIndex move_noisy_cmd_ply;
+    FullBoard move_noisy_cmd_board;
+    logic move_noisy_cmd_in_check;
+    logic move_noisy_cmd_suppress_valid;
+    Move move_noisy_cmd_suppress_move;
+    logic move_noisy_resp_valid;
+    ThreadID move_noisy_resp_thread;
+    PlyIndex move_noisy_resp_ply;
     logic move_quiet_cmd_valid;
     logic move_quiet_cmd_ready;
     ThreadID move_quiet_cmd_thread;
@@ -200,7 +207,6 @@ module search #(
     logic move_node_init_valid[THREAD_COUNT];
     logic move_node_init_ready[THREAD_COUNT];
     PlyIndex move_node_init_ply[THREAD_COUNT];
-    logic move_bad_noisy_enable[THREAD_COUNT];
     PlyIndex move_pop_ply_vec[THREAD_COUNT];
     logic move_pop_resp_valid_vec[THREAD_COUNT], move_pop_resp_ready_vec[THREAD_COUNT];
     logic move_pop_resp_found_vec[THREAD_COUNT];
@@ -501,17 +507,20 @@ module search #(
         .window_ctx, .commit_ctx,
         .stack_write_parent_ply, .stack_write_entry,
 
-        .move_cmd_valid, .move_cmd_ready, .move_cmd, .move_cmd_thread, .move_cmd_ply,
-        .move_cmd_board, .move_cmd_in_check, .move_cmd_suppress_valid, .move_cmd_suppress_move,
-        .move_cmd_resp_valid, .move_cmd_resp_thread, .move_cmd_resp_direct_valid,
-        .move_cmd_resp_direct_move,
+        .validation_req_valid, .validation_req_ready, .validation_req_tid, .validation_req_ply,
+        .validation_req_board, .validation_req_move,
+        .validation_resp_valid, .validation_resp_tid, .validation_resp_pseudo_legal, .validation_resp_move,
+
+        .move_noisy_cmd_valid, .move_noisy_cmd_ready, .move_noisy_cmd_thread, .move_noisy_cmd_ply,
+        .move_noisy_cmd_board, .move_noisy_cmd_in_check, .move_noisy_cmd_suppress_valid,
+        .move_noisy_cmd_suppress_move,
 
         .move_quiet_cmd_valid, .move_quiet_cmd_ready, .move_quiet_cmd_thread, .move_quiet_cmd_ply,
         .move_quiet_cmd_board, .move_quiet_cmd_in_check, .move_quiet_cmd_suppress_valid,
         .move_quiet_cmd_suppress_move,
 
         .move_node_init_valid, .move_node_init_ply,
-        .move_bad_noisy_enable, .move_pop_valid_vec, .move_pop_ready_vec, .move_pop_ply_vec,
+        .move_pop_valid_vec, .move_pop_ready_vec, .move_pop_ply_vec,
         .move_pop_resp_pending_vec, .move_pop_resp_valid_vec, .move_pop_resp_ready_vec,
         .move_pop_resp_found_vec, .move_pop_resp_move_vec,
         .move_pop_resp_bucket_vec,
@@ -546,8 +555,8 @@ module search #(
     ThreadPosition root_position;
     ThreadIssue issue;
     BoardPipelineResult board_completion;
-    MoveCommandResult command_completion;
-    QuietGenerationResult quiet_completion;
+    MoveValidationResult validation_completion;
+    MoveGenerationResult noisy_completion, quiet_completion;
     MovePopResult pop_completion;
     TTProbeResult probe_completion;
     RepetitionResult repetition_completion;
@@ -558,8 +567,7 @@ module search #(
     assign root_position = '{board: active_board, zobrist_key: active_zobrist_key,
         pst_eval: active_pst_eval, piece_count: active_piece_count};
     // Explicit fields avoid Quartus resolving pattern keys as same-named signals.
-    assign issue.move_cmd = move_cmd;
-    assign issue.suppress_move = move_cmd_suppress_move;
+    assign issue.order_move = validation_req_move;
     assign issue.null_move = search_board_issue_is_null;
     assign issue.terminal_no_move = terminal_no_move;
     assign issue.rfp_eligible = tt_rfp_eligible;
@@ -569,8 +577,9 @@ module search #(
     assign board_completion = '{valid: board_complete, policy: board_result, return_policy: return_decision,
         position: '{board: board_update_out, zobrist_key: board_update_zobrist_out,
             pst_eval: board_update_pst_out, piece_count: board_update_piece_count_out}};
-    assign command_completion = '{valid: move_cmd_resp_valid, tid: move_cmd_resp_thread,
-        ply: move_cmd_resp_ply, direct_valid: move_cmd_resp_direct_valid, direct_move: move_cmd_resp_direct_move};
+    assign validation_completion = '{valid: validation_resp_valid, tid: validation_resp_tid,
+        ply: validation_resp_ply, pseudo_legal: validation_resp_pseudo_legal, move: validation_resp_move};
+    assign noisy_completion = '{valid: move_noisy_resp_valid, tid: move_noisy_resp_thread, ply: move_noisy_resp_ply};
     assign quiet_completion = '{valid: move_quiet_resp_valid, tid: move_quiet_resp_thread, ply: move_quiet_resp_ply};
     assign pop_completion = '{valid: move_pop_resp_valid, tid: move_pop_resp_thread, found: move_pop_resp_found,
         move: move_pop_resp_move, bucket: move_pop_resp_bucket};
@@ -596,7 +605,8 @@ module search #(
             .update_accepted(nnue_update_req_valid && nnue_update_req_ready && nnue_update_req_tid == ThreadID'(t)),
             .history_accepted(move_history_update_valid && move_history_update_ready
                 && move_history_update_thread == ThreadID'(t)),
-            .history(thread_history[t]), .board(board_completion), .command(command_completion), .quiet(quiet_completion),
+            .history(thread_history[t]), .board(board_completion), .validation(validation_completion),
+            .noisy(noisy_completion), .quiet(quiet_completion),
             .pop(pop_completion), .probe(probe_completion), .repetition(repetition_completion), .repetition_epoch,
             .update(update_completion), .evaluation(eval_completion), .terminal(terminal_completion),
             .ctrl(thread_ctrl[t]), .data(thread_data[t])
@@ -650,23 +660,34 @@ module search #(
         .resp_is_draw(repetition_resp_is_draw)
     );
 
+    // A kill or new game discards outstanding ordering moves and bucket work.
+    assign move_flush = (req_valid && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE)
+        || state == CTRL_NEW_CLEAR_START || state == CTRL_FLUSH_RESPOND;
+
+    move_validation_pipeline move_validation_pipeline (
+        .clk, .rst_n, .flush(move_flush),
+        .req_valid(validation_req_valid), .req_ready(validation_req_ready),
+        .req_tid(validation_req_tid), .req_ply(validation_req_ply),
+        .req_board(validation_req_board), .req_move(validation_req_move),
+        .resp_valid(validation_resp_valid), .resp_tid(validation_resp_tid),
+        .resp_ply(validation_resp_ply), .resp_pseudo_legal(validation_resp_pseudo_legal),
+        .resp_move(validation_resp_move)
+    );
+
     move_generation_pipeline #(
         .EXCLUSIVE_THREAD_ISSUE(1'b1),
         .ENABLE_STATS(engine_config::ENABLE_SEARCH_STATS)
     ) move_generation_pipeline (
         .clk, .rst_n, .clear_start(state == CTRL_NEW_CLEAR_START),
-        .flush((req_valid && req.operation == ENGINE_CTRL_KILL && state != CTRL_IDLE)
-            || state == CTRL_NEW_CLEAR_START || state == CTRL_FLUSH_RESPOND),
-        .init_busy(move_init_busy),
+        .flush(move_flush), .init_busy(move_init_busy),
 
-        .noisy_req_valid(move_cmd_valid), .noisy_req_ready(move_cmd_ready), .noisy_req_cmd(move_cmd),
-        .noisy_req_tid(move_cmd_thread), .noisy_req_ply(move_cmd_ply), .noisy_req_board(move_cmd_board),
-        .noisy_req_in_check(move_cmd_in_check), .noisy_req_suppress_valid(move_cmd_suppress_valid),
-        .noisy_req_suppress_move(move_cmd_suppress_move),
+        .noisy_req_valid(move_noisy_cmd_valid), .noisy_req_ready(move_noisy_cmd_ready),
+        .noisy_req_tid(move_noisy_cmd_thread), .noisy_req_ply(move_noisy_cmd_ply), .noisy_req_board(move_noisy_cmd_board),
+        .noisy_req_in_check(move_noisy_cmd_in_check), .noisy_req_suppress_valid(move_noisy_cmd_suppress_valid),
+        .noisy_req_suppress_move(move_noisy_cmd_suppress_move),
 
-        .noisy_resp_valid(move_cmd_resp_valid), .noisy_resp_tid(move_cmd_resp_thread),
-        .noisy_resp_ply(move_cmd_resp_ply), .noisy_resp_direct_valid(move_cmd_resp_direct_valid),
-        .noisy_resp_direct_move(move_cmd_resp_direct_move),
+        .noisy_resp_valid(move_noisy_resp_valid), .noisy_resp_tid(move_noisy_resp_thread),
+        .noisy_resp_ply(move_noisy_resp_ply),
 
         .quiet_req_valid(move_quiet_cmd_valid), .quiet_req_ready(move_quiet_cmd_ready),
         .quiet_req_tid(move_quiet_cmd_thread), .quiet_req_ply(move_quiet_cmd_ply),
@@ -678,7 +699,7 @@ module search #(
         .quiet_resp_ply(move_quiet_resp_ply),
 
         .node_init_valid(move_node_init_valid), .node_init_ready(move_node_init_ready),
-        .node_init_ply(move_node_init_ply), .bad_noisy_enable(move_bad_noisy_enable),
+        .node_init_ply(move_node_init_ply),
 
         .pop_req_valid(move_pop_valid_vec), .pop_req_ready(move_pop_ready_vec),
         .pop_req_ply(move_pop_ply_vec),
@@ -757,9 +778,6 @@ module search #(
     always_ff @(posedge clk) begin
         search_board_result_valid <= board_complete;
         search_board_result_thread_id <= board_result.tid;
-        search_move_result_valid <= search_running && (move_pop_resp_valid
-            || (move_cmd_resp_valid && !thread_ctrl[move_cmd_resp_thread].generation_inflight));
-        search_move_result_thread_id <= move_pop_resp_valid ? move_pop_resp_thread : move_cmd_resp_thread;
         search_eval_result_valid <= search_running && nnue_eval_resp_valid;
         search_eval_result_thread_id <= nnue_eval_resp_tid;
     end

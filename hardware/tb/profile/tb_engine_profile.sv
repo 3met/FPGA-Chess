@@ -45,7 +45,11 @@ module tb_engine_profile;
     localparam int MOVE_ORDER_STATE_COUNT = 2**$bits(MoveOrderState);
     localparam int ORDINAL_BUCKET_COUNT = 8;
     localparam int GENERATOR_STATE_COUNT = 2**$bits(ProfileGeneratorState);
+    // Operation indices follow the metrics schema independently of the lane FSM.
     localparam int MOVE_OPERATION_COUNT = 4;
+    localparam int MOVE_OPERATION_VALIDATION = 0;
+    localparam int MOVE_OPERATION_NOISY = 1;
+    localparam int MOVE_OPERATION_QUIET = 2;
     localparam int MOVE_OPERATION_BUCKET_POP = 3;
     localparam int TT_STATE_COUNT = 2**$bits(ProfileTTState);
     localparam int SDRAM_STATE_COUNT = 2**$bits(ProfileSDRAMState);
@@ -265,7 +269,7 @@ module tb_engine_profile;
     longint unsigned move_pop_start_cycle[0:THREAD_COUNT-1];
     logic move_command_active[0:THREAD_COUNT-1];
     logic move_pop_active[0:THREAD_COUNT-1];
-    logic [1:0] move_command_operation[0:THREAD_COUNT-1];
+    int move_command_operation[0:THREAD_COUNT-1];
     longint unsigned noisy_destinations_examined, quiet_destinations_examined;
     longint unsigned noisy_destinations_with_sources, quiet_destinations_with_sources;
     longint unsigned noisy_candidates_emitted, quiet_candidates_emitted;
@@ -447,7 +451,7 @@ module tb_engine_profile;
         return 7;
     endfunction
 
-    // Finish one measured generator operation. Timed searches may stop with
+    // Finish one measured move operation. Timed searches may stop with
     // one operation in flight, in which case its observed partial latency is
     // retained and marked as aborted rather than discarded.
     task automatic record_move_operation(
@@ -464,6 +468,24 @@ module tb_engine_profile;
         if (aborted)
             move_operation_aborted[operation] =
                 move_operation_aborted[operation] + 1;
+    endtask
+
+    // Each thread can own one validation or generation job alongside its pop.
+    task automatic start_move_command(input ThreadID tid, input int operation);
+        if (move_command_active[tid])
+            $fatal(1, "thread accepted more than one outstanding move command");
+        move_commands++;
+        move_command_active[tid] = 1'b1;
+        move_command_operation[tid] = operation;
+        move_command_start_cycle[tid] = search_cycles;
+    endtask
+
+    // Match the responding pipeline with the job accepted for this thread.
+    task automatic finish_move_command(input ThreadID tid, input int operation);
+        if (!move_command_active[tid] || move_command_operation[tid] != operation)
+            $fatal(1, "move response without a matching profiled command");
+        record_move_operation(operation, search_cycles - move_command_start_cycle[tid], 1'b0);
+        move_command_active[tid] = 1'b0;
     endtask
 
     // Engine-domain profiling counters are active only between controller
@@ -582,7 +604,8 @@ module tb_engine_profile;
                             && dut.controller.scheduler.search_tt_lookup_issue_thread == ThreadID'(tid))
                         || (dut.controller.scheduler.search_eval_issue_valid
                             && dut.controller.scheduler.search_eval_issue_thread == ThreadID'(tid))
-                        || dut.controller.accepts[tid].move_cmd
+                        || dut.controller.accepts[tid].validate
+                        || dut.controller.accepts[tid].noisy
                         || dut.controller.accepts[tid].pop
                         || dut.controller.accepts[tid].quiet
                         || (dut.controller.scheduler.search_null_issue_valid
@@ -610,13 +633,13 @@ module tb_engine_profile;
                         thread_ready_quiet_move_blocked[tid] =
                             thread_ready_quiet_move_blocked[tid] + 1;
                         any_ready_move_blocked = 1'b1;
-                    end else if ((order_state == MOVE_ORDER_DIRECT
-                                || order_state == MOVE_ORDER_GENERATE_NOISY)
-                            && !dut.controller.move_cmd_ready) begin
+                    end else if (dut.controller.scheduler.search_noisy_mask[tid]
+                            && !dut.controller.move_noisy_cmd_ready) begin
                         thread_ready_noisy_move_blocked[tid] =
                             thread_ready_noisy_move_blocked[tid] + 1;
                         any_ready_move_blocked = 1'b1;
-                    end else if (dut.controller.scheduler.search_move_mask[tid]
+                    end else if (dut.controller.scheduler.validation_mask[tid]
+                            || dut.controller.scheduler.search_noisy_mask[tid]
                             || dut.controller.scheduler.search_quiet_mask[tid]
                             ) begin
                         thread_ready_arbitration[tid] = thread_ready_arbitration[tid] + 1;
@@ -745,44 +768,20 @@ module tb_engine_profile;
                     end
                 end
             end
-            // Measure the complete request-to-response latency seen by the
-            // search controller, rather than inferring it from thread waits.
-            if (dut.controller.move_cmd_resp_valid) begin
-                automatic int tid = int'(dut.controller.move_cmd_resp_thread);
-                automatic longint unsigned operation_cycles =
-                    search_cycles - move_command_start_cycle[tid];
-                if (!move_command_active[tid])
-                    $fatal(1, "move-generator response without a profiled command");
-                record_move_operation(move_command_operation[tid], operation_cycles, 1'b0);
-                move_command_active[tid] = 1'b0;
-            end
-            if (dut.controller.move_quiet_resp_valid) begin
-                automatic int tid = int'(dut.controller.move_quiet_resp_thread);
-                automatic longint unsigned operation_cycles =
-                    search_cycles - move_command_start_cycle[tid];
-                if (!move_command_active[tid])
-                    $fatal(1, "quiet move-generator response without a profiled command");
-                record_move_operation(move_command_operation[tid], operation_cycles, 1'b0);
-                move_command_active[tid] = 1'b0;
-            end
-            if (dut.controller.move_cmd_valid && dut.controller.move_cmd_ready) begin
-                automatic int tid = int'(dut.controller.move_cmd_thread);
-                if (move_command_active[tid])
-                    $fatal(1, "thread accepted more than one outstanding move command");
-                move_commands = move_commands + 1;
-                move_command_active[tid] = 1'b1;
-                move_command_operation[tid] = dut.controller.move_cmd;
-                move_command_start_cycle[tid] = search_cycles;
-            end
-            if (dut.controller.move_quiet_cmd_valid && dut.controller.move_quiet_cmd_ready) begin
-                automatic int tid = int'(dut.controller.move_quiet_cmd_thread);
-                if (move_command_active[tid])
-                    $fatal(1, "thread accepted more than one outstanding move command");
-                move_commands = move_commands + 1;
-                move_command_active[tid] = 1'b1;
-                move_command_operation[tid] = MOVE_GEN_GENERATE_QUIET;
-                move_command_start_cycle[tid] = search_cycles;
-            end
+            // Independent channels can complete or start jobs on the same edge.
+            if (dut.controller.validation_resp_valid)
+                finish_move_command(dut.controller.validation_resp_tid, MOVE_OPERATION_VALIDATION);
+            if (dut.controller.move_noisy_resp_valid)
+                finish_move_command(dut.controller.move_noisy_resp_thread, MOVE_OPERATION_NOISY);
+            if (dut.controller.move_quiet_resp_valid)
+                finish_move_command(dut.controller.move_quiet_resp_thread, MOVE_OPERATION_QUIET);
+
+            if (dut.controller.validation_req_valid && dut.controller.validation_req_ready)
+                start_move_command(dut.controller.validation_req_tid, MOVE_OPERATION_VALIDATION);
+            if (dut.controller.move_noisy_cmd_valid && dut.controller.move_noisy_cmd_ready)
+                start_move_command(dut.controller.move_noisy_cmd_thread, MOVE_OPERATION_NOISY);
+            if (dut.controller.move_quiet_cmd_valid && dut.controller.move_quiet_cmd_ready)
+                start_move_command(dut.controller.move_quiet_cmd_thread, MOVE_OPERATION_QUIET);
 
             // Count results actually delivered before their generation lane
             // finishes, rather than requests that merely wait inside the reader.
@@ -842,9 +841,9 @@ module tb_engine_profile;
                 candidates_analyzed = candidates_analyzed + 1;
             if (dut.controller.move_generation_pipeline.quiet_lane.profile_candidate_event)
                 candidates_analyzed = candidates_analyzed + 1;
-            if (dut.controller.move_generation_pipeline.noisy_lane.generator_history_read)
+            if (dut.controller.move_generation_pipeline.noisy_lane.history_lookup_valid)
                 history_lookups = history_lookups + 1;
-            if (dut.controller.move_generation_pipeline.quiet_lane.generator_history_read)
+            if (dut.controller.move_generation_pipeline.quiet_lane.history_lookup_valid)
                 history_lookups = history_lookups + 1;
             if (int'(dut.controller.move_generation_pipeline.noisy_lane.state) != int'(GEN_IDLE))
                 move_generation_cycles = move_generation_cycles + 1;

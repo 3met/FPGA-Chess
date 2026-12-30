@@ -48,6 +48,11 @@
       "@nnue-multiplier-vector",
       "hardware/rtl/engine/pipelines/nnue/nnue_evaluator.sv"
     ],
+    "move-validation": [
+      "@chess",
+      "@engine-types",
+      "hardware/rtl/engine/pipelines/move_validation/move_validation_pipeline.sv"
+    ],
     "move-generator": [
       "@chess",
       "@engine-types",
@@ -57,6 +62,8 @@
       "hardware/rtl/engine/pipelines/move_generation/move_generation_reader.sv",
       "hardware/rtl/engine/pipelines/move_generation/move_generation_history_table.sv",
       "hardware/rtl/engine/pipelines/move_generation/move_generation_quiet_history.sv",
+      "hardware/rtl/engine/pipelines/move_generation/move_generation_helpers.sv",
+      "hardware/rtl/engine/pipelines/move_generation/move_generation_see.sv",
       "hardware/rtl/engine/pipelines/move_generation/move_generation_lane.sv",
       "hardware/rtl/engine/pipelines/move_generation/move_generation_pipeline.sv"
     ],
@@ -133,6 +140,7 @@
     ],
     "search-controller": [
       "@board-update-pipeline",
+      "@move-validation",
       "@move-generator",
       "@nnue",
       "@tt-load-store",
@@ -271,6 +279,11 @@
       "source_set": "perft",
       "testbench": "hardware/tb/pipelines/tb_perft.sv",
       "top": "tb_perft"
+    },
+    "move-validation": {
+      "source_set": "move-validation",
+      "testbench": "hardware/tb/pipelines/move_validation/tb_move_validation_pipeline.sv",
+      "top": "tb_move_validation_pipeline"
     },
     "move-generator": {
       "source_set": "move-generator",

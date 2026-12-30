@@ -37,9 +37,10 @@
         dut.tt_store_req_valid && !dut.tt_store_req_ready
         |=> dut.tt_store_req_valid && $stable({dut.scheduler.search_tt_store_issue_thread, dut.tt_store_req}));
     assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
-        dut.move_cmd_valid && !dut.move_cmd_ready
-        |=> dut.move_cmd_valid && $stable({dut.move_cmd_thread, dut.move_cmd_ply, dut.move_cmd,
-            dut.move_cmd_board, dut.move_cmd_in_check, dut.move_cmd_suppress_valid, dut.move_cmd_suppress_move}));
+        dut.move_noisy_cmd_valid && !dut.move_noisy_cmd_ready
+        |=> dut.move_noisy_cmd_valid && $stable({dut.move_noisy_cmd_thread, dut.move_noisy_cmd_ply,
+            dut.move_noisy_cmd_board, dut.move_noisy_cmd_in_check, dut.move_noisy_cmd_suppress_valid,
+            dut.move_noisy_cmd_suppress_move}));
     assert property (@(posedge clk) disable iff (!rst_n || !dut.search_running)
         dut.move_quiet_cmd_valid && !dut.move_quiet_cmd_ready
         |=> dut.move_quiet_cmd_valid && $stable({dut.move_quiet_cmd_thread, dut.move_quiet_cmd_ply,
@@ -71,9 +72,12 @@
                     thread_board_cursor_seen[idx] = 1'b1;
                     if (idx != 0) expected_cursors.board = expected_next_thread(idx);
                 end
-                if (dut.accepts[idx].move_cmd) begin
+                if (dut.accepts[idx].validate) begin
+                    if (idx != 0) expected_cursors.validation = expected_next_thread(idx);
+                end
+                if (dut.accepts[idx].noisy) begin
                     thread_move_cursor_seen[idx] = 1'b1;
-                    if (idx != 0) expected_cursors.move = expected_next_thread(idx);
+                    if (idx != 0) expected_cursors.noisy = expected_next_thread(idx);
                 end
                 if (dut.accepts[idx].quiet) begin
                     if (idx != 0) expected_cursors.quiet = expected_next_thread(idx);
@@ -236,25 +240,28 @@
                         else $fatal(1, "live generator/controller ply mismatch");
                 end
             end
-            if (dut.move_cmd_resp_valid && !dut.move_cmd_resp_direct_valid
-                    && !dut.thread_ctrl[dut.move_cmd_resp_thread].generation_inflight) begin
-                direct_reject_waiting[dut.move_cmd_resp_thread] = 1'b1;
-                direct_reject_waiting_ply[dut.move_cmd_resp_thread] = dut.move_cmd_resp_ply;
+            // Simultaneous completions must belong to distinct threads.
+            if (dut.validation_resp_valid) begin
+                assert (dut.thread_ctrl[dut.validation_resp_tid].ply == dut.validation_resp_ply);
+                assert (!dut.move_noisy_resp_valid || dut.move_noisy_resp_thread != dut.validation_resp_tid);
+                assert (!dut.move_quiet_resp_valid || dut.move_quiet_resp_thread != dut.validation_resp_tid);
             end
-            if (dut.move_cmd_valid && dut.move_cmd_ready
-                    && dut.move_cmd == move_generation_defs::MOVE_GEN_GENERATE_NOISY
-                    && direct_reject_waiting[dut.move_cmd_thread]) begin
-                check(dut.move_cmd_ply == direct_reject_waiting_ply[dut.move_cmd_thread],
+            if (dut.validation_resp_valid && !dut.validation_resp_pseudo_legal) begin
+                direct_reject_waiting[dut.validation_resp_tid] = 1'b1;
+                direct_reject_waiting_ply[dut.validation_resp_tid] = dut.validation_resp_ply;
+            end
+            if (dut.move_noisy_cmd_valid && dut.move_noisy_cmd_ready
+                    && direct_reject_waiting[dut.move_noisy_cmd_thread]) begin
+                check(dut.move_noisy_cmd_ply == direct_reject_waiting_ply[dut.move_noisy_cmd_thread],
                     "direct rejection continuation preserves command ply");
                 direct_reject_followup_seen = 1'b1;
                 direct_reject_followup_check_pending = 1'b1;
-                direct_reject_followup_thread = dut.move_cmd_thread;
-                direct_reject_followup_ply = dut.move_cmd_ply;
-                direct_reject_waiting[dut.move_cmd_thread] = 1'b0;
+                direct_reject_followup_thread = dut.move_noisy_cmd_thread;
+                direct_reject_followup_ply = dut.move_noisy_cmd_ply;
+                direct_reject_waiting[dut.move_noisy_cmd_thread] = 1'b0;
             end
-            if (dut.move_cmd_valid && dut.move_cmd_ready
-                    && dut.move_cmd == move_generation_defs::MOVE_GEN_GENERATE_NOISY)
-                last_read_bucket[dut.move_cmd_thread][dut.move_cmd_ply] = move_generation_defs::GOOD_NOISY_HIGH_BUCKET;
+            if (dut.move_noisy_cmd_valid && dut.move_noisy_cmd_ready)
+                last_read_bucket[dut.move_noisy_cmd_thread][dut.move_noisy_cmd_ply] = move_generation_defs::GOOD_NOISY_HIGH_BUCKET;
             if (dut.move_quiet_cmd_valid && dut.move_quiet_cmd_ready) begin
                 assert (dut.move_generation_pipeline.reader.cache_state[dut.move_quiet_cmd_thread].phase
                         == move_generation_defs::MOVE_MEMORY_WAIT_QUIET)
@@ -283,9 +290,7 @@
                         && dut.thread_ctrl[tid].ply != dut.thread_ctrl[tid].generation_ply) begin
                     assert (dut.thread_ctrl[tid].ply == dut.thread_ctrl[tid].generation_ply + PlyIndex'(1))
                         else $fatal(1, "descended past unfinished parent storage");
-                    assert (!(dut.move_cmd_valid && dut.move_cmd_ready && dut.move_cmd_thread == ThreadID'(tid))
-                        && !(dut.move_quiet_cmd_valid && dut.move_quiet_cmd_ready
-                            && dut.move_quiet_cmd_thread == ThreadID'(tid)))
+                    assert (!dut.accepts[tid].validate && !dut.accepts[tid].noisy && !dut.accepts[tid].quiet)
                         else $fatal(1, "child allocated storage before parent completion");
                     early_child_preparations++;
                     if ((dut.scheduler.search_tt_lookup_issue_valid && dut.tt_lookup_req_ready
@@ -484,7 +489,7 @@
                 if (dut.accepts[idx].board) begin
                     thread_board_accepted_seen[idx] = 1'b1;
                 end
-                if (dut.accepts[idx].pop || dut.accepts[idx].move_cmd) begin
+                if (dut.accepts[idx].pop || dut.accepts[idx].validate || dut.accepts[idx].noisy) begin
                     thread_move_accepted_seen[idx] = 1'b1;
                 end
                 if (dut.search_thread_state[idx] == SEARCH_STATE_EVAL_WAIT) begin
@@ -548,11 +553,8 @@
                     tt_response_buffered_consume_seen = 1'b1;
             end
             if (dut.state == CTRL_SEARCH_RUN
-                    && ((dut.scheduler.search_move_issue_valid && dut.move_cmd_valid
-                            && dut.move_cmd_ready
-                            && dut.move_cmd == move_generation_defs::MOVE_GEN_GENERATE_NOISY)
-                        || (dut.scheduler.search_quiet_issue_valid && dut.move_quiet_cmd_valid
-                            && dut.move_quiet_cmd_ready)))
+                    && ((dut.move_noisy_cmd_valid && dut.move_noisy_cmd_ready)
+                        || (dut.move_quiet_cmd_valid && dut.move_quiet_cmd_ready)))
                 move_continuation_seen = 1'b1;
             if (dut.state == CTRL_SEARCH_RUN
                     && dut.scheduler.search_tt_store_issue_valid
@@ -624,9 +626,9 @@
                     tt_validation_nonpositive_reject_count += 1;
                 end
             end
-            if (dut.move_cmd_resp_valid
-                    && dut.thread_ctrl[int'(dut.move_cmd_resp_thread)].tt_validation_pending
-                    && !dut.move_cmd_resp_direct_valid) begin
+            if (dut.validation_resp_valid
+                    && dut.thread_ctrl[int'(dut.validation_resp_tid)].tt_validation_pending
+                    && !dut.validation_resp_pseudo_legal) begin
                 tt_validation_illegal_reject_count += 1;
             end
             if (dut.board_pipeline.stage_valid[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1]
@@ -635,13 +637,12 @@
                     && dut.board_pipeline.resp_mover_in_check) begin
                 tt_validation_illegal_reject_count += 1;
             end
-            if (dut.move_cmd_valid && dut.move_cmd_ready
-                    && dut.move_cmd == move_generation_defs::MOVE_GEN_VALIDATE_DIRECT
-                    && shallow_tt_target_pending[int'(dut.move_cmd_thread)]
-                    && dut.search_stack_top[int'(dut.move_cmd_thread)].has_tt_move
-                    && dut.move_cmd_suppress_move == shallow_tt_target_move[int'(dut.move_cmd_thread)]) begin
+            if (dut.validation_req_valid && dut.validation_req_ready
+                    && shallow_tt_target_pending[int'(dut.validation_req_tid)]
+                    && dut.search_stack_top[int'(dut.validation_req_tid)].has_tt_move
+                    && dut.validation_req_move == shallow_tt_target_move[int'(dut.validation_req_tid)]) begin
                 shallow_tt_target_seen = 1'b1;
-                shallow_tt_target_pending[int'(dut.move_cmd_thread)] = 1'b0;
+                shallow_tt_target_pending[int'(dut.validation_req_tid)] = 1'b0;
             end
             if (dut.tt_store_req_valid && dut.tt_store_req_ready) begin
                 tt_store_count += 1;
@@ -716,9 +717,13 @@
                 end
             end
             if (dut.state == CTRL_SEARCH_RUN) begin
-                if (dut.scheduler.search_move_issue_valid) begin
-                    thread_selected_active_seen[int'(dut.scheduler.search_move_issue_thread)] = 1'b1;
-                    thread_rr_cursor_seen[int'(dut.scheduler.search_move_issue_thread)] = 1'b1;
+                if (dut.validation_req_valid) begin
+                    thread_selected_active_seen[int'(dut.validation_req_tid)] = 1'b1;
+                    thread_rr_cursor_seen[int'(dut.validation_req_tid)] = 1'b1;
+                end
+                if (dut.scheduler.search_noisy_issue_valid) begin
+                    thread_selected_active_seen[int'(dut.scheduler.search_noisy_issue_thread)] = 1'b1;
+                    thread_rr_cursor_seen[int'(dut.scheduler.search_noisy_issue_thread)] = 1'b1;
                 end
                 if (dut.scheduler.search_eval_issue_valid) begin
                     thread_selected_active_seen[int'(dut.scheduler.search_eval_issue_thread)] = 1'b1;
@@ -732,9 +737,13 @@
             if (dut.search_board_result_valid) begin
                 thread_board_tag_seen[int'(dut.search_board_result_thread_id)] = 1'b1;
             end
-            if (dut.search_move_result_valid) begin
-                thread_move_tag_seen[int'(dut.search_move_result_thread_id)] = 1'b1;
-            end
+            // A pop and a validation result can arrive together for different owners.
+            if (dut.move_pop_resp_valid)
+                thread_move_tag_seen[int'(dut.move_pop_resp_thread)] = 1'b1;
+            if (dut.validation_resp_valid)
+                thread_move_tag_seen[int'(dut.validation_resp_tid)] = 1'b1;
+            if (dut.move_noisy_resp_valid)
+                thread_move_tag_seen[int'(dut.move_noisy_resp_thread)] = 1'b1;
             if (dut.move_quiet_resp_valid) begin
                 thread_move_tag_seen[int'(dut.move_quiet_resp_thread)] = 1'b1;
             end

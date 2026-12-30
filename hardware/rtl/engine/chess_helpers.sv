@@ -213,6 +213,93 @@ package chess_helpers;
         return 1'b0;
     endfunction : square_attacked
 
+    // Use fixed squares for each standard castling path to avoid dynamic tile muxes.
+    // Check the king on e1, f1 and g1 with the corresponding occupancy.
+    function automatic logic white_kingside_castle_pseudo_legal(input FullBoard board);
+        automatic FullBoard transit_board = board;
+        automatic FullBoard final_board = board;
+        if (board.turn != WHITE || !board.castling_rights.white_kingside
+                || board.tiles[5].piece_type != NULL_PIECE
+                || board.tiles[6].piece_type != NULL_PIECE) return 1'b0;
+        transit_board.tiles[4] = EMPTY_TILE;
+        transit_board.tiles[5] = WHITE_KING;
+        final_board.tiles[4] = EMPTY_TILE;
+        final_board.tiles[7] = EMPTY_TILE;
+        final_board.tiles[6] = WHITE_KING;
+        final_board.tiles[5] = WHITE_ROOK;
+        return !square_attacked(board, Position'(4), BLACK)
+            && !square_attacked(transit_board, Position'(5), BLACK)
+            && !square_attacked(final_board, Position'(6), BLACK);
+    endfunction
+
+    // Check the king on e1, d1 and c1 with the corresponding occupancy.
+    function automatic logic white_queenside_castle_pseudo_legal(input FullBoard board);
+        automatic FullBoard transit_board = board;
+        automatic FullBoard final_board = board;
+        if (board.turn != WHITE || !board.castling_rights.white_queenside
+                || board.tiles[1].piece_type != NULL_PIECE
+                || board.tiles[2].piece_type != NULL_PIECE
+                || board.tiles[3].piece_type != NULL_PIECE) return 1'b0;
+        transit_board.tiles[4] = EMPTY_TILE;
+        transit_board.tiles[3] = WHITE_KING;
+        final_board.tiles[4] = EMPTY_TILE;
+        final_board.tiles[0] = EMPTY_TILE;
+        final_board.tiles[2] = WHITE_KING;
+        final_board.tiles[3] = WHITE_ROOK;
+        return !square_attacked(board, Position'(4), BLACK)
+            && !square_attacked(transit_board, Position'(3), BLACK)
+            && !square_attacked(final_board, Position'(2), BLACK);
+    endfunction
+
+    // Check the king on e8, f8 and g8 with the corresponding occupancy.
+    function automatic logic black_kingside_castle_pseudo_legal(input FullBoard board);
+        automatic FullBoard transit_board = board;
+        automatic FullBoard final_board = board;
+        if (board.turn != BLACK || !board.castling_rights.black_kingside
+                || board.tiles[61].piece_type != NULL_PIECE
+                || board.tiles[62].piece_type != NULL_PIECE) return 1'b0;
+        transit_board.tiles[60] = EMPTY_TILE;
+        transit_board.tiles[61] = BLACK_KING;
+        final_board.tiles[60] = EMPTY_TILE;
+        final_board.tiles[63] = EMPTY_TILE;
+        final_board.tiles[62] = BLACK_KING;
+        final_board.tiles[61] = BLACK_ROOK;
+        return !square_attacked(board, Position'(60), WHITE)
+            && !square_attacked(transit_board, Position'(61), WHITE)
+            && !square_attacked(final_board, Position'(62), WHITE);
+    endfunction
+
+    // Check the king on e8, d8 and c8 with the corresponding occupancy.
+    function automatic logic black_queenside_castle_pseudo_legal(input FullBoard board);
+        automatic FullBoard transit_board = board;
+        automatic FullBoard final_board = board;
+        if (board.turn != BLACK || !board.castling_rights.black_queenside
+                || board.tiles[57].piece_type != NULL_PIECE
+                || board.tiles[58].piece_type != NULL_PIECE
+                || board.tiles[59].piece_type != NULL_PIECE) return 1'b0;
+        transit_board.tiles[60] = EMPTY_TILE;
+        transit_board.tiles[59] = BLACK_KING;
+        final_board.tiles[60] = EMPTY_TILE;
+        final_board.tiles[56] = EMPTY_TILE;
+        final_board.tiles[58] = BLACK_KING;
+        final_board.tiles[59] = BLACK_ROOK;
+        return !square_attacked(board, Position'(60), WHITE)
+            && !square_attacked(transit_board, Position'(59), WHITE)
+            && !square_attacked(final_board, Position'(58), WHITE);
+    endfunction
+
+    // Share the castling rules between quiet generation and ordering move validation.
+    function automatic logic castle_pseudo_legal(input FullBoard board, input Move move);
+        // The four standard castling square pairs are distinct.
+        unique case ({move.from_pos, move.to_pos})
+            {Position'(4), Position'(6)}: return white_kingside_castle_pseudo_legal(board);
+            {Position'(4), Position'(2)}: return white_queenside_castle_pseudo_legal(board);
+            {Position'(60), Position'(62)}: return black_kingside_castle_pseudo_legal(board);
+            {Position'(60), Position'(58)}: return black_queenside_castle_pseudo_legal(board);
+            default: return 1'b0;
+        endcase
+    endfunction
+
     // Return whether the side to move has a pawn adjacent to an en-passant
     // target. King safety is intentionally left to normal move validation.
     function automatic logic has_ep_capturer(

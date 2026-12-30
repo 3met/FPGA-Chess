@@ -1,4 +1,5 @@
-// Dual-class frontend with per-thread readers that preserve global bucket priority.
+
+// Generates and stores moves
 
 import chess_defs::*;
 import engine_types::*;
@@ -27,10 +28,9 @@ module move_generation_pipeline #(
     input logic flush,
     output logic init_busy,
 
-    // Noisy generation or direct move validation
+    // Noisy generation
     input logic noisy_req_valid,
     output logic noisy_req_ready,
-    input MoveGenCommand noisy_req_cmd,
     input ThreadID noisy_req_tid,
     input PlyIndex noisy_req_ply,
     input FullBoard noisy_req_board,
@@ -38,12 +38,10 @@ module move_generation_pipeline #(
     input logic noisy_req_suppress_valid,
     input Move noisy_req_suppress_move,
 
-    // Noisy completion and optional validated move
+    // Noisy completion
     output logic noisy_resp_valid,
     output ThreadID noisy_resp_tid,
     output PlyIndex noisy_resp_ply,
-    output logic noisy_resp_direct_valid,
-    output Move noisy_resp_direct_move,
 
     // Quiet generation
     input logic quiet_req_valid,
@@ -60,11 +58,10 @@ module move_generation_pipeline #(
     output ThreadID quiet_resp_tid,
     output PlyIndex quiet_resp_ply,
 
-    // Per-thread bucket initialization and move eligibility
+    // Per-thread bucket initialization
     input logic node_init_valid[THREAD_COUNT],
     output logic node_init_ready[THREAD_COUNT],
     input PlyIndex node_init_ply[THREAD_COUNT],
-    input logic bad_noisy_enable[THREAD_COUNT],
 
     // Per-thread pop requests
     input logic pop_req_valid[THREAD_COUNT],
@@ -106,8 +103,7 @@ module move_generation_pipeline #(
     output MoveBucketTop stat_bucket_high_water [MOVE_BUCKET_COUNT]
 );
 
-    localparam MoveBucketMask NOISY_BUCKET_MASK =
-        GOOD_NOISY_BUCKET_MASK | BAD_NOISY_BUCKET_MASK;
+    localparam MoveBucketMask NOISY_BUCKET_MASK = GOOD_NOISY_BUCKET_MASK | BAD_NOISY_BUCKET_MASK;
 
     localparam int NOISY_LANE = 0;
     localparam int QUIET_LANE = 1;
@@ -160,7 +156,7 @@ module move_generation_pipeline #(
     // accepted generators never wait for storage or readers.
     assign noisy_admit = !init_busy && !flush && !clear_start
         && !(lane_active[QUIET_LANE] && lane_tid[QUIET_LANE] == noisy_req_tid)
-        && (noisy_req_cmd == MOVE_GEN_VALIDATE_DIRECT || gen_req_ready[NOISY_LANE]);
+        && gen_req_ready[NOISY_LANE];
     assign noisy_req_ready = noisy_lane_ready && noisy_admit;
     // Search issues at most one command per thread, so quiet admission can
     // proceed independently of the noisy lane's pointer lookup.
@@ -174,7 +170,6 @@ module move_generation_pipeline #(
     // Block a pop when generation starts at the same thread and ply.
     always_comb for (int tid = 0; tid < THREAD_COUNT; tid++) begin
         generation_pop_conflict[tid] = (noisy_req_valid && noisy_req_ready
-                && noisy_req_cmd != MOVE_GEN_VALIDATE_DIRECT
                 && noisy_req_tid == ThreadID'(tid) && noisy_req_ply == pop_req_ply[tid])
             || (quiet_req_valid && quiet_req_ready && quiet_req_tid == ThreadID'(tid)
                 && quiet_req_ply == pop_req_ply[tid]);
@@ -185,11 +180,10 @@ module move_generation_pipeline #(
         reader_pop_valid[tid] = pop_req_valid[tid] && pop_req_ready[tid];
     end
 
-    // Direct validation does not allocate generation pointers.
-    assign gen_req_accepted[NOISY_LANE] = noisy_req_valid && noisy_req_ready
-        && noisy_req_cmd == MOVE_GEN_GENERATE_NOISY;
+    // Only accepted jobs advance the reader to a new generation phase.
+    assign gen_req_accepted[NOISY_LANE] = noisy_req_valid && noisy_req_ready;
     assign gen_req_accepted[QUIET_LANE] = quiet_req_valid && quiet_req_ready;
-    assign gen_req_valid[NOISY_LANE] = noisy_req_valid && noisy_req_cmd == MOVE_GEN_GENERATE_NOISY;
+    assign gen_req_valid[NOISY_LANE] = noisy_req_valid;
     assign gen_req_valid[QUIET_LANE] = quiet_req_valid;
     assign gen_req_tid[NOISY_LANE] = noisy_req_tid;
     assign gen_req_tid[QUIET_LANE] = quiet_req_tid;
@@ -220,7 +214,7 @@ module move_generation_pipeline #(
     ) reader (
         .clk, .rst_n, .clear(clear_start), .flush,
         .pop_valid(reader_pop_valid), .pop_ready(reader_pop_ready),
-        .pop_ply(pop_req_ply), .node_init_valid, .node_init_ready, .node_init_ply, .bad_noisy_enable,
+        .pop_ply(pop_req_ply), .node_init_valid, .node_init_ready, .node_init_ply,
         .pop_resp_pending, .pop_resp_valid, .pop_resp_ready, .pop_resp_found,
         .pop_resp_move, .pop_resp_bucket,
         .generation_request_valid(gen_req_valid), .generation_start_valid(gen_start_valid), .generation_start_ready(gen_req_ready),
@@ -274,31 +268,26 @@ module move_generation_pipeline #(
         end
     end
 
-    // The noisy lane also validates a supplied ordering move.
+    // Noisy moves use capture and promotion buckets.
     move_generation_lane #(
-        .GENERATION_COMMAND(MOVE_GEN_GENERATE_NOISY),
-        .HISTORY_ENTRY_BITS(HISTORY_ENTRY_BITS),
-        .QUIET_THRESHOLD_1(QUIET_THRESHOLD_1), .QUIET_THRESHOLD_2(QUIET_THRESHOLD_2),
-        .QUIET_THRESHOLD_3(QUIET_THRESHOLD_3),
-        .CASTLING_HISTORY_BONUS(CASTLING_HISTORY_BONUS),
+        .GENERATION_CLASS(NOISY_MOVES),
         .ENABLE_STATS(ENABLE_STATS)
     ) noisy_lane (
         .clk, .rst_n, .clear(clear_start), .flush, .init_busy(noisy_init_busy),
-        .cmd_valid(noisy_req_valid && noisy_admit), .cmd_ready(noisy_lane_ready), .cmd(noisy_req_cmd),
+        .cmd_valid(noisy_req_valid && noisy_admit), .cmd_ready(noisy_lane_ready),
         .cmd_thread(noisy_req_tid), .cmd_ply(noisy_req_ply), .cmd_board(noisy_req_board),
         .cmd_in_check(noisy_req_in_check),
         .cmd_suppress_valid(noisy_req_suppress_valid),
         .cmd_suppress_move(noisy_req_suppress_move),
         .cmd_resp_valid(noisy_resp_valid), .cmd_resp_thread(noisy_resp_tid),
-        .cmd_resp_ply(noisy_resp_ply), .cmd_resp_direct_valid(noisy_resp_direct_valid),
-        .cmd_resp_direct_move(noisy_resp_direct_move),
+        .cmd_resp_ply(noisy_resp_ply),
         .live_active(lane_active[NOISY_LANE]), .live_thread(lane_tid[NOISY_LANE]),
         .live_ply(lane_ply[NOISY_LANE]),
         .write_valid(write_valid[NOISY_LANE]), .write_move(write_move[NOISY_LANE]),
         .write_bucket(write_bucket[NOISY_LANE]), .write_top(write_top[NOISY_LANE]),
         .history_lookup_valid(), .history_lookup_thread(), .history_lookup_color(),
         .history_lookup_from(), .history_lookup_to(),
-        .history_lookup_value(history_lookup_value),
+        .history_lookup_value('0),
         .stat_move_count(stat_noisy_count),
         .stat_destination_count(lane_stat_destination_count[NOISY_LANE]),
         .stat_candidate_count(lane_stat_candidate_count[NOISY_LANE]),
@@ -310,7 +299,7 @@ module move_generation_pipeline #(
 
     // Quiet moves use history scores to select their buckets.
     move_generation_lane #(
-        .GENERATION_COMMAND(MOVE_GEN_GENERATE_QUIET),
+        .GENERATION_CLASS(QUIET_MOVES),
         .HISTORY_ENTRY_BITS(HISTORY_ENTRY_BITS),
         .QUIET_THRESHOLD_1(QUIET_THRESHOLD_1), .QUIET_THRESHOLD_2(QUIET_THRESHOLD_2),
         .QUIET_THRESHOLD_3(QUIET_THRESHOLD_3),
@@ -319,14 +308,12 @@ module move_generation_pipeline #(
     ) quiet_lane (
         .clk, .rst_n, .clear(clear_start), .flush, .init_busy(quiet_init_busy),
         .cmd_valid(quiet_req_valid && quiet_admit), .cmd_ready(quiet_lane_ready),
-        .cmd(MOVE_GEN_GENERATE_QUIET),
         .cmd_thread(quiet_req_tid), .cmd_ply(quiet_req_ply), .cmd_board(quiet_req_board),
         .cmd_in_check(quiet_req_in_check),
         .cmd_suppress_valid(quiet_req_suppress_valid),
         .cmd_suppress_move(quiet_req_suppress_move),
         .cmd_resp_valid(quiet_resp_valid), .cmd_resp_thread(quiet_resp_tid),
-        .cmd_resp_ply(quiet_resp_ply), .cmd_resp_direct_valid(),
-        .cmd_resp_direct_move(),
+        .cmd_resp_ply(quiet_resp_ply),
         .live_active(lane_active[QUIET_LANE]), .live_thread(lane_tid[QUIET_LANE]),
         .live_ply(lane_ply[QUIET_LANE]),
         .write_valid(write_valid[QUIET_LANE]), .write_move(write_move[QUIET_LANE]),

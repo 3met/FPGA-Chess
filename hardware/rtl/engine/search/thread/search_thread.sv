@@ -37,8 +37,9 @@ module search_thread #(
 
     // Tagged completions broadcast to every thread
     input BoardPipelineResult board,
-    input MoveCommandResult command,
-    input QuietGenerationResult quiet,
+    input MoveValidationResult validation,
+    input MoveGenerationResult noisy,
+    input MoveGenerationResult quiet,
     input MovePopResult pop,
     input TTProbeResult probe,
     input RepetitionResult repetition,
@@ -71,8 +72,8 @@ module search_thread #(
 
     // Match responses by thread, plus ply or epoch for overlapping operations.
     assign events.board = board.valid && board.policy.tid == ID;
-    assign events.direct = command.valid && command.tid == ID && !ctrl.generation_inflight;
-    assign events.generation_done = (command.valid && command.tid == ID && command.ply == ctrl.generation_ply)
+    assign events.direct = validation.valid && validation.tid == ID && validation.ply == ctrl.ply;
+    assign events.generation_done = (noisy.valid && noisy.tid == ID && noisy.ply == ctrl.generation_ply)
         || (quiet.valid && quiet.tid == ID && quiet.ply == ctrl.generation_ply);
     assign events.pop = pop.valid && pop.tid == ID;
     assign events.tt = probe.valid && probe.response.thread_id == ID
@@ -105,7 +106,7 @@ module search_thread #(
         .ctrl, .events, .accepts, .issue, .iteration,
         .root_node(node_control(root_entry)), .root_halfmove_clock(root.board.halfmove_clock),
         .plan(data.nnue_plan), .fold(data.saved_return), .retained_tt(data.tt_response),
-        .board, .command, .pop, .repetition, .evaluation,
+        .board, .validation, .pop, .repetition, .evaluation,
         .next_state, .child_ready, .child_draw, .qsearch
     );
 
@@ -131,7 +132,7 @@ module search_thread #(
     // Wide data and history update independently of the traversal FSM.
     search_thread_writeback writeback (
         .clk, .core_rst_n, .ctrl, .events, .accepts, .issue, .root, .root_data(node_data(root_entry)),
-        .board, .command, .pop, .probe, .repetition, .evaluation, .terminal,
+        .board, .validation, .pop, .probe, .repetition, .evaluation, .terminal,
         .child_ready, .child_draw, .qsearch, .data, .history
     );
 
@@ -142,7 +143,7 @@ module search_thread #(
             assert (ctrl.node.unit_window == (data.node.beta == score_successor(data.node.alpha)));
             if (ctrl.state == SEARCH_STATE_READY && qsearch && ctrl.node.in_check)
                 assert (ctrl.node.stand_pat_done);
-            if (command.valid && command.tid == ID && quiet.valid) assert (quiet.tid != ID);
+            if (noisy.valid && noisy.tid == ID && quiet.valid) assert (quiet.tid != ID);
             if (events.update) assert (ctrl.nnue_plan_pending && ctrl.nnue_plan_inflight);
             if (accepts.fold && !ctrl.return_was_null)
                 assert (data.saved_return.quiet == is_quiet_move(

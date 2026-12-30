@@ -56,7 +56,7 @@ module tb_search_resources;
     search_thread_next_state transitions (
         .ctrl, .events, .accepts, .issue('0), .iteration('0),
         .root_node('0), .root_halfmove_clock('0), .plan, .fold('0), .retained_tt('0),
-        .board, .command('0), .pop, .repetition, .evaluation('0),
+        .board, .validation('0), .pop, .repetition, .evaluation('0),
         .next_state, .child_ready, .child_draw, .qsearch()
     );
 

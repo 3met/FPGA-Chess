@@ -59,20 +59,27 @@ module search_scheduler #(
     output PlyIndex stack_write_parent_ply,
     output SearchStackEntry stack_write_entry,
 
-    // Noisy generation and direct move bypass
-    output logic move_cmd_valid,
-    input logic move_cmd_ready,
-    output MoveGenCommand move_cmd,
-    output ThreadID move_cmd_thread,
-    output PlyIndex move_cmd_ply,
-    output FullBoard move_cmd_board,
-    output logic move_cmd_in_check,
-    output logic move_cmd_suppress_valid,
-    output Move move_cmd_suppress_move,
-    input logic move_cmd_resp_valid,
-    input ThreadID move_cmd_resp_thread,
-    input logic move_cmd_resp_direct_valid,
-    input Move move_cmd_resp_direct_move,
+    // Ordering move validation and direct board bypass
+    output logic validation_req_valid,
+    input logic validation_req_ready,
+    output ThreadID validation_req_tid,
+    output PlyIndex validation_req_ply,
+    output FullBoard validation_req_board,
+    output Move validation_req_move,
+    input logic validation_resp_valid,
+    input ThreadID validation_resp_tid,
+    input logic validation_resp_pseudo_legal,
+    input Move validation_resp_move,
+
+    // Noisy generation
+    output logic move_noisy_cmd_valid,
+    input logic move_noisy_cmd_ready,
+    output ThreadID move_noisy_cmd_thread,
+    output PlyIndex move_noisy_cmd_ply,
+    output FullBoard move_noisy_cmd_board,
+    output logic move_noisy_cmd_in_check,
+    output logic move_noisy_cmd_suppress_valid,
+    output Move move_noisy_cmd_suppress_move,
 
     // Quiet generation
     output logic move_quiet_cmd_valid,
@@ -87,7 +94,6 @@ module search_scheduler #(
     // Per-thread move storage
     output logic move_node_init_valid[THREAD_COUNT],
     output PlyIndex move_node_init_ply[THREAD_COUNT],
-    output logic move_bad_noisy_enable[THREAD_COUNT],
     output logic move_pop_valid_vec[THREAD_COUNT],
     input logic move_pop_ready_vec[THREAD_COUNT],
     output PlyIndex move_pop_ply_vec[THREAD_COUNT],
@@ -164,7 +170,8 @@ module search_scheduler #(
     SearchDispatchCursors search_dispatch;
     logic [THREAD_COUNT-1:0] search_store_mask;
     logic [THREAD_COUNT-1:0] search_board_mask;
-    logic [THREAD_COUNT-1:0] search_move_mask;
+    logic [THREAD_COUNT-1:0] validation_mask;
+    logic [THREAD_COUNT-1:0] search_noisy_mask;
     logic [THREAD_COUNT-1:0] search_quiet_mask;
     logic [THREAD_COUNT-1:0] search_eval_mask;
     logic [THREAD_COUNT-1:0] search_tt_lookup_mask;
@@ -180,14 +187,14 @@ module search_scheduler #(
     ThreadID search_eval_issue_thread;
     ThreadID search_tt_lookup_issue_thread;
     ThreadID search_board_issue_thread;
-    logic search_move_issue_valid;
+    logic search_noisy_issue_valid;
     logic search_quiet_issue_valid;
     logic search_tt_lookup_issue_valid;
     logic search_tt_store_issue_valid;
     logic search_null_issue_valid;
     ThreadID search_board_work_thread;
     ThreadID search_null_issue_thread;
-    ThreadID search_move_issue_thread;
+    ThreadID search_noisy_issue_thread;
     ThreadID search_quiet_issue_thread;
     ThreadID search_tt_store_issue_thread;
     logic move_board_bypass_valid;
@@ -245,7 +252,8 @@ module search_scheduler #(
         for (int idx = 0; idx < THREAD_COUNT; idx++) begin
             search_store_mask[idx] = actions[idx].store;
             search_board_mask[idx] = actions[idx].board;
-            search_move_mask[idx] = actions[idx].move_cmd;
+            validation_mask[idx] = actions[idx].validate;
+            search_noisy_mask[idx] = actions[idx].noisy;
             search_quiet_mask[idx] = actions[idx].quiet;
             search_eval_mask[idx] = actions[idx].evaluate && thread_ctrl[idx].nnue_state_valid;
             search_tt_lookup_mask[idx] = actions[idx].lookup && !tt_transport_pending[idx];
@@ -268,15 +276,15 @@ module search_scheduler #(
 
         move_board_bypass_valid = search_running
             && ((move_pop_resp_valid && move_pop_resp_found)
-                || (move_cmd_resp_valid && move_cmd_resp_direct_valid));
+                || (validation_resp_valid && validation_resp_pseudo_legal));
         // Payload selection uses only registered response ownership. The valid
         // signal above independently controls whether a board request is issued.
         move_board_bypass_pending = (move_pop_response_pending && move_pop_resp_found)
-            || (move_cmd_resp_valid && move_cmd_resp_direct_valid);
+            || (validation_resp_valid && validation_resp_pseudo_legal);
         move_board_bypass_thread = move_pop_response_pending && move_pop_resp_found
-            ? move_pop_resp_thread : move_cmd_resp_thread;
+            ? move_pop_resp_thread : validation_resp_tid;
         move_board_bypass_move = move_pop_response_pending && move_pop_resp_found
-            ? move_pop_resp_move : move_cmd_resp_direct_move;
+            ? move_pop_resp_move : validation_resp_move;
 
         // Response continuations become ordinary ready work on the next cycle;
         // downstream admission never feeds the current response's state write.
@@ -288,8 +296,9 @@ module search_scheduler #(
             && (move_board_bypass_valid
                 || |search_board_mask
                 || search_null_issue_valid);
-        search_move_issue_valid = search_running
-            && |search_move_mask;
+        validation_req_valid = search_running && |validation_mask;
+        search_noisy_issue_valid = search_running
+            && |search_noisy_mask;
         search_quiet_issue_valid = search_running
             && |search_quiet_mask;
         search_eval_issue_valid = search_running
@@ -377,10 +386,17 @@ module search_scheduler #(
         .selected(move_pop_resp_thread), .cursor()
     );
 
-    search_arbiter #(.COUNT(THREAD_COUNT)) move_arbiter (
-        .clk, .clear(!core_rst_n || !search_running), .requests(search_move_mask),
-        .valid(search_move_issue_valid), .ready(move_cmd_ready),
-        .selected(search_move_issue_thread), .cursor(search_dispatch.move)
+    // Validation and generation can select different owners on the same cycle.
+    search_arbiter #(.COUNT(THREAD_COUNT)) validation_arbiter (
+        .clk, .clear(!core_rst_n || !search_running), .requests(validation_mask),
+        .valid(validation_req_valid), .ready(validation_req_ready),
+        .selected(validation_req_tid), .cursor(search_dispatch.validation)
+    );
+
+    search_arbiter #(.COUNT(THREAD_COUNT)) noisy_arbiter (
+        .clk, .clear(!core_rst_n || !search_running), .requests(search_noisy_mask),
+        .valid(search_noisy_issue_valid), .ready(move_noisy_cmd_ready),
+        .selected(search_noisy_issue_thread), .cursor(search_dispatch.noisy)
     );
 
     search_arbiter #(.COUNT(THREAD_COUNT)) quiet_arbiter (
@@ -606,46 +622,27 @@ module search_scheduler #(
         end
     end
 
-    // Move-generation commands.
-    always_comb begin
-        move_cmd_valid = 1'b0;
-        move_cmd = MOVE_GEN_GENERATE_NOISY;
-        // Preselect the entire context before valid decoding so command readiness
-        // does not receive an extra valid-controlled thread, ply, or board mux.
-        move_cmd_thread = search_move_issue_thread;
-        move_cmd_ply = thread_ctrl[search_move_issue_thread].ply;
-        move_cmd_board = search_board[search_move_issue_thread];
-        move_cmd_in_check = thread_ctrl[search_move_issue_thread].node.in_check;
-        move_cmd_suppress_valid = 1'b0;
-        move_cmd_suppress_move = NULL_MOVE;
-        move_quiet_cmd_valid = 1'b0;
-        move_quiet_cmd_thread = search_quiet_issue_thread;
-        move_quiet_cmd_ply = thread_ctrl[search_quiet_issue_thread].ply;
-        move_quiet_cmd_board = search_board[search_quiet_issue_thread];
-        move_quiet_cmd_in_check = thread_ctrl[search_quiet_issue_thread].node.in_check;
-        move_quiet_cmd_suppress_valid = 1'b0;
-        move_quiet_cmd_suppress_move = NULL_MOVE;
-        if (search_move_issue_valid) begin
-            move_cmd_suppress_valid = search_stack_top[search_move_issue_thread].direct_attempted;
-            move_cmd_suppress_move = search_stack_top[search_move_issue_thread].tt_move;
-            move_cmd_valid = 1'b1;
-            if (actions[search_move_issue_thread].direct) begin
-                move_cmd = MOVE_GEN_VALIDATE_DIRECT;
-                move_cmd_suppress_valid = 1'b1;
-                move_cmd_suppress_move = actions[search_move_issue_thread].order_move;
-            end else begin
-                move_cmd = MOVE_GEN_GENERATE_NOISY;
-            end
-        end
+    // Select operands independently of admission so backpressure stays off
+    // the wide board muxes. Only generation needs the suppression metadata.
+    assign validation_req_ply = thread_ctrl[validation_req_tid].ply;
+    assign validation_req_board = search_board[validation_req_tid];
+    assign validation_req_move = actions[validation_req_tid].order_move;
 
-        if (state == CTRL_SEARCH_RUN && search_quiet_issue_valid) begin
-            move_quiet_cmd_valid = 1'b1;
-            move_quiet_cmd_suppress_valid =
-                search_stack_top[search_quiet_issue_thread].direct_attempted;
-            move_quiet_cmd_suppress_move =
-                search_stack_top[search_quiet_issue_thread].tt_move;
-        end
-    end
+    assign move_noisy_cmd_valid = search_noisy_issue_valid;
+    assign move_noisy_cmd_thread = search_noisy_issue_thread;
+    assign move_noisy_cmd_ply = thread_ctrl[search_noisy_issue_thread].ply;
+    assign move_noisy_cmd_board = search_board[search_noisy_issue_thread];
+    assign move_noisy_cmd_in_check = thread_ctrl[search_noisy_issue_thread].node.in_check;
+    assign move_noisy_cmd_suppress_valid = search_stack_top[search_noisy_issue_thread].direct_attempted;
+    assign move_noisy_cmd_suppress_move = search_stack_top[search_noisy_issue_thread].tt_move;
+
+    assign move_quiet_cmd_valid = search_quiet_issue_valid;
+    assign move_quiet_cmd_thread = search_quiet_issue_thread;
+    assign move_quiet_cmd_ply = thread_ctrl[search_quiet_issue_thread].ply;
+    assign move_quiet_cmd_board = search_board[search_quiet_issue_thread];
+    assign move_quiet_cmd_in_check = thread_ctrl[search_quiet_issue_thread].node.in_check;
+    assign move_quiet_cmd_suppress_valid = search_stack_top[search_quiet_issue_thread].direct_attempted;
+    assign move_quiet_cmd_suppress_move = search_stack_top[search_quiet_issue_thread].tt_move;
 
     // Publish one pending quiet-history update independently of pipeline dispatch.
     always_comb begin
@@ -717,7 +714,6 @@ module search_scheduler #(
         // shared controller consumes completed results one per cycle while
         // every reader retains its own result until selected here.
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-            move_bad_noisy_enable[tid] = 1'b0;
             move_node_init_valid[tid] = 1'b0;
             move_node_init_ply[tid] = PlyIndex'(0);
             if (search_running && thread_ctrl[tid].node_init_pending) begin
@@ -735,7 +731,8 @@ module search_scheduler #(
     always_comb begin
         for (int i = 0; i < THREAD_COUNT; i++) begin
             accepts[i].board = search_board_issue_valid && search_board_issue_thread == ThreadID'(i);
-            accepts[i].move_cmd = search_move_issue_valid && move_cmd_ready && search_move_issue_thread == ThreadID'(i);
+            accepts[i].validate = validation_req_valid && validation_req_ready && validation_req_tid == ThreadID'(i);
+            accepts[i].noisy = search_noisy_issue_valid && move_noisy_cmd_ready && search_noisy_issue_thread == ThreadID'(i);
             accepts[i].quiet = search_quiet_issue_valid && move_quiet_cmd_ready && search_quiet_issue_thread == ThreadID'(i);
             accepts[i].pop = move_pop_valid_vec[i] && move_pop_ready_vec[i];
             accepts[i].lookup = search_tt_lookup_issue_valid && tt_lookup_req_ready && search_tt_lookup_issue_thread == ThreadID'(i);

@@ -210,7 +210,8 @@ package search_defs;
     typedef struct packed {
         ThreadID main;
         ThreadID board;
-        ThreadID move;
+        ThreadID validation;
+        ThreadID noisy;
         ThreadID quiet;
         ThreadID eval;
         ThreadID tt_lookup;
@@ -221,15 +222,15 @@ package search_defs;
 
     // Thread requests precede arbitration. An action can wait for a shared resource.
     typedef struct packed {
-        logic board, move_cmd, quiet, pop, lookup, store, evaluate, rfp;
+        logic board, validate, noisy, quiet, pop, lookup, store, evaluate, rfp;
         logic terminal, terminal_no_move, consume_tt, fold, null_move, init_node;
-        logic direct, qsearch;
+        logic qsearch;
         Move order_move;
     } ThreadActions;
 
     // Local acceptance events are independent across resources.
     typedef struct packed {
-        logic board, move_cmd, quiet, pop, lookup, store, evaluate, rfp;
+        logic board, validate, noisy, quiet, pop, lookup, store, evaluate, rfp;
         logic terminal, consume_tt, fold;
     } ThreadAccepts;
 
