@@ -46,22 +46,24 @@ def _format_lifecycle(report: dict) -> str:
             ("quiet_move_blocked", READY_BREAKDOWN_LABELS["quiet_move_blocked"]),
         ]),
         ("tt_wait", "TT probe", None, []),
+        ("tt_consume", "TT response awaiting policy", None, []),
         ("eval_wait", "Evaluation", None, []),
         ("move_wait", "Move generation / validation", "move_wait_breakdown", [
             ("noisy", "Noisy moves"),
             ("quiet", "Quiet moves"),
         ]),
+        ("board_issue", "Board request awaiting issue", None, []),
         ("board_wait", "Board update", None, []),
         ("repetition_wait", "Child preparation", "repetition_wait_breakdown", [
             ("nnue_update", "NNUE child update pending"),
             ("overlap", "NNUE + repetition in flight"),
             ("checker", "Repetition check in flight"),
         ]),
-        ("reverse_wait", "Board reverse update", None, []),
+        ("reverse_wait", "Awaiting board reversal", None, []),
+        ("fold", "Child result awaiting fold", None, []),
         ("terminal_wait", "Terminal scoring", None, []),
         ("store_publish", "TT store request pending", None, []),
         ("done", "Iteration handoff", None, []),
-        ("idle", "Inactive", None, []),
     ]
 
     # Include phases introduced by the RTL even before a custom label is added.

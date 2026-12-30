@@ -41,7 +41,7 @@ module tb_engine_profile;
     typedef SDRAMState ProfileSDRAMState;
     localparam int ENGINE_STATE_COUNT = 2**$bits(ProfileEngineCommandState);
     localparam int CONTROLLER_STATE_COUNT = 2**$bits(SearchControllerState);
-    localparam int THREAD_PHASE_COUNT = 2**$bits(SearchThreadPhase);
+    localparam int THREAD_STATE_COUNT = 2**$bits(SearchThreadState);
     localparam int MOVE_ORDER_STATE_COUNT = 2**$bits(MoveOrderState);
     localparam int ORDINAL_BUCKET_COUNT = 8;
     localparam int GENERATOR_STATE_COUNT = 2**$bits(ProfileGeneratorState);
@@ -141,8 +141,8 @@ module tb_engine_profile;
     wire NodeCountType observed_nodes[THREAD_COUNT];
     wire observed_repetition_pending[THREAD_COUNT];
     for (genvar t = 0; t < THREAD_COUNT; t++) begin : observe_threads
-        assign observed_nodes[t] = dut.controller.threads[t].context_regs.search_thread_nodes;
-        assign observed_repetition_pending[t] = dut.controller.threads[t].context_regs.search_repetition_pending;
+        assign observed_nodes[t] = dut.controller.threads[t].context_regs.writeback.data.nodes;
+        assign observed_repetition_pending[t] = dut.controller.threads[t].context_regs.ctrl.repetition_pending;
     end
 
     // Match the board's startup synchronization while CDC lives in the TT.
@@ -218,7 +218,7 @@ module tb_engine_profile;
     longint unsigned drain_cycles;
     longint unsigned engine_state_cycles[0:ENGINE_STATE_COUNT-1];
     longint unsigned controller_state_cycles[0:CONTROLLER_STATE_COUNT-1];
-    longint unsigned thread_phase_cycles[0:THREAD_COUNT-1][0:THREAD_PHASE_COUNT-1];
+    longint unsigned thread_state_cycles[0:THREAD_COUNT-1][0:THREAD_STATE_COUNT-1];
     longint unsigned thread_ready_nnue_init[0:THREAD_COUNT-1];
     longint unsigned thread_ready_dispatch[0:THREAD_COUNT-1];
     longint unsigned thread_ready_arbitration[0:THREAD_COUNT-1];
@@ -507,10 +507,10 @@ module tb_engine_profile;
                 last_progress_cycle = search_cycles;
             end else if (search_cycles - last_progress_cycle >= 1_000_000) begin
                 for (int tid = 0; tid < THREAD_COUNT; tid++)
-                    $display("Stalled thread %0d: phase=%0d ply=%0d gen=%0d gen_ply=%0d pop=%0d order=%0d",
-                        tid, dut.controller.search_thread_phase[tid], dut.controller.search_ply[tid],
-                        dut.controller.search_generation_inflight[tid],
-                        dut.controller.search_generation_ply[tid], dut.controller.search_move_inflight[tid],
+                    $display("Stalled thread %0d: state=%0d ply=%0d gen=%0d gen_ply=%0d order=%0d",
+                        tid, dut.controller.search_thread_state[tid], dut.controller.thread_ctrl[tid].ply,
+                        dut.controller.thread_ctrl[tid].generation_inflight,
+                        dut.controller.thread_ctrl[tid].generation_ply,
                         dut.controller.search_stack_top[tid].move_order_state);
                 $fatal(1, "search made no node progress for a million cycles at node %0d", last_progress_nodes);
             end
@@ -539,21 +539,16 @@ module tb_engine_profile;
                     && !dut.controller.tt_pipeline.transport.writeback_empty)
                 tt_writeback_probe_queue_overlap_cycles = tt_writeback_probe_queue_overlap_cycles + 1;
 
-            for (int tid = 0; tid < THREAD_COUNT; tid++)
-                if (int'(dut.controller.search_thread_phase[tid]) == int'(SEARCH_PHASE_MOVE_WAIT)
-                        && !dut.controller.search_move_inflight[tid]
-                        && !dut.controller.search_return_valid[tid])
-                    $fatal(1, "move wait without an outstanding operation: thread %0d cycle %0d", tid, search_cycles);
             active_count = 0;
             inflight_count = 0;
             any_ready_move_blocked = 1'b0;
             any_ready_tt_blocked = 1'b0;
             for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-                thread_phase_cycles[tid][int'(dut.controller.search_thread_phase[tid])] =
-                    thread_phase_cycles[tid][int'(dut.controller.search_thread_phase[tid])] + 1;
+                thread_state_cycles[tid][int'(dut.controller.search_thread_state[tid])] =
+                    thread_state_cycles[tid][int'(dut.controller.search_thread_state[tid])] + 1;
                 // Attribute the shared move-wait phase to the ordering class
                 // that issued the generation or bucket-pop operation.
-                if (int'(dut.controller.search_thread_phase[tid]) == int'(SEARCH_PHASE_MOVE_WAIT)) begin
+                if (int'(dut.controller.search_thread_state[tid]) == int'(SEARCH_STATE_MOVE_WAIT)) begin
                     automatic MoveOrderState wait_order_state =
                         dut.controller.search_stack_top[tid].move_order_state;
                     if (wait_order_state == MOVE_ORDER_GENERATE_QUIET
@@ -565,13 +560,13 @@ module tb_engine_profile;
                 // The controller's repetition-wait phase begins while the NNUE
                 // child state is prepared. Separate that work from an accepted,
                 // genuinely in-flight repetition lookup.
-                if (int'(dut.controller.search_thread_phase[tid])
-                        == int'(SEARCH_PHASE_REPETITION_WAIT)) begin
-                    if (dut.controller.nnue_plan_pending[tid]
+                if (int'(dut.controller.search_thread_state[tid])
+                        == int'(SEARCH_STATE_REPETITION_WAIT)) begin
+                    if (dut.controller.thread_ctrl[tid].nnue_plan_pending
                             && observed_repetition_pending[tid])
                         thread_repetition_overlap_wait[tid] =
                             thread_repetition_overlap_wait[tid] + 1;
-                    else if (dut.controller.nnue_plan_pending[tid])
+                    else if (dut.controller.thread_ctrl[tid].nnue_plan_pending)
                         thread_repetition_nnue_wait[tid] =
                             thread_repetition_nnue_wait[tid] + 1;
                     else if (observed_repetition_pending[tid])
@@ -580,7 +575,7 @@ module tb_engine_profile;
                 end
                 // Split the broad READY phase into exclusive causes without
                 // adding profiler state to the synthesizable controller.
-                if (int'(dut.controller.search_thread_phase[tid]) == int'(SEARCH_PHASE_READY)) begin
+                if (int'(dut.controller.search_thread_state[tid]) == int'(SEARCH_STATE_READY)) begin
                     automatic logic dispatched =
                         (dut.controller.scheduler.search_tt_lookup_issue_valid
                             && dut.controller.tt_lookup_req_ready
@@ -629,26 +624,25 @@ module tb_engine_profile;
                         thread_ready_transition[tid] = thread_ready_transition[tid] + 1;
                     end
                 end
-                if (int'(dut.controller.search_thread_phase[tid]) != int'(SEARCH_PHASE_IDLE)
-                        && int'(dut.controller.search_thread_phase[tid])
-                            != int'(SEARCH_PHASE_DONE)) begin
+                // READY also covers setup and cleanup, when the live node may be invalid.
+                if (dut.controller.search_running && dut.controller.search_thread_state[tid] != SEARCH_STATE_DONE) begin
                     active_count++;
                     thread_move_order_cycles[tid][int'(dut.controller.search_stack_top[tid].move_order_state)] =
                         thread_move_order_cycles[tid][int'(dut.controller.search_stack_top[tid].move_order_state)] + 1;
-                    thread_ply_cycles[tid][int'(dut.controller.search_ply[tid])] =
-                        thread_ply_cycles[tid][int'(dut.controller.search_ply[tid])] + 1;
-                    if (dut.controller.search_ply[tid] > depth_max_ply[iteration_depth])
-                        depth_max_ply[iteration_depth] = dut.controller.search_ply[tid];
-                    if (dut.controller.search_ply[tid] > deepest_search_ply)
-                        deepest_search_ply = dut.controller.search_ply[tid];
+                    thread_ply_cycles[tid][int'(dut.controller.thread_ctrl[tid].ply)] =
+                        thread_ply_cycles[tid][int'(dut.controller.thread_ctrl[tid].ply)] + 1;
+                    if (dut.controller.thread_ctrl[tid].ply > depth_max_ply[iteration_depth])
+                        depth_max_ply[iteration_depth] = dut.controller.thread_ctrl[tid].ply;
+                    if (dut.controller.thread_ctrl[tid].ply > deepest_search_ply)
+                        deepest_search_ply = dut.controller.thread_ctrl[tid].ply;
                 end
-                if (dut.controller.search_board_inflight[tid]) inflight_count++;
-                if (dut.controller.search_move_inflight[tid]) inflight_count++;
-                if (int'(dut.controller.search_thread_phase[tid])
-                        == int'(SEARCH_PHASE_EVAL_WAIT)) inflight_count++;
-                if (dut.controller.search_tt_lookup_inflight[tid]) inflight_count++;
-                if (int'(dut.controller.search_thread_phase[tid])
-                        == int'(SEARCH_PHASE_STORE_PUBLISH)) inflight_count++;
+                if (dut.controller.search_thread_state[tid] == SEARCH_STATE_BOARD_WAIT) inflight_count++;
+                if (dut.controller.search_thread_state[tid] == SEARCH_STATE_MOVE_WAIT) inflight_count++;
+                if (int'(dut.controller.search_thread_state[tid])
+                        == int'(SEARCH_STATE_EVAL_WAIT)) inflight_count++;
+                if (dut.controller.search_thread_state[tid] == SEARCH_STATE_TT_WAIT) inflight_count++;
+                if (int'(dut.controller.search_thread_state[tid])
+                        == int'(SEARCH_STATE_STORE_PUBLISH)) inflight_count++;
             end
             active_thread_histogram[active_count] = active_thread_histogram[active_count] + 1;
             if (inflight_count > 5) inflight_count = 5;
@@ -666,7 +660,7 @@ module tb_engine_profile;
                 for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                     if (dut.controller.scheduler.search_return_mask[tid]
                             && dut.controller.return_tid == ThreadID'(tid)
-                            && dut.controller.search_return_was_null[tid]
+                            && dut.controller.thread_ctrl[tid].return_was_null
                             && -dut.controller.search_return_score[tid]
                                 >= dut.controller.search_stack_top[tid].beta)
                         null_cutoffs <= null_cutoffs + 1;
@@ -685,15 +679,15 @@ module tb_engine_profile;
                     // child-window decision's has_legal test for scout attempts.
                     if (dut.controller.board_update_op != BOARD_PUSH_NULL_OP
                             && !dut.controller.actions[dut.controller.scheduler.search_board_issue_thread].qsearch) begin
-                        if (dut.controller.search_pvs_research[dut.controller.scheduler.search_board_issue_thread])
+                        if (dut.controller.thread_ctrl[dut.controller.scheduler.search_board_issue_thread].pvs_research)
                             pvs_researches <= pvs_researches + 1;
                         else if (dut.controller.search_stack_top[dut.controller.scheduler.search_board_issue_thread].has_legal)
                             pvs_scouts <= pvs_scouts + 1;
                     end
-                    if (dut.controller.search_ply[dut.controller.scheduler.search_board_issue_thread] != 0
+                    if (dut.controller.thread_ctrl[dut.controller.scheduler.search_board_issue_thread].ply != 0
                             && dut.controller.search_stack_top[dut.controller.scheduler.search_board_issue_thread].remaining_depth >= 3
                             && dut.controller.search_stack_top[dut.controller.scheduler.search_board_issue_thread].legal_move_count >= 3
-                            && !dut.controller.search_pvs_research[dut.controller.scheduler.search_board_issue_thread])
+                            && !dut.controller.thread_ctrl[dut.controller.scheduler.search_board_issue_thread].pvs_research)
                         lmr_reduced_issues <= lmr_reduced_issues + 1;
                 end
             end
@@ -733,12 +727,12 @@ module tb_engine_profile;
                             legal_ordinal_histogram[legal_bucket] + 1;
                     end else begin
                         automatic FullBoard parent_board = dut.controller.search_board[tid];
-                        automatic Move candidate = dut.controller.search_pending_move[tid];
+                        automatic Move candidate = dut.controller.thread_data[tid].pending_move;
                         automatic Tile mover = parent_board.tiles[candidate.from_pos];
                         illegal_candidates <= illegal_candidates + 1;
                         // Read the unchanged parent at the same tagged completion
                         // as search. Rejected pushes never become thread state.
-                        if (dut.controller.search_board_in_check[tid])
+                        if (dut.controller.thread_ctrl[tid].node.in_check)
                             illegal_failed_evasion <= illegal_failed_evasion + 1;
                         else if (mover.piece_type == KING)
                             illegal_king_destination <= illegal_king_destination + 1;
@@ -805,8 +799,8 @@ module tb_engine_profile;
                 end
             end
             for (int tid = 0; tid < THREAD_COUNT; tid++)
-                if (dut.controller.search_generation_inflight[tid]
-                        && dut.controller.search_ply[tid] != dut.controller.search_generation_ply[tid])
+                if (dut.controller.thread_ctrl[tid].generation_inflight
+                        && dut.controller.thread_ctrl[tid].ply != dut.controller.thread_ctrl[tid].generation_ply)
                     generation_child_overlap_cycles++;
 
             // Bucket pops are pipelined and may accept a new request on the
@@ -1165,17 +1159,17 @@ module tb_engine_profile;
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             emit($sformatf("threads.%0d.nodes", tid), observed_nodes[tid]);
             begin
-                automatic SearchThreadPhase sample;
-                automatic bit valid[THREAD_PHASE_COUNT] = '{default:0};
+                automatic SearchThreadState sample;
+                automatic bit valid[THREAD_STATE_COUNT] = '{default:0};
                 sample = sample.first();
                 for (int member = 0; member < sample.num(); member++) begin
                     automatic string label = sample.name();
                     valid[int'(sample)] = 1'b1;
-                    emit($sformatf("threads.%0d.phases.%s", tid, label.substr(13, label.len()-1).tolower()), thread_phase_cycles[tid][int'(sample)]);
+                    emit($sformatf("threads.%0d.phases.%s", tid, label.substr(13, label.len()-1).tolower()), thread_state_cycles[tid][int'(sample)]);
                     sample = sample.next();
                 end
-                for (int encoding = 0; encoding < THREAD_PHASE_COUNT; encoding++)
-                    if (!valid[encoding] && thread_phase_cycles[tid][encoding] != 0)
+                for (int encoding = 0; encoding < THREAD_STATE_COUNT; encoding++)
+                    if (!valid[encoding] && thread_state_cycles[tid][encoding] != 0)
                         $fatal(1, "Invalid enum encoding in threads.thread.phases histogram");
             end
             emit($sformatf("threads.%0d.ready.nnue_init", tid), thread_ready_nnue_init[tid]);

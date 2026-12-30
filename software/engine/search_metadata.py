@@ -1,7 +1,6 @@
 """Stable host-facing names for synthesized search instrumentation."""
 
-SEARCH_THREAD_PHASES = (
-    "idle",
+SEARCH_STAT_PHASES = (
     "ready",
     "tt_wait",
     "eval_wait",
@@ -13,6 +12,3 @@ SEARCH_THREAD_PHASES = (
     "terminal_wait",
     "done",
 )
-
-# The runtime debug counters omit the inactive phase.
-SEARCH_STAT_PHASES = SEARCH_THREAD_PHASES[1:]

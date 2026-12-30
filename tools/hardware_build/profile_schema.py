@@ -1,12 +1,14 @@
 """Names and labels for the profiler's stable metric schema."""
 
 THREAD_PHASE_LABELS = {
-    "idle": "Inactive",
     "ready": "Runnable",
     "tt_wait": "TT probe in flight",
+    "tt_consume": "TT response awaiting policy",
     "eval_wait": "Evaluation in flight",
+    "board_issue": "Board request awaiting issue",
     "board_wait": "Board update in flight",
-    "reverse_wait": "Reverse update in flight",
+    "reverse_wait": "Awaiting board reversal",
+    "fold": "Child result awaiting fold",
     "repetition_wait": "Child preparation/repetition wait",
     "store_publish": "TT store request pending",
     "terminal_wait": "Terminal scoring",

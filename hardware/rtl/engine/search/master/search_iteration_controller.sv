@@ -16,7 +16,7 @@ module search_iteration_controller #(
     input AspirationDelta search_thread_aspiration_delta[0:THREAD_COUNT-1],
     input logic search_thread_aspiration_active[0:THREAD_COUNT-1],
     input EvalScore search_return_score[0:THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
+    input SearchThreadState search_thread_state[0:THREAD_COUNT-1],
     input logic soft_limit_reached,
     input logic time_management_done,
     input logic search_live,
@@ -116,9 +116,9 @@ module search_iteration_controller #(
         // A stopped primary may have finished before normal publication arbitration.
         if (interrupt_search) begin
             iteration.tid = '0;
-            iteration.publish = search_thread_phase[0] == SEARCH_PHASE_DONE && !failed_window(ThreadID'(0));
+            iteration.publish = search_thread_state[0] == SEARCH_STATE_DONE && !failed_window(ThreadID'(0));
         end else if (busy && search_live) begin
-            if (search_thread_phase[selected] == SEARCH_PHASE_TIME_CHECK) begin
+            if (search_thread_state[selected] == SEARCH_STATE_TIME_CHECK) begin
                 iteration.timeout = soft_limit_reached;
                 iteration.restart = !iteration.timeout;
             end else begin
@@ -128,8 +128,8 @@ module search_iteration_controller #(
                 iteration.restart = retry || (!at_limit && !primary_clock);
             end
         end
-        iteration.start_timer = search_live && search_thread_phase[0] == SEARCH_PHASE_TIME_SCALE;
-        iteration.timer_done = search_live && search_thread_phase[0] == SEARCH_PHASE_TIME_SCALE_WAIT
+        iteration.start_timer = search_live && search_thread_state[0] == SEARCH_STATE_TIME_SCALE;
+        iteration.timer_done = search_live && search_thread_state[0] == SEARCH_STATE_TIME_SCALE_WAIT
             && time_management_done;
     end
 

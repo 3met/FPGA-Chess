@@ -125,10 +125,10 @@
             $display("timeout %s state=%0d active=%0d tt_clear_busy=%b move_init_busy=%b", label, dut.state,
                 dut.search_active_thread_count, dut.tt_clear_busy, dut.move_init_busy);
             for (int tid = 0; tid < THREAD_COUNT; tid++)
-                $display("tid=%0d phase=%0d ply=%0d order=%0d gen=%0b cache_valid=%0b cache_ply=%0d mem_phase=%0d stage=%0b load=%0b",
-                    tid, dut.search_thread_phase[tid], dut.search_ply[tid],
+                $display("tid=%0d state=%0d ply=%0d order=%0d gen=%0b cache_valid=%0b cache_ply=%0d mem_phase=%0d stage=%0b load=%0b",
+                    tid, dut.search_thread_state[tid], dut.thread_ctrl[tid].ply,
                     dut.search_stack_top[tid].move_order_state,
-                    dut.search_generation_inflight[tid],
+                    dut.thread_ctrl[tid].generation_inflight,
                     dut.move_generation_pipeline.reader.cache_valid[tid],
                     dut.move_generation_pipeline.reader.cache_ply[tid],
                     dut.move_generation_pipeline.reader.cache_state[tid].phase,
@@ -147,8 +147,8 @@
         hold_request_until_ready(request, "new game");
         check(!resp.error, "new game response has no error");
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-            nnue_metadata_clear &= !dut.nnue_plan_pending[tid];
-            nnue_metadata_clear &= !dut.nnue_state_valid[tid];
+            nnue_metadata_clear &= !dut.thread_ctrl[tid].nnue_plan_pending;
+            nnue_metadata_clear &= !dut.thread_ctrl[tid].nnue_state_valid;
         end
         check(nnue_metadata_clear, "new game leaves NNUE invalid until search");
         check(dut.nnue_pipeline.update_pipeline_empty && dut.nnue_pipeline.eval_ready,

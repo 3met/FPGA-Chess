@@ -5,6 +5,7 @@ import chess_helpers::*;
 import board_defs::*;
 import engine_defs::*;
 import search_defs::*;
+import thread_defs::*;
 import move_generation_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
@@ -29,18 +30,11 @@ module search_scheduler #(
 
     // Thread requests and live positions
     input ThreadActions actions[THREAD_COUNT],
-    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
-    input PlyIndex search_ply[0:THREAD_COUNT-1],
+    input ThreadSearchState thread_ctrl[THREAD_COUNT],
+    input ThreadWorkingData thread_data[THREAD_COUNT],
+    input HistoryUpdate thread_history[THREAD_COUNT],
     input SearchStackEntry search_stack_top[0:THREAD_COUNT-1],
     input FullBoard search_board[0:THREAD_COUNT-1],
-    input logic search_board_in_check[0:THREAD_COUNT-1],
-    input ZobristKey search_zobrist_key[0:THREAD_COUNT-1],
-    input PstEvalPair search_pst_eval[0:THREAD_COUNT-1],
-    input PieceCount search_piece_count[0:THREAD_COUNT-1],
-    input Move search_pending_move[0:THREAD_COUNT-1],
-    input MoveBucketIndex search_pending_move_bucket[0:THREAD_COUNT-1],
-    input logic search_pvs_research[0:THREAD_COUNT-1],
-    input EvalScore search_return_score[0:THREAD_COUNT-1],
     output ThreadAccepts accepts[THREAD_COUNT],
     output ThreadID return_tid,
 
@@ -59,8 +53,6 @@ module search_scheduler #(
 
     // Board policy and stack write
     input ThreadID search_board_tag_pipe[0:BOARD_UPDATE_PIPELINE_STAGE_CNT-1],
-    input logic search_tt_validation_pending[0:THREAD_COUNT-1],
-    input NnueSlot nnue_cached_reverses[THREAD_COUNT],
     output BoardDepthContext depth_ctx,
     output BoardWindowContext window_ctx,
     output BoardCommitContext commit_ctx,
@@ -93,7 +85,6 @@ module search_scheduler #(
     output Move move_quiet_cmd_suppress_move,
 
     // Per-thread move storage
-    input logic search_node_init_pending[THREAD_COUNT],
     output logic move_node_init_valid[THREAD_COUNT],
     output PlyIndex move_node_init_ply[THREAD_COUNT],
     output logic move_bad_noisy_enable[THREAD_COUNT],
@@ -114,17 +105,6 @@ module search_scheduler #(
     output Move move_pop_resp_move,
     output MoveBucketIndex move_pop_resp_bucket,
 
-    // Pending history updates
-    input logic history_update_pending[0:THREAD_COUNT-1],
-    input Color history_update_pending_color[0:THREAD_COUNT-1],
-    input Position history_update_pending_from[0:THREAD_COUNT-1],
-    input Position history_update_pending_to[0:THREAD_COUNT-1],
-    input PlyIndex history_update_pending_depth[0:THREAD_COUNT-1],
-    input logic [11:0] history_update_pending_failed0[0:THREAD_COUNT-1],
-    input logic [11:0] history_update_pending_failed1[0:THREAD_COUNT-1],
-    input logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1],
-    input logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1],
-
     // Selected history update
     output logic move_history_update_valid,
     output ThreadID move_history_update_thread,
@@ -138,9 +118,6 @@ module search_scheduler #(
     output logic [1:0] move_history_update_failed_count,
 
     // NNUE updates and board completion bypass
-    input logic nnue_plan_pending[0:THREAD_COUNT-1],
-    input logic nnue_plan_inflight[0:THREAD_COUNT-1],
-    input SearchNnuePlan nnue_plan[0:THREAD_COUNT-1],
     input logic board_complete,
     input logic board_refresh,
     input ThreadID board_result_tid,
@@ -150,7 +127,6 @@ module search_scheduler #(
     input logic nnue_update_req_ready,
 
     // NNUE evaluation
-    input logic nnue_state_valid[0:THREAD_COUNT-1],
     output logic nnue_eval_req_valid,
     input logic nnue_eval_req_ready,
     output NnueEvalRequest nnue_eval_req,
@@ -169,11 +145,6 @@ module search_scheduler #(
     output TTStoreRequest tt_store_req,
 
     // TT response consumption and policy
-    input TTLookupResponse search_tt_response[0:THREAD_COUNT-1],
-    input logic search_tt_validation_passed[0:THREAD_COUNT-1],
-    input logic search_tt_validation_forced[0:THREAD_COUNT-1],
-    input logic search_tt_history_required[0:THREAD_COUNT-1],
-    input logic search_repetition_seen_before[0:THREAD_COUNT-1],
     output logic tt_consume_valid,
     output ThreadID tt_consume_tid,
     output TTLookupResponse tt_consume_resp,
@@ -183,9 +154,6 @@ module search_scheduler #(
 
     // Evaluation and terminal policy
     input ThreadID nnue_eval_resp_tid,
-    input logic search_eval_is_stand_pat[0:THREAD_COUNT-1],
-    input logic search_eval_is_rfp[0:THREAD_COUNT-1],
-    input logic search_eval_is_futility[0:THREAD_COUNT-1],
     output EvalPolicyContext eval_ctx,
     output ThreadID terminal_req_tid,
     output logic terminal_no_move,
@@ -279,7 +247,7 @@ module search_scheduler #(
             search_board_mask[idx] = actions[idx].board;
             search_move_mask[idx] = actions[idx].move_cmd;
             search_quiet_mask[idx] = actions[idx].quiet;
-            search_eval_mask[idx] = actions[idx].evaluate && nnue_state_valid[idx];
+            search_eval_mask[idx] = actions[idx].evaluate && thread_ctrl[idx].nnue_state_valid;
             search_tt_lookup_mask[idx] = actions[idx].lookup && !tt_transport_pending[idx];
             search_return_mask[idx] = actions[idx].fold;
             search_tt_response_mask[idx] = actions[idx].consume_tt;
@@ -296,7 +264,7 @@ module search_scheduler #(
         // routing separate from score/window decisions breaks the bypass path
         // through TT classification into the board and move schedulers.
         tt_consume_valid = search_running && |search_tt_response_mask;
-        tt_consume_resp = search_tt_response[tt_consume_tid];
+        tt_consume_resp = thread_data[tt_consume_tid].tt_response;
 
         move_board_bypass_valid = search_running
             && ((move_pop_resp_valid && move_pop_resp_found)
@@ -353,7 +321,7 @@ module search_scheduler #(
         tt_noncolliding_lookup_mask = '0;
         for (int tid = 0; tid < THREAD_COUNT; tid++)
             tt_noncolliding_lookup_mask[tid] = search_tt_lookup_mask[tid]
-                && search_zobrist_key[tid][$bits(ZobristKey)-1] != tt_store_bank;
+                && thread_data[tid].zobrist_key[$bits(ZobristKey)-1] != tt_store_bank;
     end
 
     SearchThreadMask probe_choices, terminal_choices;
@@ -472,10 +440,10 @@ module search_scheduler #(
 
     assign nnue_eval_req = '{
         thread_id: nnue_eval_thread,
-        slot: NnueSlot'(search_ply[nnue_eval_thread]),
+        slot: NnueSlot'(thread_ctrl[nnue_eval_thread].ply),
         turn: search_board[nnue_eval_thread].turn,
-        piece_count: search_piece_count[nnue_eval_thread],
-        pst: search_pst_eval[nnue_eval_thread]
+        piece_count: thread_data[nnue_eval_thread].piece_count,
+        pst: thread_data[nnue_eval_thread].pst_eval
     };
 
     // A plan owns the encoder through its final feature. Exclude that owner
@@ -485,7 +453,7 @@ module search_scheduler #(
     logic plan_start;
     always_comb begin
         for (int tid = 0; tid < THREAD_COUNT; tid++)
-            plan_choices[tid] = nnue_plan_pending[tid] && !nnue_plan_inflight[tid]
+            plan_choices[tid] = thread_ctrl[tid].nnue_plan_pending && !thread_ctrl[tid].nnue_plan_inflight
                 && (!nnue_update_req_valid || nnue_update_req_tid != ThreadID'(tid));
 
         // A fresh board result may bypass only into an idle encoder. The
@@ -510,7 +478,7 @@ module search_scheduler #(
         end else if (nnue_update_req_valid && nnue_update_req_ready)
             nnue_update_req_valid <= 1'b0;
     end
-    assign nnue_update_req = nnue_plan[nnue_update_req_tid];
+    assign nnue_update_req = thread_data[nnue_update_req_tid].nnue_plan;
 
     // Read the live owner of each board stage after its tag register. This
     // includes the move and bucket saved on the edge of a bypassed push.
@@ -521,29 +489,29 @@ module search_scheduler #(
         depth_ctx = '{
             depth: search_stack_top[depth_tid].remaining_depth,
             legal_move_count: search_stack_top[depth_tid].legal_move_count,
-            ply: search_ply[depth_tid],
-            research: search_pvs_research[depth_tid],
-            bucket: search_pending_move_bucket[depth_tid]
+            ply: thread_ctrl[depth_tid].ply,
+            research: thread_ctrl[depth_tid].pvs_research,
+            bucket: thread_data[depth_tid].pending_move_bucket
         };
         window_ctx = '{
             node: search_stack_top[window_tid],
             board: search_board[window_tid],
-            candidate: search_pending_move[window_tid],
-            ply: search_ply[window_tid],
-            in_check: search_board_in_check[window_tid],
-            research: search_pvs_research[window_tid],
-            return_score: search_return_score[window_tid]
+            candidate: thread_data[window_tid].pending_move,
+            ply: thread_ctrl[window_tid].ply,
+            in_check: thread_ctrl[window_tid].node.in_check,
+            research: thread_ctrl[window_tid].pvs_research,
+            return_score: thread_data[window_tid].return_score
         };
         commit_ctx = '{
             node: search_stack_top[commit_tid],
             board: search_board[commit_tid],
-            candidate: search_pending_move[commit_tid],
-            research: search_pvs_research[commit_tid],
-            validation_pending: search_tt_validation_pending[commit_tid],
-            cached_reverses: nnue_cached_reverses[commit_tid]
+            candidate: thread_data[commit_tid].pending_move,
+            research: thread_ctrl[commit_tid].pvs_research,
+            validation_pending: thread_ctrl[commit_tid].tt_validation_pending,
+            cached_reverses: thread_data[commit_tid].nnue_cached_reverses
         };
     end
-    assign stack_write_parent_ply = search_ply[board_result_tid];
+    assign stack_write_parent_ply = thread_ctrl[board_result_tid].ply;
     assign stack_write_entry = search_stack_top[board_result_tid];
 
     // Assemble policy inputs directly from the live fields so updates are
@@ -553,17 +521,17 @@ module search_scheduler #(
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             tt_context[tid] = '{
                 depth: search_stack_top[tid].remaining_depth,
-                ply: search_ply[tid],
+                ply: thread_ctrl[tid].ply,
                 halfmove_clock: search_board[tid].halfmove_clock,
                 alpha: search_stack_top[tid].alpha,
                 beta: search_stack_top[tid].beta,
                 zero_window: search_stack_top[tid].zero_window_node,
                 entered_by_null: search_stack_top[tid].entered_by_null,
-                in_check: search_board_in_check[tid],
-                seen_before: search_repetition_seen_before[tid],
-                validation_forced: search_tt_validation_forced[tid],
-                history_required: search_tt_history_required[tid],
-                validation_passed: search_tt_validation_passed[tid]
+                in_check: thread_ctrl[tid].node.in_check,
+                seen_before: thread_ctrl[tid].repetition_seen_before,
+                validation_forced: thread_ctrl[tid].tt_validation_forced,
+                history_required: thread_ctrl[tid].tt_history_required,
+                validation_passed: thread_ctrl[tid].tt_validation_passed
             };
         end
     end
@@ -577,16 +545,16 @@ module search_scheduler #(
         depth: search_stack_top[nnue_eval_resp_tid].remaining_depth,
         alpha: search_stack_top[nnue_eval_resp_tid].alpha,
         beta: search_stack_top[nnue_eval_resp_tid].beta,
-        stand_pat: search_eval_is_stand_pat[nnue_eval_resp_tid],
-        rfp: search_eval_is_rfp[nnue_eval_resp_tid],
-        futility: search_eval_is_futility[nnue_eval_resp_tid]
+        stand_pat: thread_ctrl[nnue_eval_resp_tid].eval_is_stand_pat,
+        rfp: thread_ctrl[nnue_eval_resp_tid].eval_is_rfp,
+        futility: thread_ctrl[nnue_eval_resp_tid].eval_is_futility
     };
     assign terminal_req_ctx = '{
-        ply: search_ply[terminal_req_tid],
+        ply: thread_ctrl[terminal_req_tid].ply,
         best_score: search_stack_top[terminal_req_tid].best_score,
         has_legal: search_stack_top[terminal_req_tid].has_legal,
         qsearch: actions[terminal_req_tid].qsearch,
-        in_check: search_board_in_check[terminal_req_tid]
+        in_check: thread_ctrl[terminal_req_tid].node.in_check
     };
 
     // Board operations use the selected context without reading pipeline readiness.
@@ -606,14 +574,14 @@ module search_scheduler #(
         // wide payloads from that stable ownership, outside live admission.
         if (is_search_operation(active_req.operation)) begin
             board_update_in = search_board[search_board_issue_thread];
-            board_update_zobrist_in = search_zobrist_key[search_board_issue_thread];
-            board_update_pst_in = search_pst_eval[search_board_issue_thread];
-            board_update_piece_count_in = search_piece_count[search_board_issue_thread];
-            board_update_ply = search_ply[search_board_issue_thread];
+            board_update_zobrist_in = thread_data[search_board_issue_thread].zobrist_key;
+            board_update_pst_in = thread_data[search_board_issue_thread].pst_eval;
+            board_update_piece_count_in = thread_data[search_board_issue_thread].piece_count;
+            board_update_ply = thread_ctrl[search_board_issue_thread].ply;
             board_update_move = move_board_bypass_pending
                 ? move_board_bypass_move
                 : |search_board_mask
-                ? search_pending_move[search_board_work_thread] : NULL_MOVE;
+                ? thread_data[search_board_work_thread].pending_move : NULL_MOVE;
         end else if (active_req.operation == ENGINE_CTRL_NEW_GAME) begin
             board_update_move = setup_req_comb.move;
             board_update_set_data = setup_req_comb.board_wr_data;
@@ -633,7 +601,7 @@ module search_scheduler #(
                 : search_board_issue_is_null
                 ? BOARD_PUSH_NULL_OP
                 : !move_board_bypass_valid
-                    && search_thread_phase[search_board_issue_thread] == SEARCH_PHASE_REVERSE_WAIT
+                    && thread_ctrl[search_board_issue_thread].state == SEARCH_STATE_REVERSE_WAIT
                 ? BOARD_REVERSE_MOVE_OP : BOARD_PUSH_MOVE_OP;
         end
     end
@@ -645,16 +613,16 @@ module search_scheduler #(
         // Preselect the entire context before valid decoding so command readiness
         // does not receive an extra valid-controlled thread, ply, or board mux.
         move_cmd_thread = search_move_issue_thread;
-        move_cmd_ply = search_ply[search_move_issue_thread];
+        move_cmd_ply = thread_ctrl[search_move_issue_thread].ply;
         move_cmd_board = search_board[search_move_issue_thread];
-        move_cmd_in_check = search_board_in_check[search_move_issue_thread];
+        move_cmd_in_check = thread_ctrl[search_move_issue_thread].node.in_check;
         move_cmd_suppress_valid = 1'b0;
         move_cmd_suppress_move = NULL_MOVE;
         move_quiet_cmd_valid = 1'b0;
         move_quiet_cmd_thread = search_quiet_issue_thread;
-        move_quiet_cmd_ply = search_ply[search_quiet_issue_thread];
+        move_quiet_cmd_ply = thread_ctrl[search_quiet_issue_thread].ply;
         move_quiet_cmd_board = search_board[search_quiet_issue_thread];
-        move_quiet_cmd_in_check = search_board_in_check[search_quiet_issue_thread];
+        move_quiet_cmd_in_check = thread_ctrl[search_quiet_issue_thread].node.in_check;
         move_quiet_cmd_suppress_valid = 1'b0;
         move_quiet_cmd_suppress_move = NULL_MOVE;
         if (search_move_issue_valid) begin
@@ -692,17 +660,17 @@ module search_scheduler #(
         move_history_update_failed2 = 12'd0;
         move_history_update_failed_count = 2'd0;
         for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-            if (!move_history_update_valid && history_update_pending[idx]) begin
+            if (!move_history_update_valid && thread_history[idx].pending) begin
                 move_history_update_valid = 1'b1;
                 move_history_update_thread = ThreadID'(idx);
-                move_history_update_color = history_update_pending_color[idx];
-                move_history_update_from = history_update_pending_from[idx];
-                move_history_update_to = history_update_pending_to[idx];
-                move_history_update_depth = history_update_pending_depth[idx];
-                move_history_update_failed0 = history_update_pending_failed0[idx];
-                move_history_update_failed1 = history_update_pending_failed1[idx];
-                move_history_update_failed2 = history_update_pending_failed2[idx];
-                move_history_update_failed_count = history_update_pending_failed_count[idx];
+                move_history_update_color = thread_history[idx].color;
+                move_history_update_from = thread_history[idx].from_pos;
+                move_history_update_to = thread_history[idx].to_pos;
+                move_history_update_depth = thread_history[idx].depth;
+                move_history_update_failed0 = thread_history[idx].failed0;
+                move_history_update_failed1 = thread_history[idx].failed1;
+                move_history_update_failed2 = thread_history[idx].failed2;
+                move_history_update_failed_count = thread_history[idx].failed_count;
             end
         end
     end
@@ -712,11 +680,11 @@ module search_scheduler #(
         tt_lookup_req_valid = search_tt_lookup_issue_valid;
         tt_lookup_req = TTLookupRequest'('0);
         tt_lookup_req.thread_id = (state == CTRL_SEARCH_RUN) ? search_tt_lookup_issue_thread : ThreadID'(0);
-        tt_lookup_req.zobrist_key = search_zobrist_key[tt_lookup_req.thread_id];
+        tt_lookup_req.zobrist_key = thread_data[tt_lookup_req.thread_id].zobrist_key;
         tt_lookup_req.depth = search_remaining_depth(tt_lookup_req.thread_id);
         tt_lookup_req.alpha = search_stack_top[tt_lookup_req.thread_id].alpha;
         tt_lookup_req.beta = search_stack_top[tt_lookup_req.thread_id].beta;
-        tt_lookup_req.ply = search_ply[tt_lookup_req.thread_id];
+        tt_lookup_req.ply = thread_ctrl[tt_lookup_req.thread_id].ply;
     end
 
     // Decode each local store before arbitration selects its payload, keeping
@@ -725,11 +693,11 @@ module search_scheduler #(
         TTStoreRequest local_stores[THREAD_COUNT];
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             local_stores[tid] = TTStoreRequest'('0);
-            local_stores[tid].zobrist_key = search_zobrist_key[tid];
+            local_stores[tid].zobrist_key = thread_data[tid].zobrist_key;
             local_stores[tid].depth = search_remaining_depth(tid);
-            local_stores[tid].score = search_return_score[tid];
+            local_stores[tid].score = thread_data[tid].return_score;
             local_stores[tid].bound_type = tt_bound_for_score(
-                search_return_score[tid], search_original_alpha(tid),
+                thread_data[tid].return_score, search_original_alpha(tid),
                 search_stack_top[tid].beta);
             local_stores[tid].best_move = search_stack_top[tid].best_move;
             // Underpromotions cannot be represented by the external TT entry.
@@ -737,7 +705,7 @@ module search_scheduler #(
                     && local_stores[tid].best_move.promo_piece != PROMO_QUEEN)
                 local_stores[tid].best_move = NULL_MOVE;
             local_stores[tid].age = tt_age;
-            local_stores[tid].ply = search_ply[tid];
+            local_stores[tid].ply = thread_ctrl[tid].ply;
         end
         tt_store_req_valid = search_tt_store_issue_valid;
         tt_store_req = local_stores[search_tt_store_issue_thread];
@@ -752,12 +720,12 @@ module search_scheduler #(
             move_bad_noisy_enable[tid] = 1'b0;
             move_node_init_valid[tid] = 1'b0;
             move_node_init_ply[tid] = PlyIndex'(0);
-            if (search_running && search_node_init_pending[tid]) begin
+            if (search_running && thread_ctrl[tid].node_init_pending) begin
                 move_node_init_valid[tid] = 1'b1;
-                move_node_init_ply[tid] = search_ply[tid];
+                move_node_init_ply[tid] = thread_ctrl[tid].ply;
             end
             move_pop_valid_vec[tid] = search_running && actions[tid].pop;
-            move_pop_ply_vec[tid] = search_ply[tid];
+            move_pop_ply_vec[tid] = thread_ctrl[tid].ply;
             move_pop_resp_ready_vec[tid] = move_pop_resp_valid
                 && move_pop_resp_thread == ThreadID'(tid);
         end

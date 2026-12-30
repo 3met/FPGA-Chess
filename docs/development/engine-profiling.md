@@ -101,7 +101,7 @@ PVS scout and re-search counters measure issued real main-search move pushes, ex
 
 Search heuristic counters include null-move probes issued and null returns that cause a beta cutoff. Missing counters are shown as unrecorded rather than zero.
 
-Per-depth measurements follow the primary thread; helpers may be searching another depth. Thread lifecycle phases partition the search duration. Indented rows partition their parent phase but still express percentages of the full search duration, so do not add them to parent totals. Control and dispatch include initialization, transitions, and request waits. Stall categories can overlap unless labeled exclusive.
+Per-depth measurements follow the primary thread; helpers may be searching another depth. Thread lifecycle phases partition the search duration. Simulation reports board issue, TT consumption and child folding separately. The hardware debug counters include these cycles in board wait, TT wait and move wait respectively. Indented rows partition their parent phase but still express percentages of the full search duration, so do not add them to parent totals. Control and dispatch include initialization, transitions, and request waits. Stall categories can overlap unless labeled exclusive.
 
 ### TT and Memory
 

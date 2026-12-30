@@ -2,6 +2,7 @@
 import chess_defs::*;
 import engine_types::*;
 import search_defs::*;
+import thread_defs::*;
 
 // Exercise a non-power-of-two pool with two competing helpers and a primary.
 module tb_search_resources;
@@ -23,23 +24,40 @@ module tb_search_resources;
     bit on_repetition, on_update, repetition_done, plan_pending, validation;
     bit draw_now, draw_saved;
     SearchNnuePlan plan;
-    SearchThreadPhase phase;
+    ThreadSearchState ctrl, next_state;
+    ThreadEvents events;
+    ThreadAccepts accepts;
+    MovePopResult pop;
+    BoardPipelineResult board;
+    SearchThreadState current;
+    bit on_pop, on_board, on_tt;
+    RepetitionResult repetition;
     logic child_ready, child_draw;
 
     // Isolate the two asynchronous child dependencies from the full datapaths.
+    always_comb begin
+        ctrl = '0;
+        ctrl.state = current;
+        ctrl.repetition_done = repetition_done;
+        ctrl.repetition_draw = draw_saved;
+        ctrl.tt_validation_pending = validation;
+        ctrl.nnue_plan_pending = plan_pending;
+        events = '0;
+        events.pop = on_pop;
+        events.board = on_board;
+        events.tt = on_tt;
+        events.running = 1'b1;
+        events.repetition = on_repetition;
+        events.update = on_update;
+        repetition = '0;
+        repetition.is_draw = draw_now;
+    end
+
     search_thread_next_state transitions (
-        .state(CTRL_SEARCH_RUN), .search_running(1'b1), .search_thread_phase(SEARCH_PHASE_REPETITION_WAIT),
-        .search_repetition_done(repetition_done), .search_repetition_draw(draw_saved),
-        .search_tt_validation_pending(validation), .nnue_plan_pending(plan_pending), .nnue_plan(plan),
-        .on_repetition, .on_update, .repetition_resp_is_draw(draw_now), .repetition_resp_previous_count('0),
-        .search_board('0), .search_board_in_check('0), .search_stack_top('0), .search_ply('0),
-        .search_return_was_null('0), .search_eval_is_futility('0),
-        .move_cmd(move_generation_defs::MOVE_GEN_GENERATE_NOISY), .move_cmd_resp_direct_valid('0),
-        .move_pop_resp_found('0), .board_result('0),
-        .saved_return('0), .tt_policy('0), .eval_policy('0), .terminal_no_move('0),
-        .iteration('0), .accepts('0), .root_start('0), .restart('0), .on_board('0), .on_eval('0),
-        .on_direct('0), .on_pop('0), .on_terminal('0),
-        .phase_d(phase), .child_ready, .child_draw, .qsearch()
+        .ctrl, .events, .accepts, .issue('0), .iteration('0),
+        .root_node('0), .root_halfmove_clock('0), .plan, .fold('0), .retained_tt('0),
+        .board, .command('0), .pop, .repetition, .evaluation('0),
+        .next_state, .child_ready, .child_draw, .qsearch()
     );
 
     // Advance only after the input payload has settled.
@@ -56,37 +74,99 @@ module tb_search_resources;
         return node;
     endfunction
 
+    // Every bit must survive splitting the live registers and restoring shared formats.
+    task automatic check_context_views();
+        SearchStackEntry node;
+        FullBoard board;
+        for (int i = 0; i < $bits(node); i++) begin
+            node = SearchStackEntry'(1) << i;
+            check(stack_entry(node_control(node), node_data(node)) === node, "node round trip");
+        end
+        for (int i = 0; i < $bits(board); i++) begin
+            board = FullBoard'(1) << i;
+            check(full_board(board_data(board), board.halfmove_clock) === board, "board round trip");
+        end
+    endtask
+
     initial begin
+        check_context_views();
+        accepts = '0;
+        pop = '0;
+        board = '0;
+        current = SEARCH_STATE_REPETITION_WAIT;
         plan = '0;
         plan.real_move = 1;
         plan_pending = 1;
         on_update = 1;
         #1;
-        check(!child_ready && phase == SEARCH_PHASE_REPETITION_WAIT, "NNUE first waits for history");
+        check(!child_ready && next_state.state == SEARCH_STATE_REPETITION_WAIT, "NNUE first waits for history");
         on_update = 0;
         plan_pending = 0;
         on_repetition = 1;
         #1;
-        check(child_ready && phase == SEARCH_PHASE_READY, "history completes a prepared child");
+        check(child_ready && next_state.state == SEARCH_STATE_READY, "history completes a prepared child");
         plan_pending = 1;
         draw_now = 1;
         #1;
-        check(!child_ready && phase == SEARCH_PHASE_REPETITION_WAIT, "draw waits for NNUE");
+        check(!child_ready && next_state.state == SEARCH_STATE_REPETITION_WAIT, "draw waits for NNUE");
         on_update = 1;
         #1;
-        check(child_ready && child_draw && phase == SEARCH_PHASE_REVERSE_WAIT, "simultaneous draw and NNUE");
+        check(child_ready && child_draw && next_state.state == SEARCH_STATE_REVERSE_WAIT, "simultaneous draw and NNUE");
         on_repetition = 0;
         draw_now = 0;
         repetition_done = 1;
         draw_saved = 1;
         #1;
-        check(child_ready && child_draw && phase == SEARCH_PHASE_REVERSE_WAIT, "NNUE consumes saved draw");
+        check(child_ready && child_draw && next_state.state == SEARCH_STATE_REVERSE_WAIT, "NNUE consumes saved draw");
         validation = 1;
         on_update = 0;
         on_repetition = 1;
         plan_pending = 0;
         #1;
-        check(!child_ready && phase == SEARCH_PHASE_TT_WAIT, "history proof resumes retained TT result");
+        check(!child_ready && next_state.state == SEARCH_STATE_TT_CONSUME, "history proof resumes retained TT result");
+
+        // A move may be forwarded immediately or retained until board admission.
+        validation = 0;
+        on_repetition = 0;
+        current = SEARCH_STATE_MOVE_WAIT;
+        on_pop = 1;
+        pop.found = 1;
+        #1;
+        check(next_state.state == SEARCH_STATE_BOARD_ISSUE, "unaccepted candidate needs board issue");
+        accepts.board = 1;
+        #1;
+        check(next_state.state == SEARCH_STATE_BOARD_WAIT, "forwarded candidate skips issue");
+        accepts = '0;
+        on_pop = 0;
+        current = SEARCH_STATE_BOARD_WAIT;
+        on_board = 1;
+        board.policy.action = BOARD_RESTORE;
+        #1;
+        check(next_state.state == SEARCH_STATE_FOLD, "cached reverse hands off the child result");
+        board.policy.refresh = 1;
+        #1;
+        check(next_state.state == SEARCH_STATE_REPETITION_WAIT, "uncached reverse waits for NNUE");
+        on_board = 0;
+        current = SEARCH_STATE_REPETITION_WAIT;
+        plan.real_move = 0;
+        plan.reverse = 1;
+        on_update = 1;
+        #1;
+        check(next_state.state == SEARCH_STATE_FOLD, "restored accumulator enables fold");
+
+        // A buffered probe waits for consumption even if arbitration stalls.
+        on_update = 0;
+        current = SEARCH_STATE_TT_WAIT;
+        on_tt = 1;
+        #1;
+        check(next_state.state == SEARCH_STATE_TT_CONSUME, "probe arrival hands off to policy");
+        on_tt = 0;
+        current = SEARCH_STATE_TT_CONSUME;
+        #1;
+        check(next_state.state == SEARCH_STATE_TT_CONSUME, "probe survives delayed consumption");
+        accepts.consume_tt = 1;
+        #1;
+        check(next_state.state == SEARCH_STATE_READY, "consumed probe resumes dispatch");
 
         clear = 1;
         tick();

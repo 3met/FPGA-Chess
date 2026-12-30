@@ -5,6 +5,7 @@ import engine_types::*;
 import board_defs::*;
 import engine_defs::*;
 import search_defs::*;
+import thread_defs::*;
 import move_generation_defs::*;
 import nnue_defs::*;
 import tt_defs::*;
@@ -85,25 +86,10 @@ module search #(
     PieceCount active_piece_count;
     logic [6:0] new_setup_index;
 
-    // Per-thread search context and shared-pipeline bookkeeping.
-    Move search_ponder_move[0:THREAD_COUNT-1];
-    logic search_board_inflight[0:THREAD_COUNT-1];
-    logic search_move_inflight[0:THREAD_COUNT-1];
-    // Generation owns parent storage until its final tops have been published.
-    // Reads and speculative child preparation can proceed independently.
-    logic search_generation_inflight[0:THREAD_COUNT-1];
-    PlyIndex search_generation_ply[0:THREAD_COUNT-1];
-    logic search_tt_lookup_inflight[0:THREAD_COUNT-1];
-    logic search_tt_response_pending[0:THREAD_COUNT-1];
-    // A node probes TT once before descending, so its history flag needs no
-    // stack copy when a child temporarily replaces the thread's live state.
-    logic search_repetition_seen_before[0:THREAD_COUNT-1];
-    logic search_tt_validation_pending[0:THREAD_COUNT-1];
-    logic search_tt_validation_passed[0:THREAD_COUNT-1];
-    logic search_tt_validation_forced[0:THREAD_COUNT-1];
-    logic search_tt_history_required[0:THREAD_COUNT-1];
-    TTLookupResponse search_tt_response[0:THREAD_COUNT-1];
-
+    // Live registers feed the scheduler directly. Board and stack views are wiring only.
+    ThreadSearchState thread_ctrl[THREAD_COUNT];
+    ThreadWorkingData thread_data[THREAD_COUNT];
+    HistoryUpdate thread_history[THREAD_COUNT];
 
 `ifndef SYNTHESIS
     ThreadID search_board_result_thread_id;
@@ -114,22 +100,10 @@ module search #(
     logic search_eval_result_valid;
 `endif
 
-    // Position and stack state owned by each search context.
-    Move search_pending_move[0:THREAD_COUNT-1];
-    // Preserve ordering evidence when a popped move waits for board issue.
-    MoveBucketIndex search_pending_move_bucket[0:THREAD_COUNT-1];
     FullBoard search_board[0:THREAD_COUNT-1];
-    // Cache the side-to-move check status with each board so move dispatch does
-    // not put the round-robin board mux in front of the full attack scan.
-    logic search_board_in_check[0:THREAD_COUNT-1];
-    ZobristKey search_zobrist_key[0:THREAD_COUNT-1];
-    PstEvalPair search_pst_eval[0:THREAD_COUNT-1];
-    PieceCount search_piece_count[0:THREAD_COUNT-1];
     SearchStackEntry search_stack_top[0:THREAD_COUNT-1];
 
-    Move search_return_move[0:THREAD_COUNT-1];
-    Move search_return_ponder_move[0:THREAD_COUNT-1];
-    PlyIndex search_ply[0:THREAD_COUNT-1];
+    // Iteration and statistics observe individual fields across threads.
     SearchDepth search_thread_target_depth[0:THREAD_COUNT-1];
     SearchDepth search_max_depth;
     Move search_completed_best_move;
@@ -137,17 +111,9 @@ module search #(
     EvalScore search_thread_root_beta[0:THREAD_COUNT-1];
     AspirationDelta search_thread_aspiration_delta[0:THREAD_COUNT-1];
     logic search_thread_aspiration_active[0:THREAD_COUNT-1];
-    SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1];
+    SearchThreadState search_thread_state[0:THREAD_COUNT-1];
     ThreadCount search_active_thread_count;
     EvalScore search_return_score[0:THREAD_COUNT-1];
-    logic search_return_valid[0:THREAD_COUNT-1];
-    logic search_return_was_null[0:THREAD_COUNT-1];
-    logic search_pvs_research[0:THREAD_COUNT-1];
-
-    logic search_eval_is_stand_pat[0:THREAD_COUNT-1];
-    logic search_eval_is_rfp[0:THREAD_COUNT-1];
-    logic search_eval_is_futility[0:THREAD_COUNT-1];
-    logic search_futility_eval_pending[0:THREAD_COUNT-1];
 
 `ifdef FPGA_CHESS_PROFILE
     // One-cycle semantic event used only by the external simulation profiler.
@@ -234,8 +200,6 @@ module search #(
     logic move_node_init_valid[THREAD_COUNT];
     logic move_node_init_ready[THREAD_COUNT];
     PlyIndex move_node_init_ply[THREAD_COUNT];
-    logic search_node_init_pending[THREAD_COUNT];
-    logic search_node_init_done[THREAD_COUNT];
     logic move_bad_noisy_enable[THREAD_COUNT];
     PlyIndex move_pop_ply_vec[THREAD_COUNT];
     logic move_pop_resp_valid_vec[THREAD_COUNT], move_pop_resp_ready_vec[THREAD_COUNT];
@@ -264,15 +228,6 @@ module search #(
     logic [39:0] move_stat_generation_cycles;
     logic [39:0] move_stat_bucket_count[MOVE_BUCKET_COUNT];
     MoveBucketTop move_stat_bucket_high_water[MOVE_BUCKET_COUNT];
-    logic history_update_pending[0:THREAD_COUNT-1];
-    Color history_update_pending_color[0:THREAD_COUNT-1];
-    Position history_update_pending_from[0:THREAD_COUNT-1];
-    Position history_update_pending_to[0:THREAD_COUNT-1];
-    PlyIndex history_update_pending_depth[0:THREAD_COUNT-1];
-    logic [11:0] history_update_pending_failed0[0:THREAD_COUNT-1];
-    logic [11:0] history_update_pending_failed1[0:THREAD_COUNT-1];
-    logic [11:0] history_update_pending_failed2[0:THREAD_COUNT-1];
-    logic [1:0] history_update_pending_failed_count[0:THREAD_COUNT-1];
 
     logic nnue_update_req_valid, nnue_update_req_ready;
     ThreadID nnue_update_req_tid;
@@ -285,11 +240,6 @@ module search #(
     logic nnue_eval_resp_valid;
     ThreadID nnue_eval_resp_tid;
     EvalScore nnue_eval_resp_score;
-
-    logic nnue_state_valid[0:THREAD_COUNT-1];
-    logic nnue_plan_pending[0:THREAD_COUNT-1];
-    logic nnue_plan_inflight[0:THREAD_COUNT-1];
-    SearchNnuePlan nnue_plan[0:THREAD_COUNT-1];
 
     // Declare reset and cancellation before the first clocked process.
     // Shared transposition-table frontend request and result signals.
@@ -335,12 +285,8 @@ module search #(
     logic [1:0] repetition_resp_previous_count;
     logic repetition_resp_is_draw;
 
-    // One saturating counter per thread; slot selection reuses the existing ply.
-    NnueSlot nnue_cached_reverses[THREAD_COUNT];
-
     BoardPolicyResult board_result;
     ReturnPolicy return_decision;
-    ReturnPolicy saved_return[THREAD_COUNT];
     NodePolicyResult tt_policy, eval_policy;
     ThreadID return_tid;
     logic search_running;
@@ -370,7 +316,7 @@ module search #(
     search_statistics #(
         .ENABLE_SEARCH_STATS(engine_config::ENABLE_SEARCH_STATS)
     ) statistics (
-        .state, .active_pst_eval, .search_tt_lookup_inflight, .search_thread_phase,
+        .state, .active_pst_eval, .search_thread_state,
         .move_overflow_sticky, .move_stat_noisy_count, .move_stat_quiet_count,
         .move_stat_destination_count, .move_stat_candidate_count, .move_stat_history_lookup_count,
         .move_stat_generation_cycles, .move_stat_bucket_count, .move_stat_bucket_high_water,
@@ -384,13 +330,13 @@ module search #(
 
     // Snoop the accepted root fold before thread writeback.
     assign root_improved = search_running && accepts[return_tid].fold
-        && search_ply[return_tid] == 0 && !search_return_was_null[return_tid]
-        && !saved_return[return_tid].research && saved_return[return_tid].better;
-    assign partial_valid = root_improved && saved_return[return_tid].exact;
+        && thread_ctrl[return_tid].ply == 0 && !thread_ctrl[return_tid].return_was_null
+        && !thread_data[return_tid].saved_return.research && thread_data[return_tid].saved_return.better;
+    assign partial_valid = root_improved && thread_data[return_tid].saved_return.exact;
     assign partial_entry = '{
-        best_move: search_return_move[return_tid],
-        ponder_move: search_return_ponder_move[return_tid],
-        score: saved_return[return_tid].score,
+        best_move: thread_data[return_tid].return_move,
+        ponder_move: thread_data[return_tid].return_ponder_move,
+        score: thread_data[return_tid].saved_return.score,
         depth: search_thread_target_depth[return_tid]
     };
 
@@ -398,7 +344,7 @@ module search #(
     // also covers terminal nodes and cutoffs that bypass a TT store.
     assign completed_entry = '{
         best_move: search_stack_top[iteration.tid].best_move,
-        ponder_move: search_ponder_move[iteration.tid],
+        ponder_move: thread_data[iteration.tid].ponder_move,
         score: search_return_score[iteration.tid],
         depth: search_thread_target_depth[iteration.tid]
     };
@@ -407,9 +353,9 @@ module search #(
     // Another thread can restart on the same edge.
     always_comb begin
         invalidate_partial = '0;
-        if (root_improved && !saved_return[return_tid].exact)
+        if (root_improved && !thread_data[return_tid].saved_return.exact)
             invalidate_partial[return_tid] = 1'b1;
-        if (iteration.restart || (interrupt_search && search_thread_phase[0] == SEARCH_PHASE_DONE))
+        if (iteration.restart || (interrupt_search && search_thread_state[0] == SEARCH_STATE_DONE))
             invalidate_partial[iteration.tid] = 1'b1;
     end
 
@@ -439,15 +385,15 @@ module search #(
         .active_req, .search_thread_target_depth, .search_max_depth,
         .search_thread_root_alpha, .search_thread_root_beta, .search_thread_aspiration_delta,
         .search_thread_aspiration_active, .search_return_score,
-        .search_thread_phase, .soft_limit_reached,
+        .search_thread_state, .soft_limit_reached,
         .time_management_done,
         .search_live(search_running), .interrupt_search,
         .iteration, .core_rst_n(rst_n), .done_mask, .clk
     );
 
     // Only a resolved, improving primary root move updates the adaptive node share.
-    assign primary_root_improved = accepts[0].fold && search_ply[0] == 0
-        && saved_return[0].better && !saved_return[0].research && !search_return_was_null[0];
+    assign primary_root_improved = accepts[0].fold && thread_ctrl[0].ply == 0
+        && thread_data[0].saved_return.better && !thread_data[0].saved_return.research && !thread_ctrl[0].return_was_null;
 
     search_master_fsm #(
         .CLOCK_FREQ(CLOCK_FREQ)
@@ -460,7 +406,7 @@ module search #(
         .active_piece_count, .new_setup_index, .board_update_out, .board_update_zobrist_out,
         .board_update_pst_out, .board_update_piece_count_out,
         .board_update_side_in_check, .board_complete, .board_result,
-        .primary_pvs_research(search_pvs_research[0]), .primary_root_improved,
+        .primary_pvs_research(thread_ctrl[0].pvs_research), .primary_root_improved,
         .primary_single_legal_move(search_stack_top[0].legal_move_count == 8'd1),
         .iteration, .completed_entry, .search_max_depth,
         .search_completed_best_move, .soft_limit_reached, .time_management_done,
@@ -543,17 +489,15 @@ module search #(
         .active_req, .active_board, .active_zobrist_key, .active_pst_eval, .active_piece_count,
         .new_setup_index,
 
-        .actions, .search_thread_phase, .search_ply, .search_stack_top, .search_board,
-        .search_board_in_check, .search_zobrist_key, .search_pst_eval, .search_piece_count,
-        .search_pending_move, .search_pending_move_bucket, .search_pvs_research,
-        .search_return_score, .accepts, .return_tid,
+        .actions, .thread_ctrl, .thread_data, .thread_history, .search_stack_top, .search_board,
+        .accepts, .return_tid,
 
         .search_board_issue_valid, .search_board_issue_is_null,
         .board_update_op, .board_update_thread_id, .board_update_ply, .board_update_in,
         .board_update_zobrist_in, .board_update_pst_in, .board_update_piece_count_in,
         .board_update_move, .board_update_set_data,
 
-        .search_board_tag_pipe, .search_tt_validation_pending, .nnue_cached_reverses, .depth_ctx,
+        .search_board_tag_pipe, .depth_ctx,
         .window_ctx, .commit_ctx,
         .stack_write_parent_ply, .stack_write_entry,
 
@@ -566,7 +510,7 @@ module search #(
         .move_quiet_cmd_board, .move_quiet_cmd_in_check, .move_quiet_cmd_suppress_valid,
         .move_quiet_cmd_suppress_move,
 
-        .search_node_init_pending, .move_node_init_valid, .move_node_init_ply,
+        .move_node_init_valid, .move_node_init_ply,
         .move_bad_noisy_enable, .move_pop_valid_vec, .move_pop_ready_vec, .move_pop_ply_vec,
         .move_pop_resp_pending_vec, .move_pop_resp_valid_vec, .move_pop_resp_ready_vec,
         .move_pop_resp_found_vec, .move_pop_resp_move_vec,
@@ -575,132 +519,104 @@ module search #(
         .move_pop_resp_valid, .move_pop_resp_thread, .move_pop_resp_found, .move_pop_resp_move,
         .move_pop_resp_bucket,
 
-        .history_update_pending, .history_update_pending_color, .history_update_pending_from,
-        .history_update_pending_to, .history_update_pending_depth, .history_update_pending_failed0,
-        .history_update_pending_failed1, .history_update_pending_failed2,
-        .history_update_pending_failed_count,
-
         .move_history_update_valid, .move_history_update_thread, .move_history_update_color,
         .move_history_update_from, .move_history_update_to, .move_history_update_depth,
         .move_history_update_failed0, .move_history_update_failed1, .move_history_update_failed2,
         .move_history_update_failed_count,
 
-        .nnue_plan_pending, .nnue_plan_inflight, .nnue_plan, .board_complete,
+        .board_complete,
         .board_refresh(board_result.refresh), .board_result_tid(board_result.tid),
         .nnue_update_req_valid, .nnue_update_req_tid, .nnue_update_req, .nnue_update_req_ready,
 
-        .nnue_state_valid,
         .nnue_eval_req_valid, .nnue_eval_req_ready, .nnue_eval_req,
 
         .tt_age, .tt_store_bank_valid, .tt_store_bank,
         .tt_lookup_req_valid, .tt_lookup_req_ready, .tt_lookup_req, .tt_lookup_resp_valid,
         .tt_lookup_resp, .tt_store_req_valid, .tt_store_req_ready, .tt_store_req,
 
-        .search_tt_response, .search_tt_validation_passed, .search_tt_validation_forced,
-        .search_tt_history_required, .search_repetition_seen_before, .tt_consume_valid,
+        .tt_consume_valid,
         .tt_consume_tid, .tt_consume_resp, .tt_issue_ctx, .tt_arrival_ctx,
         .tt_consume_ctx,
 
-        .nnue_eval_resp_tid, .search_eval_is_stand_pat, .search_eval_is_rfp, .search_eval_is_futility,
+        .nnue_eval_resp_tid,
         .eval_ctx, .terminal_req_tid, .terminal_no_move, .terminal_req_ctx
     );
 
+    // Pack each independent completion once at the shared pipeline boundary.
+    ThreadPosition root_position;
+    ThreadIssue issue;
+    BoardPipelineResult board_completion;
+    MoveCommandResult command_completion;
+    QuietGenerationResult quiet_completion;
+    MovePopResult pop_completion;
+    TTProbeResult probe_completion;
+    RepetitionResult repetition_completion;
+    NnueUpdateResult update_completion;
+    EvaluationResult eval_completion;
+    TerminalResult terminal_completion;
+
+    assign root_position = '{board: active_board, zobrist_key: active_zobrist_key,
+        pst_eval: active_pst_eval, piece_count: active_piece_count};
+    // Explicit fields avoid Quartus resolving pattern keys as same-named signals.
+    assign issue.move_cmd = move_cmd;
+    assign issue.suppress_move = move_cmd_suppress_move;
+    assign issue.null_move = search_board_issue_is_null;
+    assign issue.terminal_no_move = terminal_no_move;
+    assign issue.rfp_eligible = tt_rfp_eligible;
+    assign issue.null_eligible = tt_null_eligible;
+    assign issue.history_required = tt_history_required;
+    assign issue.tt_policy = tt_policy;
+    assign board_completion = '{valid: board_complete, policy: board_result, return_policy: return_decision,
+        position: '{board: board_update_out, zobrist_key: board_update_zobrist_out,
+            pst_eval: board_update_pst_out, piece_count: board_update_piece_count_out}};
+    assign command_completion = '{valid: move_cmd_resp_valid, tid: move_cmd_resp_thread,
+        ply: move_cmd_resp_ply, direct_valid: move_cmd_resp_direct_valid, direct_move: move_cmd_resp_direct_move};
+    assign quiet_completion = '{valid: move_quiet_resp_valid, tid: move_quiet_resp_thread, ply: move_quiet_resp_ply};
+    assign pop_completion = '{valid: move_pop_resp_valid, tid: move_pop_resp_thread, found: move_pop_resp_found,
+        move: move_pop_resp_move, bucket: move_pop_resp_bucket};
+    assign probe_completion = '{valid: tt_lookup_resp_valid, response: tt_lookup_resp};
+    assign repetition_completion = '{valid: repetition_resp_valid, tid: repetition_resp_tid,
+        epoch: repetition_resp_epoch, previous_count: repetition_resp_previous_count, is_draw: repetition_resp_is_draw};
+    assign update_completion = '{valid: nnue_update_resp_valid, tid: nnue_update_resp_tid};
+    assign eval_completion = '{valid: nnue_eval_resp_valid, tid: nnue_eval_resp_tid, policy: eval_policy};
+    assign terminal_completion = '{valid: terminal_resp_valid, tid: terminal_resp_tid, score: terminal_resp_score};
+
+    // Each context decodes its own work. Only the scheduler grants shared resources.
     genvar t;
     generate
     for (t = 0; t < THREAD_COUNT; t++) begin : threads
-        // Decode requested work from registered state before shared arbitration.
-        search_thread_actions #(
-            .THREAD_ID(t)
-        ) decode (
-            .phase(search_thread_phase[t]), .node(search_stack_top[t]), .ply(search_ply[t]),
-            .halfmove_clock(search_board[t].halfmove_clock), .in_check(search_board_in_check[t]),
-            .completed_best_move(search_completed_best_move),
-            .board_inflight(search_board_inflight[t]), .move_inflight(search_move_inflight[t]),
-            .generation_inflight(search_generation_inflight[t]), .generation_ply(search_generation_ply[t]),
-            .tt_lookup_inflight(search_tt_lookup_inflight[t]),
-            .tt_response_pending(search_tt_response_pending[t]),
-            .tt_validation_pending(search_tt_validation_pending[t]),
-            .return_valid(search_return_valid[t]), .futility_eval_pending(search_futility_eval_pending[t]),
-            .node_init_done(search_node_init_done[t]), .actions(actions[t])
+        ThreadWindow window;
+
+        search_thread #(.THREAD_ID(t)) context_regs (
+            .clk, .core_rst_n(rst_n), .state, .search_running, .initialize_search, .req_valid, .req,
+            .root(root_position), .root_in_check(active_board_in_check),
+            .completed_best_move(search_completed_best_move), .iteration, .window,
+            .actions(actions[t]), .accepts(accepts[t]), .issue,
+            .node_ready(move_node_init_valid[t] && move_node_init_ready[t]),
+            .update_accepted(nnue_update_req_valid && nnue_update_req_ready && nnue_update_req_tid == ThreadID'(t)),
+            .history_accepted(move_history_update_valid && move_history_update_ready
+                && move_history_update_thread == ThreadID'(t)),
+            .history(thread_history[t]), .board(board_completion), .command(command_completion), .quiet(quiet_completion),
+            .pop(pop_completion), .probe(probe_completion), .repetition(repetition_completion), .repetition_epoch,
+            .update(update_completion), .evaluation(eval_completion), .terminal(terminal_completion),
+            .ctrl(thread_ctrl[t]), .data(thread_data[t])
         );
 
-        search_thread #(
-            .THREAD_ID(t)
-        ) context_regs (
-            .state, .active_board, .active_board_in_check, .active_zobrist_key,
-            .active_pst_eval, .active_piece_count,
-            .search_ponder_move(search_ponder_move[t]),
-            .search_board_inflight(search_board_inflight[t]),
-            .search_move_inflight(search_move_inflight[t]),
-            .search_generation_inflight(search_generation_inflight[t]),
-            .search_generation_ply(search_generation_ply[t]),
-            .search_tt_lookup_inflight(search_tt_lookup_inflight[t]),
-            .search_tt_response_pending(search_tt_response_pending[t]),
-            .search_repetition_seen_before(search_repetition_seen_before[t]),
-            .search_tt_validation_pending(search_tt_validation_pending[t]),
-            .search_tt_validation_passed(search_tt_validation_passed[t]),
-            .search_tt_validation_forced(search_tt_validation_forced[t]),
-            .search_tt_history_required(search_tt_history_required[t]),
-            .search_tt_response(search_tt_response[t]), .search_pending_move(search_pending_move[t]),
-            .search_pending_move_bucket(search_pending_move_bucket[t]), .search_board(search_board[t]),
-            .search_board_in_check(search_board_in_check[t]),
-            .search_zobrist_key(search_zobrist_key[t]), .search_pst_eval(search_pst_eval[t]),
-            .search_piece_count(search_piece_count[t]), .search_stack_top(search_stack_top[t]),
-            .search_return_move(search_return_move[t]),
-            .search_return_ponder_move(search_return_ponder_move[t]), .search_ply(search_ply[t]),
-            .search_thread_target_depth(search_thread_target_depth[t]),
-            .search_thread_root_alpha(search_thread_root_alpha[t]),
-            .search_thread_root_beta(search_thread_root_beta[t]),
-            .search_thread_aspiration_delta(search_thread_aspiration_delta[t]),
-            .search_thread_aspiration_active(search_thread_aspiration_active[t]),
-            .search_thread_phase(search_thread_phase[t]), .search_return_score(search_return_score[t]),
-            .search_return_valid(search_return_valid[t]),
-            .search_return_was_null(search_return_was_null[t]),
-            .search_pvs_research(search_pvs_research[t]),
-            .search_eval_is_stand_pat(search_eval_is_stand_pat[t]),
-            .search_eval_is_rfp(search_eval_is_rfp[t]),
-            .search_eval_is_futility(search_eval_is_futility[t]),
-            .search_futility_eval_pending(search_futility_eval_pending[t]),
-            .terminal_resp_valid, .terminal_resp_tid, .terminal_resp_score,
-            .board_update_out, .board_update_zobrist_out, .board_update_pst_out,
-            .board_update_piece_count_out, .move_cmd,
-            .move_cmd_suppress_move, .move_cmd_resp_valid, .move_cmd_resp_thread, .move_cmd_resp_ply,
-            .move_cmd_resp_direct_valid, .move_cmd_resp_direct_move, .move_quiet_resp_valid,
-            .move_quiet_resp_thread, .move_quiet_resp_ply, .move_pop_resp_valid, .move_pop_resp_thread,
-            .move_pop_resp_found, .move_pop_resp_move, .move_pop_resp_bucket,
-            .move_node_init_valid(move_node_init_valid[t]),
-            .move_node_init_ready(move_node_init_ready[t]),
-            .search_node_init_request(actions[t].init_node),
-            .search_node_init_pending(search_node_init_pending[t]),
-            .search_node_init_done(search_node_init_done[t]), .move_history_update_valid,
-            .move_history_update_ready, .move_history_update_thread,
-            .history_update_pending(history_update_pending[t]),
-            .history_update_pending_color(history_update_pending_color[t]),
-            .history_update_pending_from(history_update_pending_from[t]),
-            .history_update_pending_to(history_update_pending_to[t]),
-            .history_update_pending_depth(history_update_pending_depth[t]),
-            .history_update_pending_failed0(history_update_pending_failed0[t]),
-            .history_update_pending_failed1(history_update_pending_failed1[t]),
-            .history_update_pending_failed2(history_update_pending_failed2[t]),
-            .history_update_pending_failed_count(history_update_pending_failed_count[t]),
-            .nnue_update_req_accepted(nnue_update_req_valid && nnue_update_req_ready),
-            .nnue_update_req_tid,
-            .nnue_update_resp_valid, .nnue_update_resp_tid,
-            .nnue_eval_resp_valid, .nnue_state_valid(nnue_state_valid[t]),
-            .nnue_plan_pending(nnue_plan_pending[t]), .nnue_plan_inflight(nnue_plan_inflight[t]),
-            .nnue_plan(nnue_plan[t]),
-            .tt_lookup_resp_valid, .tt_lookup_resp, .search_board_issue_is_null, .repetition_epoch,
-            .repetition_resp_valid, .repetition_resp_is_draw, .repetition_resp_tid,
-            .repetition_resp_epoch, .repetition_resp_previous_count,
-            .nnue_cached_reverses(nnue_cached_reverses[t]),
-            .board_result, .return_decision, .saved_return(saved_return[t]),
-            .tt_policy, .eval_policy, .nnue_eval_resp_tid, .terminal_no_move, .search_running,
-            .initialize_search, .tt_rfp_eligible,
-            .tt_null_eligible, .tt_history_required, .iteration, .accepts(accepts[t]),
-            .core_rst_n(rst_n), .board_complete, .clk, .req_valid, .req
-        );
-        assign done_mask[t] = search_thread_phase[t] == SEARCH_PHASE_DONE
-            || search_thread_phase[t] == SEARCH_PHASE_TIME_CHECK;
+        // Restore the common board and stack formats without additional registers.
+        assign search_thread_state[t] = thread_ctrl[t].state;
+
+        assign search_board[t] = full_board(thread_data[t].board, thread_ctrl[t].halfmove_clock);
+        assign search_return_score[t] = thread_data[t].return_score;
+        assign search_stack_top[t] = stack_entry(thread_ctrl[t].node, thread_data[t].node);
+
+        assign search_thread_target_depth[t] = window.target_depth;
+        assign search_thread_root_alpha[t] = window.root_alpha;
+        assign search_thread_root_beta[t] = window.root_beta;
+        assign search_thread_aspiration_delta[t] = window.aspiration_delta;
+        assign search_thread_aspiration_active[t] = window.aspiration_active;
+
+        assign done_mask[t] = search_thread_state[t] == SEARCH_STATE_DONE
+            || search_thread_state[t] == SEARCH_STATE_TIME_CHECK;
     end
     endgenerate
 
@@ -842,7 +758,7 @@ module search #(
         search_board_result_valid <= board_complete;
         search_board_result_thread_id <= board_result.tid;
         search_move_result_valid <= search_running && (move_pop_resp_valid
-            || (move_cmd_resp_valid && !search_generation_inflight[move_cmd_resp_thread]));
+            || (move_cmd_resp_valid && !thread_ctrl[move_cmd_resp_thread].generation_inflight));
         search_move_result_thread_id <= move_pop_resp_valid ? move_pop_resp_thread : move_cmd_resp_thread;
         search_eval_result_valid <= search_running && nnue_eval_resp_valid;
         search_eval_result_thread_id <= nnue_eval_resp_tid;
@@ -851,7 +767,7 @@ module search #(
     always_comb begin
         search_active_thread_count = '0;
         for (int i = 0; i < THREAD_COUNT; i++) begin
-            if (search_thread_phase[i] != SEARCH_PHASE_DONE)
+            if (search_thread_state[i] != SEARCH_STATE_DONE)
                 search_active_thread_count += ThreadCount'(1);
         end
     end
@@ -863,18 +779,18 @@ module search #(
         profile_terminal_event <= search_running && terminal_no_move;
         profile_terminal_kind <= actions[terminal_req_tid].qsearch ? 2'd1
             : search_stack_top[terminal_req_tid].has_legal ? 2'd0
-            : search_board_in_check[terminal_req_tid] ? 2'd2 : 2'd3;
+            : thread_ctrl[terminal_req_tid].node.in_check ? 2'd2 : 2'd3;
         profile_rfp_cutoff_event <= search_running && nnue_eval_resp_valid
-            && search_eval_is_rfp[nnue_eval_resp_tid] && eval_policy.cutoff;
+            && thread_ctrl[nnue_eval_resp_tid].eval_is_rfp && eval_policy.cutoff;
         profile_futility_prune_event <= board_complete && board_result.action == BOARD_PRUNE;
         profile_qdelta_prune_event <= board_complete && board_result.action == BOARD_QDELTA;
         profile_beta_cutoff_event <= search_running && accepts[return_tid].fold
-            && !search_return_was_null[return_tid] && !saved_return[return_tid].research
-            && saved_return[return_tid].cutoff;
+            && !thread_ctrl[return_tid].return_was_null && !thread_data[return_tid].saved_return.research
+            && thread_data[return_tid].saved_return.cutoff;
         profile_beta_cutoff_thread <= return_tid;
-        profile_beta_cutoff_ply <= search_ply[return_tid];
+        profile_beta_cutoff_ply <= thread_ctrl[return_tid].ply;
         profile_beta_cutoff_rank <= search_stack_top[return_tid].legal_move_count;
-        profile_beta_cutoff_move <= search_return_move[return_tid];
+        profile_beta_cutoff_move <= thread_data[return_tid].return_move;
     end
 `endif
 endmodule : search

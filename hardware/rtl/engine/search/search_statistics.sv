@@ -13,8 +13,7 @@ module search_statistics #(
 ) (
     input SearchControllerState state,
     input PstEvalPair active_pst_eval,
-    input logic search_tt_lookup_inflight[0:THREAD_COUNT-1],
-    input SearchThreadPhase search_thread_phase[0:THREAD_COUNT-1],
+    input SearchThreadState search_thread_state[0:THREAD_COUNT-1],
     input logic move_overflow_sticky,
     input logic [39:0] move_stat_noisy_count,
     input logic [39:0] move_stat_quiet_count,
@@ -59,8 +58,7 @@ module search_statistics #(
                     end
                 end else begin
                     if (tt_lookup_resp_valid
-                            && search_tt_lookup_inflight[tt_lookup_resp.thread_id]
-                            && search_thread_phase[tt_lookup_resp.thread_id] == SEARCH_PHASE_TT_WAIT) begin
+                            && search_thread_state[tt_lookup_resp.thread_id] == SEARCH_STATE_TT_WAIT) begin
                         stat_tt_lookups <= stat_tt_lookups + 40'd1;
                         if (tt_lookup_resp.hit) stat_tt_hits <= stat_tt_hits + 40'd1;
                     end
@@ -72,15 +70,17 @@ module search_statistics #(
                     if (state == CTRL_SEARCH_RUN) begin
                         stat_search_cycle <= stat_search_cycle + 40'd1;
                         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-                            if (search_thread_phase[tid] >= SEARCH_PHASE_READY
-                                    && search_thread_phase[tid] <= SEARCH_PHASE_DONE) begin
-                                stat_phase_cycles[tid][search_thread_phase[tid] - SEARCH_PHASE_READY]
-                                    <= stat_phase_cycles[tid][search_thread_phase[tid] - SEARCH_PHASE_READY] + 40'd1;
-                            end else if (search_thread_phase[tid] >= SEARCH_PHASE_TIME_SCALE
-                                    && search_thread_phase[tid] <= SEARCH_PHASE_TIME_CHECK) begin
-                                stat_phase_cycles[tid][SEARCH_PHASE_DONE - SEARCH_PHASE_READY]
-                                    <= stat_phase_cycles[tid][SEARCH_PHASE_DONE - SEARCH_PHASE_READY] + 40'd1;
-                            end
+                            // Host counters group pending and issued work by operation.
+                            automatic SearchThreadState phase = search_thread_state[tid];
+                            case (search_thread_state[tid])
+                                SEARCH_STATE_BOARD_ISSUE: phase = SEARCH_STATE_BOARD_WAIT;
+                                SEARCH_STATE_TT_CONSUME: phase = SEARCH_STATE_TT_WAIT;
+                                SEARCH_STATE_FOLD: phase = SEARCH_STATE_MOVE_WAIT;
+                                SEARCH_STATE_TIME_SCALE, SEARCH_STATE_TIME_SCALE_WAIT,
+                                SEARCH_STATE_TIME_CHECK: phase = SEARCH_STATE_DONE;
+                                default: begin end
+                            endcase
+                            stat_phase_cycles[tid][phase] <= stat_phase_cycles[tid][phase] + 40'd1;
                         end
                     end
                 end

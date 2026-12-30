@@ -8,22 +8,22 @@
             assert (dut.board_update_op != BOARD_IDLE_OP)
                 else $fatal(1, "valid search board issue has no physical operation");
         if (rst_n && dut.board_complete) begin
-            assert (dut.search_board_inflight[dut.board_result.tid]
-                    && dut.search_ply[dut.board_result.tid] == dut.board_result.ply)
+            assert (dut.search_thread_state[dut.board_result.tid] == SEARCH_STATE_BOARD_WAIT
+                    && dut.thread_ctrl[dut.board_result.tid].ply == dut.board_result.ply)
                 else $fatal(1, "board completion lost its thread or ply");
         end
     end
 
     // A root cutoff must expose the cutting move and its own reply, even without a TT store.
     always @(posedge clk) begin
-        if (dut.root_improved && dut.saved_return[dut.return_tid].cutoff) begin
+        if (dut.root_improved && dut.thread_data[dut.return_tid].saved_return.cutoff) begin
             automatic ThreadID tid = dut.return_tid;
-            automatic Move best = dut.search_return_move[tid];
-            automatic Move ponder = dut.search_return_ponder_move[tid];
-            automatic EvalScore score = dut.saved_return[tid].score;
+            automatic Move best = dut.thread_data[tid].return_move;
+            automatic Move ponder = dut.thread_data[tid].return_ponder_move;
+            automatic EvalScore score = dut.thread_data[tid].saved_return.score;
             @(negedge clk);
             check(dut.search_stack_top[tid].best_move === best
-                && dut.search_ponder_move[tid] === ponder && dut.search_return_score[tid] == score,
+                && dut.thread_data[tid].ponder_move === ponder && dut.search_return_score[tid] == score,
                 "root cutoff keeps the cutting move, reply and score together");
         end
     end
@@ -126,20 +126,20 @@
             if (!rst_n || dut.state != CTRL_SEARCH_RUN) begin
                 reference_line_active[tid] = 1'b0;
             end else begin
-                if (dut.search_ply[tid] == PlyIndex'(0)) begin
+                if (dut.thread_ctrl[tid].ply == PlyIndex'(0)) begin
                     reference_entry_alpha[tid][0] = dut.search_thread_root_alpha[tid];
                 end else if (reference_line_active[tid]
-                        && dut.search_ply[tid] > reference_previous_ply[tid]) begin
-                    reference_entry_alpha[tid][dut.search_ply[tid]]
+                        && dut.thread_ctrl[tid].ply > reference_previous_ply[tid]) begin
+                    reference_entry_alpha[tid][dut.thread_ctrl[tid].ply]
                         = dut.search_stack_top[tid].alpha;
                 end
                 if (reference_line_active[tid]
-                        && dut.search_ply[tid] == reference_previous_ply[tid]) begin
+                        && dut.thread_ctrl[tid].ply == reference_previous_ply[tid]) begin
                     assert (dut.search_stack_top[tid].initial_alpha
-                            == reference_entry_alpha[tid][dut.search_ply[tid]])
-                        else $fatal(1, "Entry alpha changed: thread %0d ply %0d", tid, dut.search_ply[tid]);
+                            == reference_entry_alpha[tid][dut.thread_ctrl[tid].ply])
+                        else $fatal(1, "Entry alpha changed: thread %0d ply %0d", tid, dut.thread_ctrl[tid].ply);
                 end
-                reference_previous_ply[tid] = dut.search_ply[tid];
+                reference_previous_ply[tid] = dut.thread_ctrl[tid].ply;
                 reference_line_active[tid] = 1'b1;
             end
         end
@@ -149,7 +149,7 @@
         if (rst_n && dut.scheduler.search_tt_store_issue_valid) begin
             assert (dut.tt_store_req.bound_type == search_helpers::tt_bound_for_score(
                     dut.search_return_score[dut.scheduler.search_tt_store_issue_thread],
-                    reference_entry_alpha[dut.scheduler.search_tt_store_issue_thread][dut.search_ply[dut.scheduler.search_tt_store_issue_thread]],
+                    reference_entry_alpha[dut.scheduler.search_tt_store_issue_thread][dut.thread_ctrl[dut.scheduler.search_tt_store_issue_thread].ply],
                     dut.search_stack_top[dut.scheduler.search_tt_store_issue_thread].beta))
                 else $fatal(1, "Reconstructed entry alpha changed a TT bound");
         end
@@ -193,7 +193,7 @@
         // Check the prior pop's metadata after its pending register has updated.
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             if (rst_n && lmr_bucket_check_pending[tid]) begin
-                assert (dut.search_pending_move_bucket[tid] == lmr_expected_bucket[tid])
+                assert (dut.thread_data[tid].pending_move_bucket == lmr_expected_bucket[tid])
                     else $fatal(1, "LMR pending move lost its bucket tag");
             end
             lmr_bucket_check_pending[tid] = 1'b0;
@@ -208,9 +208,9 @@
             end
         end
         if (direct_reject_followup_check_pending) begin
-            check(dut.search_generation_inflight[direct_reject_followup_thread],
+            check(dut.thread_ctrl[direct_reject_followup_thread].generation_inflight,
                 "direct rejection preserves noisy generation tracking");
-            check(dut.search_generation_ply[direct_reject_followup_thread]
+            check(dut.thread_ctrl[direct_reject_followup_thread].generation_ply
                     == direct_reject_followup_ply,
                 "direct rejection preserves noisy generation ply");
             check(dut.move_generation_pipeline.lane_active[0]
@@ -227,17 +227,17 @@
         if (rst_n && dut.state == CTRL_SEARCH_RUN) begin
             for (int lane = 0; lane < 2; lane++) begin
                 if (dut.move_generation_pipeline.lane_active[lane]) begin
-                    assert (dut.search_generation_inflight[
-                            dut.move_generation_pipeline.lane_tid[lane]])
+                    assert (dut.thread_ctrl[
+                            dut.move_generation_pipeline.lane_tid[lane]].generation_inflight)
                         else $fatal(1, "live generator lacks controller ownership");
-                    assert (dut.search_generation_ply[
-                            dut.move_generation_pipeline.lane_tid[lane]]
+                    assert (dut.thread_ctrl[
+                            dut.move_generation_pipeline.lane_tid[lane]].generation_ply
                             == dut.move_generation_pipeline.lane_ply[lane])
                         else $fatal(1, "live generator/controller ply mismatch");
                 end
             end
             if (dut.move_cmd_resp_valid && !dut.move_cmd_resp_direct_valid
-                    && !dut.search_generation_inflight[dut.move_cmd_resp_thread]) begin
+                    && !dut.thread_ctrl[dut.move_cmd_resp_thread].generation_inflight) begin
                 direct_reject_waiting[dut.move_cmd_resp_thread] = 1'b1;
                 direct_reject_waiting_ply[dut.move_cmd_resp_thread] = dut.move_cmd_resp_ply;
             end
@@ -279,9 +279,9 @@
                 end
             for (int tid = 0; tid < THREAD_COUNT; tid++) begin
                 if (dut.move_generation_pipeline.reader.pointer_load_issue[tid]) repaired_parents++;
-                if (dut.search_generation_inflight[tid]
-                        && dut.search_ply[tid] != dut.search_generation_ply[tid]) begin
-                    assert (dut.search_ply[tid] == dut.search_generation_ply[tid] + PlyIndex'(1))
+                if (dut.thread_ctrl[tid].generation_inflight
+                        && dut.thread_ctrl[tid].ply != dut.thread_ctrl[tid].generation_ply) begin
+                    assert (dut.thread_ctrl[tid].ply == dut.thread_ctrl[tid].generation_ply + PlyIndex'(1))
                         else $fatal(1, "descended past unfinished parent storage");
                     assert (!(dut.move_cmd_valid && dut.move_cmd_ready && dut.move_cmd_thread == ThreadID'(tid))
                         && !(dut.move_quiet_cmd_valid && dut.move_quiet_cmd_ready
@@ -335,21 +335,21 @@
                     nnue_rebuild_seen = 1'b1;
 
                 end else if (dut.nnue_update_req_valid
-                        && !dut.nnue_plan[dut.nnue_update_req_tid].copy)
+                        && !dut.thread_data[dut.nnue_update_req_tid].nnue_plan.copy)
                     nnue_delta_seen = 1'b1;
                 if (dut.nnue_update_req_valid
-                        && !dut.nnue_plan[dut.nnue_update_req_tid].copy
-                        && dut.nnue_plan[dut.nnue_update_req_tid].mover.piece_type == KING
-                        && dut.nnue_plan[dut.nnue_update_req_tid].from_pos[2:0] == BoardFile'(4)
-                        && (dut.nnue_plan[dut.nnue_update_req_tid].to_pos[2:0] == BoardFile'(2)
-                            || dut.nnue_plan[dut.nnue_update_req_tid].to_pos[2:0] == BoardFile'(6)))
+                        && !dut.thread_data[dut.nnue_update_req_tid].nnue_plan.copy
+                        && dut.thread_data[dut.nnue_update_req_tid].nnue_plan.mover.piece_type == KING
+                        && dut.thread_data[dut.nnue_update_req_tid].nnue_plan.from_pos[2:0] == BoardFile'(4)
+                        && (dut.thread_data[dut.nnue_update_req_tid].nnue_plan.to_pos[2:0] == BoardFile'(2)
+                            || dut.thread_data[dut.nnue_update_req_tid].nnue_plan.to_pos[2:0] == BoardFile'(6)))
                     nnue_castle_request_count[dut.nnue_update_req_tid] += 1;
             end
             if (dut.state != CTRL_SEARCH_ROOT_INIT && dut.nnue_update_resp_valid
-                    && dut.nnue_plan[dut.nnue_update_resp_tid].mover.piece_type == KING
-                    && dut.nnue_plan[dut.nnue_update_resp_tid].from_pos[2:0] == BoardFile'(4)
-                    && (dut.nnue_plan[dut.nnue_update_resp_tid].to_pos[2:0] == BoardFile'(2)
-                        || dut.nnue_plan[dut.nnue_update_resp_tid].to_pos[2:0]
+                    && dut.thread_data[dut.nnue_update_resp_tid].nnue_plan.mover.piece_type == KING
+                    && dut.thread_data[dut.nnue_update_resp_tid].nnue_plan.from_pos[2:0] == BoardFile'(4)
+                    && (dut.thread_data[dut.nnue_update_resp_tid].nnue_plan.to_pos[2:0] == BoardFile'(2)
+                        || dut.thread_data[dut.nnue_update_resp_tid].nnue_plan.to_pos[2:0]
                             == BoardFile'(6))) begin
                 nnue_castle_request_count_correct &=
                     nnue_castle_request_count[dut.nnue_update_resp_tid] == 4;
@@ -358,18 +358,18 @@
             if (dut.state != CTRL_SEARCH_ROOT_INIT && dut.nnue_update_resp_valid) begin
                 automatic ThreadID completed_thread = dut.nnue_update_resp_tid;
                 automatic logic is_castle =
-                    dut.nnue_plan[completed_thread].mover.piece_type == KING
-                    && dut.nnue_plan[completed_thread].from_pos[2:0] == BoardFile'(4)
-                    && (dut.nnue_plan[completed_thread].to_pos[2:0] == BoardFile'(2)
-                        || dut.nnue_plan[completed_thread].to_pos[2:0] == BoardFile'(6));
+                    dut.thread_data[completed_thread].nnue_plan.mover.piece_type == KING
+                    && dut.thread_data[completed_thread].nnue_plan.from_pos[2:0] == BoardFile'(4)
+                    && (dut.thread_data[completed_thread].nnue_plan.to_pos[2:0] == BoardFile'(2)
+                        || dut.thread_data[completed_thread].nnue_plan.to_pos[2:0] == BoardFile'(6));
                 automatic logic is_en_passant =
-                    dut.nnue_plan[completed_thread].mover.piece_type == PAWN
-                    && dut.nnue_plan[completed_thread].capture_valid
-                    && dut.nnue_plan[completed_thread].capture_pos
-                        != dut.nnue_plan[completed_thread].to_pos;
+                    dut.thread_data[completed_thread].nnue_plan.mover.piece_type == PAWN
+                    && dut.thread_data[completed_thread].nnue_plan.capture_valid
+                    && dut.thread_data[completed_thread].nnue_plan.capture_pos
+                        != dut.thread_data[completed_thread].nnue_plan.to_pos;
                 automatic logic is_promotion =
-                    dut.nnue_plan[completed_thread].mover.piece_type == PAWN
-                    && dut.nnue_plan[completed_thread].placed.piece_type != PAWN;
+                    dut.thread_data[completed_thread].nnue_plan.mover.piece_type == PAWN
+                    && dut.thread_data[completed_thread].nnue_plan.placed.piece_type != PAWN;
                 if (is_castle || is_en_passant || is_promotion) begin
                     automatic logic [
                         NNUE_STATE_VALUE_COUNT * NNUE_ACCUMULATOR_BITS-1:0]
@@ -379,7 +379,7 @@
                     nnue_en_passant_state_seen |= is_en_passant;
                     nnue_promotion_state_seen |= is_promotion;
                     nnue_special_state_correct &=
-                        dut.nnue_pipeline.nnue_evaluator.read_state(int'(completed_thread), nnue_defs::NnueSlot'(dut.nnue_plan[completed_thread].child_ply)) === expected;
+                        dut.nnue_pipeline.nnue_evaluator.read_state(int'(completed_thread), nnue_defs::NnueSlot'(dut.thread_data[completed_thread].nnue_plan.child_ply)) === expected;
                 end
             end
             if (dut.state == CTRL_SEARCH_ROOT_INIT
@@ -390,42 +390,42 @@
             end
             if (dut.state == CTRL_SEARCH_RUN && previous_setup_state == CTRL_SEARCH_ITER_START)
                 for (int idx = 0; idx < THREAD_COUNT; idx++)
-                    check(dut.nnue_state_valid[idx] && dut.nnue_pipeline.nnue_evaluator.read_state(idx, '0)
+                    check(dut.thread_ctrl[idx].nnue_state_valid && dut.nnue_pipeline.nnue_evaluator.read_state(idx, '0)
                         === reference_nnue_state(dut.active_board), "rebuilt root matches the active position");
             previous_setup_state = dut.state;
             previous_setup_thread = dut.nnue_pipeline.root_tid;
             for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                if (dut.search_stack_top[idx].entered_by_null
-                        && dut.search_thread_phase[idx] == SEARCH_PHASE_READY) begin
+                if (dut.search_running && dut.search_stack_top[idx].entered_by_null
+                        && dut.search_thread_state[idx] == SEARCH_STATE_READY) begin
                     nnue_null_state_seen = 1'b1;
-                    nnue_null_state_correct &= dut.nnue_state_valid[idx]
-                        && !dut.nnue_plan_pending[idx];
+                    nnue_null_state_correct &= dut.thread_ctrl[idx].nnue_state_valid
+                        && !dut.thread_ctrl[idx].nnue_plan_pending;
                     check(dut.search_stack_top[idx].repetition_start
-                            == dut.search_ply[idx] + PlyIndex'(1),
+                            == dut.thread_ctrl[idx].ply + PlyIndex'(1),
                         "null child excludes its unwritten repetition slot");
                 end
-                if (dut.nnue_plan_pending[idx])
+                if (dut.thread_ctrl[idx].nnue_plan_pending)
                     nnue_pending_state_invalid &=
-                        !dut.nnue_state_valid[idx];
-                if (dut.nnue_plan_pending[idx] && dut.nnue_plan[idx].reverse)
+                        !dut.thread_ctrl[idx].nnue_state_valid;
+                if (dut.thread_ctrl[idx].nnue_plan_pending && dut.thread_data[idx].nnue_plan.reverse)
                     nnue_reverse_delta_seen = 1'b1;
-                if (dut.nnue_plan_pending[idx] && dut.nnue_plan[idx].real_move
-                        && dut.nnue_plan[idx].mover.piece_type == KING) begin
+                if (dut.thread_ctrl[idx].nnue_plan_pending && dut.thread_data[idx].nnue_plan.real_move
+                        && dut.thread_data[idx].nnue_plan.mover.piece_type == KING) begin
                     automatic logic is_castle =
-                        dut.nnue_plan[idx].from_pos[2:0] == BoardFile'(4)
-                        && (dut.nnue_plan[idx].to_pos[2:0] == BoardFile'(2)
-                            || dut.nnue_plan[idx].to_pos[2:0] == BoardFile'(6));
+                        dut.thread_data[idx].nnue_plan.from_pos[2:0] == BoardFile'(4)
+                        && (dut.thread_data[idx].nnue_plan.to_pos[2:0] == BoardFile'(2)
+                            || dut.thread_data[idx].nnue_plan.to_pos[2:0] == BoardFile'(6));
                     if (is_castle) begin
                         nnue_king_delta_correct &=
-                            !dut.nnue_plan[idx].copy;
+                            !dut.thread_data[idx].nnue_plan.copy;
                     end else begin
                         nnue_king_delta_seen = 1'b1;
                         nnue_king_delta_correct &=
-                            !dut.nnue_plan[idx].copy;
+                            !dut.thread_data[idx].nnue_plan.copy;
                     end
-                    if (dut.nnue_plan[idx].from_pos == Position'(4)
-                            && dut.nnue_plan[idx].to_pos == Position'(6)
-                            && !dut.nnue_plan[idx].copy)
+                    if (dut.thread_data[idx].nnue_plan.from_pos == Position'(4)
+                            && dut.thread_data[idx].nnue_plan.to_pos == Position'(6)
+                            && !dut.thread_data[idx].nnue_plan.copy)
                         nnue_castle_delta_seen = 1'b1;
                 end
                 if (lmr_depth_check_pending[idx]) begin
@@ -451,7 +451,6 @@
                 end
                 // Stack payload is meaningful only after a search root is initialized.
                 if (dut.state == CTRL_SEARCH_RUN
-                        && dut.search_thread_phase[idx] != SEARCH_PHASE_IDLE
                         && dut.search_stack_top[idx].scout_search && !pvs_scout_seen) begin
                     pvs_scout_seen = 1'b1;
                     check(dut.search_stack_top[idx].beta == dut.search_stack_top[idx].alpha + EvalScore'(1),
@@ -467,34 +466,34 @@
                     root_first_stack_move[idx] = dut.search_stack_top[idx].move;
                     root_stack_capture_pending[idx] = 1'b0;
                 end
-                if (dut.search_thread_phase[idx] == SEARCH_PHASE_READY) begin
-                    thread_ready_phase_seen[idx] = 1'b1;
+                if (dut.search_running && dut.search_thread_state[idx] == SEARCH_STATE_READY) begin
+                    thread_ready_state_seen[idx] = 1'b1;
                 end
-                if (dut.search_thread_phase[idx] == SEARCH_PHASE_MOVE_WAIT) begin
-                    thread_move_phase_seen[idx] = 1'b1;
+                if (dut.search_thread_state[idx] == SEARCH_STATE_MOVE_WAIT) begin
+                    thread_move_state_seen[idx] = 1'b1;
                 end
-                if (dut.search_thread_phase[idx] == SEARCH_PHASE_BOARD_WAIT) begin
-                    thread_board_phase_seen[idx] = 1'b1;
+                if (dut.search_thread_state[idx] == SEARCH_STATE_BOARD_WAIT) begin
+                    thread_board_state_seen[idx] = 1'b1;
                 end
-                if (dut.search_thread_phase[idx] == SEARCH_PHASE_EVAL_WAIT) begin
-                    thread_eval_phase_seen[idx] = 1'b1;
+                if (dut.search_thread_state[idx] == SEARCH_STATE_EVAL_WAIT) begin
+                    thread_eval_state_seen[idx] = 1'b1;
                 end
-                if (dut.search_thread_phase[idx] == SEARCH_PHASE_STORE_PUBLISH) begin
-                    thread_store_phase_seen[idx] = 1'b1;
+                if (dut.search_thread_state[idx] == SEARCH_STATE_STORE_PUBLISH) begin
+                    thread_store_state_seen[idx] = 1'b1;
                 end
-                if (dut.search_board_inflight[idx]) begin
-                    thread_board_inflight_seen[idx] = 1'b1;
+                if (dut.accepts[idx].board) begin
+                    thread_board_accepted_seen[idx] = 1'b1;
                 end
-                if (dut.search_move_inflight[idx]) begin
-                    thread_move_inflight_seen[idx] = 1'b1;
+                if (dut.accepts[idx].pop || dut.accepts[idx].move_cmd) begin
+                    thread_move_accepted_seen[idx] = 1'b1;
                 end
-                if (dut.search_thread_phase[idx] == SEARCH_PHASE_EVAL_WAIT) begin
+                if (dut.search_thread_state[idx] == SEARCH_STATE_EVAL_WAIT) begin
                     thread_eval_inflight_seen[idx] = 1'b1;
                 end
-                if (dut.search_tt_lookup_inflight[idx]) begin
+                if (dut.search_thread_state[idx] == SEARCH_STATE_TT_WAIT) begin
                     thread_tt_lookup_inflight_seen[idx] = 1'b1;
                 end
-                if (dut.search_thread_phase[idx] == SEARCH_PHASE_STORE_PUBLISH) begin
+                if (dut.search_thread_state[idx] == SEARCH_STATE_STORE_PUBLISH) begin
                     thread_tt_store_inflight_seen[idx] = 1'b1;
                 end
             end
@@ -505,25 +504,25 @@
                 move_inflight_count = 0;
                 active_pipeline_count = 0;
                 for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    if (dut.search_move_inflight[idx]) move_inflight_count += 1;
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_MOVE_WAIT) move_inflight_count += 1;
                 end
                 if (move_inflight_count > 1) begin
                     multi_move_inflight_seen = 1'b1;
                 end
                 for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    if (dut.search_board_inflight[idx]) begin
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_BOARD_WAIT) begin
                         active_pipeline_count += 1;
                         break;
                     end
                 end
                 for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    if (dut.search_move_inflight[idx]) begin
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_MOVE_WAIT) begin
                         active_pipeline_count += 1;
                         break;
                     end
                 end
                 for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    if (dut.search_thread_phase[idx] == SEARCH_PHASE_EVAL_WAIT) begin
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_EVAL_WAIT) begin
                         active_pipeline_count += 1;
                         break;
                     end
@@ -535,19 +534,17 @@
             if (dut.state == CTRL_SEARCH_RUN) begin
                 search_dispatch_state_seen = 1'b1;
                 for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    if (dut.search_thread_phase[idx] == SEARCH_PHASE_STORE_PUBLISH) begin
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_STORE_PUBLISH) begin
                         store_wait_dispatch_seen = 1'b1;
                     end
-                    if (dut.search_thread_phase[idx] == SEARCH_PHASE_MOVE_WAIT
-                            && dut.search_return_valid[idx]
-                            && !dut.search_move_inflight[idx]) begin
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_FOLD) begin
                         return_pending_dispatch_seen = 1'b1;
                     end
                 end
             end
             if (dut.state == CTRL_SEARCH_RUN && dut.tt_consume_valid) begin
                 tt_response_consume_seen = 1'b1;
-                if (dut.search_tt_response_pending[dut.tt_consume_tid])
+                if (dut.search_thread_state[dut.tt_consume_tid] == SEARCH_STATE_TT_CONSUME)
                     tt_response_buffered_consume_seen = 1'b1;
             end
             if (dut.state == CTRL_SEARCH_RUN
@@ -577,7 +574,7 @@
                 if (dut.search_stack_top[int'(dut.tt_lookup_req.thread_id)].count_move_on_return) begin
                     if (dut.search_stack_top[int'(dut.tt_lookup_req.thread_id)].remaining_depth
                             < dut.search_thread_target_depth[int'(dut.tt_lookup_req.thread_id)]
-                                - 5'(dut.search_ply[int'(dut.tt_lookup_req.thread_id)])) begin
+                                - 5'(dut.thread_ctrl[int'(dut.tt_lookup_req.thread_id)].ply)) begin
                         lmr_reduced_tt_depth_seen = 1'b1;
                     end
                 end
@@ -599,16 +596,16 @@
                 end
             end
             if (dut.repetition_req_valid
-                    && dut.search_tt_validation_pending[int'(dut.repetition_tid)]) begin
+                    && dut.thread_ctrl[int'(dut.repetition_tid)].tt_validation_pending) begin
                 tt_validation_repetition_count += 1;
             end
             for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                if (dut.search_tt_validation_passed[idx]) begin
+                if (dut.thread_ctrl[idx].tt_validation_passed) begin
                     tt_validation_pass_count += 1;
                 end
             end
             if (dut.repetition_resp_valid
-                    && dut.search_tt_validation_pending[int'(dut.repetition_resp_tid)]
+                    && dut.thread_ctrl[int'(dut.repetition_resp_tid)].tt_validation_pending
                     && dut.repetition_resp_previous_count != 2'd0) begin
                 tt_validation_repeat_reject_count += 1;
             end
@@ -623,18 +620,18 @@
                         && dut.search_board[validation_tid].halfmove_clock
                             > HalfmoveClock'(search_config::TT_VALIDATE_BYPASS_HALFMOVES)
                         && validation_resp.score <= DRAW_EVAL_SCORE
-                        && !dut.search_tt_validation_passed[validation_tid]) begin
+                        && !dut.thread_ctrl[validation_tid].tt_validation_passed) begin
                     tt_validation_nonpositive_reject_count += 1;
                 end
             end
             if (dut.move_cmd_resp_valid
-                    && dut.search_tt_validation_pending[int'(dut.move_cmd_resp_thread)]
+                    && dut.thread_ctrl[int'(dut.move_cmd_resp_thread)].tt_validation_pending
                     && !dut.move_cmd_resp_direct_valid) begin
                 tt_validation_illegal_reject_count += 1;
             end
             if (dut.board_pipeline.stage_valid[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1]
-                    && dut.search_tt_validation_pending[
-                        int'(dut.board_pipeline.stage_tid[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1])]
+                    && dut.thread_ctrl[
+                        int'(dut.board_pipeline.stage_tid[BOARD_UPDATE_PIPELINE_STAGE_CNT - 1])].tt_validation_pending
                     && dut.board_pipeline.resp_mover_in_check) begin
                 tt_validation_illegal_reject_count += 1;
             end
@@ -660,11 +657,11 @@
             // Null children use their own reduction and must not be checked
             // against the real-move LMR depth calculation.
             if (dut.search_board_issue_valid && !dut.search_board_issue_is_null
-                    && dut.search_thread_phase[int'(dut.scheduler.search_board_issue_thread)] != SEARCH_PHASE_REVERSE_WAIT) begin
+                    && dut.search_thread_state[int'(dut.scheduler.search_board_issue_thread)] != SEARCH_STATE_REVERSE_WAIT) begin
                 automatic int lmr_tid;
                 lmr_tid = int'(dut.scheduler.search_board_issue_thread);
                 lmr_issue_legal_count[lmr_tid] = dut.search_stack_top[lmr_tid].legal_move_count;
-                if (dut.search_pvs_research[lmr_tid]) begin
+                if (dut.thread_ctrl[lmr_tid].pvs_research) begin
                     lmr_recovery_issue_seen = 1'b1;
                     lmr_full_tt_pending[lmr_tid] = 1'b1;
                     // Depth-zero roots can re-search a scout into quiescence at depth zero.
@@ -672,10 +669,10 @@
                         ? 8'd0 : 8'(dut.search_stack_top[lmr_tid].remaining_depth - 1'b1);
                     lmr_recovery_check_pending[lmr_tid] = 1'b1;
                 end else if (dut.board_pipeline.policy.lmr_eligible(
-                        dut.search_ply[lmr_tid],
+                        dut.thread_ctrl[lmr_tid].ply,
                         dut.search_stack_top[lmr_tid].remaining_depth,
                         dut.search_stack_top[lmr_tid].legal_move_count,
-                        dut.search_pvs_research[lmr_tid])) begin
+                        dut.thread_ctrl[lmr_tid].pvs_research)) begin
                     lmr_reduced_issue_seen = 1'b1;
                     // Observe the candidate source, independently of the local
                     // depth-write implementation inside the controller.
@@ -685,7 +682,7 @@
                         dut.scheduler.move_board_bypass_valid
                             ? (dut.move_pop_resp_valid && dut.move_pop_resp_found
                                 ? dut.move_pop_resp_bucket : QUIET_MEDIUM_BUCKET)
-                            : dut.search_pending_move_bucket[lmr_tid]));
+                            : dut.thread_data[lmr_tid].pending_move_bucket));
                     lmr_depth_check_pending[lmr_tid] = 1'b1;
                 end
             end
@@ -703,15 +700,14 @@
             if (dut.repetition_resp_valid && dut.repetition_resp_epoch == dut.repetition_epoch
                     && dut.repetition_resp_is_draw
                     && observed_repetition_pending[dut.repetition_resp_tid]
-                    && dut.search_ply[dut.repetition_resp_tid] != PlyIndex'(0))
+                    && dut.thread_ctrl[dut.repetition_resp_tid].ply != PlyIndex'(0))
                 repetition_child_draw_seen = 1'b1;
             if (dut.state == CTRL_SEARCH_RUN) begin
                 automatic bit all_active;
 
                 all_active = 1'b1;
                 for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    if (dut.search_thread_phase[idx] == SEARCH_PHASE_IDLE
-                            || dut.search_thread_phase[idx] == SEARCH_PHASE_DONE) begin
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_DONE) begin
                         all_active = 1'b0;
                     end
                 end
@@ -746,14 +742,14 @@
                 thread_eval_tag_seen[int'(dut.search_eval_result_thread_id)] = 1'b1;
             end
             if (dut.search_running && dut.nnue_eval_resp_valid)
-                check(dut.search_thread_phase[dut.nnue_eval_resp_tid] == SEARCH_PHASE_EVAL_WAIT,
+                check(dut.search_thread_state[dut.nnue_eval_resp_tid] == SEARCH_STATE_EVAL_WAIT,
                     "evaluation returns to a waiting thread");
             if (dut.state == CTRL_SEARCH_RUN && dut.search_board_issue_valid) begin
                 automatic int issue_tid = int'(dut.scheduler.search_board_issue_thread);
                 thread_move_handoff_seen[int'(dut.scheduler.search_board_issue_thread)] = 1'b1;
                 if (dut.board_update_op == BOARD_PUSH_MOVE_OP
                         || dut.board_update_op == BOARD_PUSH_NULL_OP)
-                    check(dut.search_node_init_done[issue_tid],
+                    check(dut.thread_ctrl[issue_tid].node_init_done,
                         "move memory is initialized before descent");
                 if (dut.board_update_op == BOARD_PUSH_NULL_OP) null_push_seen = 1'b1;
                 if (dut.board_update_op == BOARD_REVERSE_MOVE_OP
@@ -762,21 +758,20 @@
             end
             if (dut.state == CTRL_SEARCH_RUN) begin
                 for (int idx = 0; idx < THREAD_COUNT; idx++) begin
-                    if (dut.search_thread_phase[idx] == SEARCH_PHASE_MOVE_WAIT
-                            && dut.search_return_valid[idx]) begin
+                    if (dut.search_thread_state[idx] == SEARCH_STATE_FOLD) begin
                         thread_eval_handoff_seen[idx] = 1'b1;
                     end
                 end
             end
             if (dut.state == CTRL_SEARCH_RUN
                     && dut.search_board_issue_valid
-                    && dut.search_ply[dut.scheduler.search_board_issue_thread] == PlyIndex'(0)) begin
+                    && dut.thread_ctrl[dut.scheduler.search_board_issue_thread].ply == PlyIndex'(0)) begin
                 if (!root_push_seen[int'(dut.scheduler.search_board_issue_thread)]) begin
                     root_push_seen[int'(dut.scheduler.search_board_issue_thread)] = 1'b1;
                     root_first_move[int'(dut.scheduler.search_board_issue_thread)] =
                         dut.scheduler.move_board_bypass_valid
                             ? dut.scheduler.move_board_bypass_move
-                            : dut.search_pending_move[dut.scheduler.search_board_issue_thread];
+                            : dut.thread_data[dut.scheduler.search_board_issue_thread].pending_move;
                 end
             end
             if (dut.search_board_result_valid
@@ -799,7 +794,7 @@
                     check(dut.search_stack_top[tid].rfp_eligible == dut.node_policy_pipeline.rfp_node_eligible(
                             dut.search_stack_top[tid].remaining_depth,
                             dut.search_stack_top[tid].zero_window_node,
-                            dut.search_board_in_check[tid], dut.search_stack_top[tid].beta),
+                            dut.thread_ctrl[tid].node.in_check, dut.search_stack_top[tid].beta),
                         "cached RFP eligibility matches the node entry window");
                     check(dut.search_stack_top[tid].null_eligible
                             == (dut.node_policy_pipeline.null_candidate(dut.scheduler.tt_context[tid])
@@ -816,7 +811,7 @@
             && dut.board_pipeline.stage_valid[BOARD_UPDATE_PIPELINE_STAGE_CNT-1]
             && dut.board_pipeline.stage_op[BOARD_UPDATE_PIPELINE_STAGE_CNT-1] == BOARD_REVERSE_MOVE_OP) begin
         automatic ThreadID tid = dut.board_pipeline.stage_tid[BOARD_UPDATE_PIPELINE_STAGE_CNT-1];
-        automatic nnue_defs::NnueSlot before_count = dut.nnue_cached_reverses[tid];
+        automatic nnue_defs::NnueSlot before_count = dut.thread_data[tid].nnue_cached_reverses;
         automatic PlyIndex parent = dut.board_pipeline.stage_ply[BOARD_UPDATE_PIPELINE_STAGE_CNT-1] - PlyIndex'(1);
         if (before_count != 0) begin
             automatic logic [NNUE_STATE_VALUE_COUNT*NNUE_ACCUMULATOR_BITS-1:0] expected
@@ -825,9 +820,9 @@
             check(!(dut.nnue_pipeline.feature_valid && dut.nnue_pipeline.feature_req.thread_id == tid),
                 "cached pop issues no NNUE request");
             #1;
-            check(dut.nnue_cached_reverses[tid] == before_count-1
-                    && nnue_defs::NnueSlot'(dut.search_ply[tid]) == nnue_defs::NnueSlot'(parent)
-                    && dut.nnue_state_valid[tid] && !dut.nnue_plan_pending[tid],
+            check(dut.thread_data[tid].nnue_cached_reverses == before_count-1
+                    && nnue_defs::NnueSlot'(dut.thread_ctrl[tid].ply) == nnue_defs::NnueSlot'(parent)
+                    && dut.thread_ctrl[tid].nnue_state_valid && !dut.thread_ctrl[tid].nnue_plan_pending,
                 "cached pop selects its parent and decrements the counter");
             check(dut.nnue_pipeline.nnue_evaluator.read_state(int'(tid), nnue_defs::NnueSlot'(parent)) === expected,
                 "cached parent matches independent full-board NNUE reconstruction");

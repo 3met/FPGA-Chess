@@ -30,7 +30,7 @@ Search nodes are counted when a speculative real move passes king-safety validat
 
 ## Thread State and Scheduling
 
-Each thread keeps its current board, incremental state, live node, root ponder reply, phase, and in-flight flags. The thread holds the root node and return score stable until the iteration controller consumes them. The search stack shares one RAM for frozen parents across threads. Shared board and node policy logic computes tagged decisions, while each thread applies its own accepted requests and completions. A shared iteration controller handles window retries and depth changes.
+Each thread keeps its current board, incremental state, live node, root ponder reply, FSM state, and in-flight flags. The thread holds the root node and return score stable until the iteration controller consumes them. The search stack shares one RAM for frozen parents across threads. Shared board and node policy logic computes tagged decisions, while each thread applies its own accepted requests and completions. A shared iteration controller handles window retries and depth changes.
 
 The controller schedules thread work across board update, move generation, NNUE evaluation, repetition checking, and TT lookup/store. Requests and responses carry routing metadata, allowing completions from different threads and subsystems to overlap safely. The orchestration contract is defined in [search controller](../rtl/engine/search/README.md).
 

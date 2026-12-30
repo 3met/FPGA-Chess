@@ -9,11 +9,11 @@
         request.operation = ENGINE_CTRL_SEARCH_DEPTH;
         request.depth_limit = 8'd3;
         pulse_request(request, "search before hardware reset");
-        while (!(during_nnue_write ? dut.nnue_pipeline.nnue_evaluator.state_write_enable : dut.search_board_inflight[0]) && wait_cycles < 200000) begin
+        while (!(during_nnue_write ? dut.nnue_pipeline.nnue_evaluator.state_write_enable : dut.search_thread_state[0] == SEARCH_STATE_BOARD_WAIT) && wait_cycles < 200000) begin
             do_clock(1);
             wait_cycles++;
         end
-        check(during_nnue_write ? dut.nnue_pipeline.nnue_evaluator.state_write_enable : dut.search_board_inflight[0],
+        check(during_nnue_write ? dut.nnue_pipeline.nnue_evaluator.state_write_enable : dut.search_thread_state[0] == SEARCH_STATE_BOARD_WAIT,
             "reset interrupts the selected board/NNUE operation");
         reset_dut();
         run_search_depth(8'd1, "reset during search restores startpos");
@@ -37,7 +37,7 @@
         end
         check(cycles < 200000, "Kill targets a pending reverse operation");
         interrupted_thread = dut.scheduler.search_board_issue_thread;
-        interrupted_ply = dut.search_ply[interrupted_thread];
+        interrupted_ply = dut.thread_ctrl[interrupted_thread].ply;
         request = zero_request();
         request.operation = ENGINE_CTRL_KILL;
         req = request;
@@ -53,10 +53,10 @@
         wait_response("reverse-issue Kill");
         check(!resp.error && resp.end_reason == ENGINE_END_KILLED,
             "reverse-issue Kill completes successfully");
-        check(dut.search_ply[interrupted_thread] == interrupted_ply,
+        check(dut.thread_ctrl[interrupted_thread].ply == interrupted_ply,
             "suppressed reverse leaves its thread at the existing ply");
         for (int tid = 0; tid < THREAD_COUNT; tid++)
-            check(!dut.nnue_state_valid[tid], "Kill discards all accumulator ownership");
+            check(!dut.thread_ctrl[tid].nnue_state_valid, "Kill discards all accumulator ownership");
         new_game();
         reset_dut();
     endtask : kill_on_reverse_issue
@@ -78,13 +78,13 @@
                 && dut.board_pipeline.stage_op[stage_index] == BOARD_PUSH_MOVE_OP
                 && !dut.board_pipeline.policy.parent_futility_eligible_q
                 && dut.board_pipeline.policy.futility_move_eligible(
-                    dut.search_ply[tid], dut.board_pipeline.policy.depth_d,
-                    dut.search_board_in_check[tid], 1'b0,
-                    chess_helpers::is_quiet_move(dut.search_board[tid], dut.search_pending_move[tid]),
-                    chess_helpers::is_promotion_move(dut.search_board[tid], dut.search_pending_move[tid]),
+                    dut.thread_ctrl[tid].ply, dut.board_pipeline.policy.depth_d,
+                    dut.thread_ctrl[tid].node.in_check, 1'b0,
+                    chess_helpers::is_quiet_move(dut.search_board[tid], dut.thread_data[tid].pending_move),
+                    chess_helpers::is_promotion_move(dut.search_board[tid], dut.thread_data[tid].pending_move),
                     dut.search_stack_top[tid].has_tt_move
-                        && dut.search_pending_move[tid] == dut.search_stack_top[tid].tt_move,
-                    dut.search_stack_top[tid].has_legal, dut.search_pvs_research[tid]);
+                        && dut.thread_data[tid].pending_move == dut.search_stack_top[tid].tt_move,
+                    dut.search_stack_top[tid].has_legal, dut.thread_ctrl[tid].pvs_research);
             if (!found) begin
                 do_clock(1);
                 wait_cycles++;
@@ -179,21 +179,21 @@
         #1;
         check(!dut.node_policy_pipeline.tt_score_cutoff_eligible(dut.scheduler.tt_context[0]),
             {label, " root score is cutoff-ineligible"});
-        dut.threads[0].context_regs.search_ply = PlyIndex'(1);
-        dut.threads[0].context_regs.search_repetition_seen_before = 1'b0;
-        dut.threads[0].context_regs.search_board.halfmove_clock = 0;
+        dut.threads[0].context_regs.ctrl.ply = PlyIndex'(1);
+        dut.threads[0].context_regs.ctrl.repetition_seen_before = 1'b0;
+        dut.threads[0].context_regs.ctrl.halfmove_clock = 0;
         // These direct policy checks complete without a clock edge; restore the fixture afterward.
-        dut.threads[0].context_regs.search_stack_top.remaining_depth = 5'd1;
+        dut.threads[0].context_regs.ctrl.node.remaining_depth = 5'd1;
         #1;
         check(dut.node_policy_pipeline.tt_score_cutoff_eligible(dut.scheduler.tt_context[0]),
             {label, " child score remains cutoff-eligible"});
-        dut.threads[0].context_regs.search_repetition_seen_before = 1'b1;
+        dut.threads[0].context_regs.ctrl.repetition_seen_before = 1'b1;
         #1;
         check(!dut.node_policy_pipeline.tt_score_cutoff_eligible(dut.scheduler.tt_context[0]),
             {label, " repeated child rejects TT score cutoffs"});
-        dut.threads[0].context_regs.search_stack_top.remaining_depth = saved_depth;
-        dut.threads[0].context_regs.search_ply = PlyIndex'(0);
-        dut.threads[0].context_regs.search_repetition_seen_before = 1'b0;
+        dut.threads[0].context_regs.ctrl.node.remaining_depth = saved_depth;
+        dut.threads[0].context_regs.ctrl.ply = PlyIndex'(0);
+        dut.threads[0].context_regs.ctrl.repetition_seen_before = 1'b0;
         preload_root_tt(cached_move, EvalScore'(600), TTDepth'(9));
         run_search_depth_record(8'd1, {label, " root hit"},
             best_move, score, nodes);
@@ -205,94 +205,65 @@
     // the node or overwrite the response context with a synthetic child probe.
     task automatic run_tt_validation_priority_test();
         new_game();
+        // Exercise active dispatch without clocking the synthetic node into the pipelines.
+        force dut.search_running = 1'b1;
         for (int i = 0; i < THREAD_COUNT; i++) begin
             priority_test[i] = 1'b1;
             #8;
             priority_test[i] = 1'b0;
         end
+        release dut.search_running;
     endtask
 
     // Generated owners have constant indices. Exercise each context without a clock edge.
     for (genvar tid = 0; tid < THREAD_COUNT; tid++) begin : gen_priority_test
         always @(posedge priority_test[tid]) begin
-            automatic FullBoard saved_board = dut.threads[tid].context_regs.search_board;
-            automatic SearchThreadPhase saved_phase = dut.threads[tid].context_regs.search_thread_phase;
-            automatic PlyIndex saved_ply = dut.threads[tid].context_regs.search_ply;
-            automatic logic saved_node_init_done = dut.threads[tid].context_regs.search_node_init_done;
-            // Save the mutated fields without a simulator-dependent hierarchical type lookup.
-            automatic logic saved_tt_checked = dut.threads[tid].context_regs.search_stack_top.tt_checked;
-            automatic logic saved_has_tt_move = dut.threads[tid].context_regs.search_stack_top.has_tt_move;
-            automatic Move saved_tt_move = dut.threads[tid].context_regs.search_stack_top.tt_move;
-            automatic MoveOrderState saved_move_order_state = dut.threads[tid].context_regs.search_stack_top.move_order_state;
-            automatic EvalScore saved_beta = dut.threads[tid].context_regs.search_stack_top.beta;
-            automatic EvalScore saved_alpha = dut.threads[tid].context_regs.search_stack_top.alpha;
-            automatic logic saved_unit_window = dut.threads[tid].context_regs.search_stack_top.unit_window;
-            automatic logic saved_zero_window_node = dut.threads[tid].context_regs.search_stack_top.zero_window_node;
-            automatic logic saved_rfp_checked = dut.threads[tid].context_regs.search_stack_top.rfp_checked;
-            automatic logic saved_rfp_eligible = dut.threads[tid].context_regs.search_stack_top.rfp_eligible;
-            automatic logic saved_null_eligible = dut.threads[tid].context_regs.search_stack_top.null_eligible;
-            automatic logic saved_null_attempted = dut.threads[tid].context_regs.search_stack_top.null_attempted;
-            automatic int saved_remaining_depth = int'(dut.threads[tid].context_regs.search_stack_top.remaining_depth);
+            automatic thread_defs::ThreadSearchState saved_ctrl = dut.threads[tid].context_regs.ctrl;
+            automatic thread_defs::NodeData saved_node = dut.threads[tid].context_regs.writeback.data.node;
 
             // No clock edge occurs during these scheduler policy checks.
-            dut.threads[tid].context_regs.search_thread_phase = SEARCH_PHASE_READY;
-            dut.threads[tid].context_regs.search_ply = PlyIndex'(1);
-            dut.threads[tid].context_regs.search_board.halfmove_clock = HalfmoveClock'(0);
-            dut.threads[tid].context_regs.search_stack_top.tt_checked = 1'b1;
-            dut.threads[tid].context_regs.search_stack_top.has_tt_move = 1'b1;
-            dut.threads[tid].context_regs.search_stack_top.tt_move = make_move(Position'(12), Position'(28), PROMO_QUEEN);
-            dut.threads[tid].context_regs.search_stack_top.move_order_state = MOVE_ORDER_DIRECT;
-            dut.threads[tid].context_regs.search_stack_top.beta = EvalScore'(100);
-            dut.threads[tid].context_regs.search_stack_top.alpha = EvalScore'(99);
-            dut.threads[tid].context_regs.search_stack_top.unit_window = 1'b1;
-            dut.threads[tid].context_regs.search_stack_top.zero_window_node = 1'b1;
-            dut.threads[tid].context_regs.search_stack_top.rfp_checked = 1'b1;
-            dut.threads[tid].context_regs.search_stack_top.null_attempted = 1'b0;
-            dut.threads[tid].context_regs.search_stack_top.remaining_depth = search_config::NULL_MINIMUM_DEPTH;
-            dut.threads[tid].context_regs.search_stack_top.null_eligible = 1'b1;
-            dut.threads[tid].context_regs.search_node_init_done = 1'b1;
-            dut.threads[tid].context_regs.search_tt_validation_pending = 1'b0;
+            dut.threads[tid].context_regs.ctrl.state = SEARCH_STATE_READY;
+            dut.threads[tid].context_regs.ctrl.ply = PlyIndex'(1);
+            dut.threads[tid].context_regs.ctrl.halfmove_clock = HalfmoveClock'(0);
+            dut.threads[tid].context_regs.ctrl.node.tt_checked = 1'b1;
+            dut.threads[tid].context_regs.ctrl.node.has_tt_move = 1'b1;
+            dut.threads[tid].context_regs.ctrl.node.tt_move = make_move(Position'(12), Position'(28), PROMO_QUEEN);
+            dut.threads[tid].context_regs.ctrl.node.move_order_state = MOVE_ORDER_DIRECT;
+            dut.threads[tid].context_regs.writeback.data.node.beta = EvalScore'(100);
+            dut.threads[tid].context_regs.writeback.data.node.alpha = EvalScore'(99);
+            dut.threads[tid].context_regs.ctrl.node.unit_window = 1'b1;
+            dut.threads[tid].context_regs.writeback.data.node.zero_window_node = 1'b1;
+            dut.threads[tid].context_regs.ctrl.node.rfp_checked = 1'b1;
+            dut.threads[tid].context_regs.ctrl.node.null_attempted = 1'b0;
+            dut.threads[tid].context_regs.ctrl.node.remaining_depth = search_config::NULL_MINIMUM_DEPTH;
+            dut.threads[tid].context_regs.ctrl.node.null_eligible = 1'b1;
+            dut.threads[tid].context_regs.ctrl.node_init_done = 1'b1;
+            dut.threads[tid].context_regs.ctrl.tt_validation_pending = 1'b0;
             #1;
             check(dut.actions[tid].null_move, "fixture permits a null probe before TT validation");
-            dut.threads[tid].context_regs.search_tt_validation_pending = 1'b1;
+            dut.threads[tid].context_regs.ctrl.tt_validation_pending = 1'b1;
             #1;
             check(!dut.actions[tid].null_move && dut.actions[tid].move_cmd,
                 "pending TT validation selects the real move before a null probe");
 
-            dut.threads[tid].context_regs.search_stack_top.remaining_depth = search_config::RFP_MAXIMUM_DEPTH;
+            dut.threads[tid].context_regs.ctrl.node.remaining_depth = search_config::RFP_MAXIMUM_DEPTH;
             // A manually constructed probed node must include its cached entry policy.
-            dut.threads[tid].context_regs.search_stack_top.rfp_eligible = dut.node_policy_pipeline.rfp_node_eligible(
-                dut.threads[tid].context_regs.search_stack_top.remaining_depth, dut.threads[tid].context_regs.search_stack_top.zero_window_node,
-                dut.threads[tid].context_regs.search_board_in_check, dut.threads[tid].context_regs.search_stack_top.beta);
-            dut.threads[tid].context_regs.search_stack_top.rfp_checked = 1'b0;
-            dut.threads[tid].context_regs.search_tt_validation_pending = 1'b0;
+            dut.threads[tid].context_regs.ctrl.node.rfp_eligible = dut.node_policy_pipeline.rfp_node_eligible(
+                dut.threads[tid].context_regs.ctrl.node.remaining_depth, dut.threads[tid].context_regs.writeback.data.node.zero_window_node,
+                dut.threads[tid].context_regs.ctrl.node.in_check, dut.threads[tid].context_regs.writeback.data.node.beta);
+            dut.threads[tid].context_regs.ctrl.node.rfp_checked = 1'b0;
+            dut.threads[tid].context_regs.ctrl.tt_validation_pending = 1'b0;
             #1;
             check(dut.actions[tid].rfp && dut.actions[tid].evaluate,
                 "fixture permits reverse futility evaluation before TT validation");
-            dut.threads[tid].context_regs.search_tt_validation_pending = 1'b1;
+            dut.threads[tid].context_regs.ctrl.tt_validation_pending = 1'b1;
             #1;
             check(!dut.actions[tid].rfp && !dut.actions[tid].evaluate
                     && dut.actions[tid].move_cmd,
                 "pending TT validation selects the real move before pruning evaluation");
 
-            dut.threads[tid].context_regs.search_tt_validation_pending = 1'b0;
-            dut.threads[tid].context_regs.search_board = saved_board;
-            dut.threads[tid].context_regs.search_thread_phase = saved_phase;
-            dut.threads[tid].context_regs.search_ply = saved_ply;
-            dut.threads[tid].context_regs.search_node_init_done = saved_node_init_done;
-            dut.threads[tid].context_regs.search_stack_top.tt_checked = saved_tt_checked;
-            dut.threads[tid].context_regs.search_stack_top.has_tt_move = saved_has_tt_move;
-            dut.threads[tid].context_regs.search_stack_top.tt_move = saved_tt_move;
-            dut.threads[tid].context_regs.search_stack_top.move_order_state = saved_move_order_state;
-            dut.threads[tid].context_regs.search_stack_top.beta = saved_beta;
-            dut.threads[tid].context_regs.search_stack_top.alpha = saved_alpha;
-            dut.threads[tid].context_regs.search_stack_top.unit_window = saved_unit_window;
-            dut.threads[tid].context_regs.search_stack_top.zero_window_node = saved_zero_window_node;
-            dut.threads[tid].context_regs.search_stack_top.rfp_checked = saved_rfp_checked;
-            dut.threads[tid].context_regs.search_stack_top.rfp_eligible = saved_rfp_eligible;
-            dut.threads[tid].context_regs.search_stack_top.null_eligible = saved_null_eligible;
-            dut.threads[tid].context_regs.search_stack_top.null_attempted = saved_null_attempted;
-            dut.threads[tid].context_regs.search_stack_top.remaining_depth = saved_remaining_depth;
+            dut.threads[tid].context_regs.ctrl = saved_ctrl;
+            dut.threads[tid].context_regs.writeback.data.node = saved_node;
         end
     end
 
@@ -363,13 +334,13 @@
             thread_tt_store_cursor_seen[idx] = 1'b0;
             thread_tt_response_cursor_seen[idx] = 1'b0;
             thread_return_cursor_seen[idx] = 1'b0;
-            thread_ready_phase_seen[idx] = 1'b0;
-            thread_move_phase_seen[idx] = 1'b0;
-            thread_board_phase_seen[idx] = 1'b0;
-            thread_eval_phase_seen[idx] = 1'b0;
-            thread_store_phase_seen[idx] = 1'b0;
-            thread_board_inflight_seen[idx] = 1'b0;
-            thread_move_inflight_seen[idx] = 1'b0;
+            thread_ready_state_seen[idx] = 1'b0;
+            thread_move_state_seen[idx] = 1'b0;
+            thread_board_state_seen[idx] = 1'b0;
+            thread_eval_state_seen[idx] = 1'b0;
+            thread_store_state_seen[idx] = 1'b0;
+            thread_board_accepted_seen[idx] = 1'b0;
+            thread_move_accepted_seen[idx] = 1'b0;
             thread_eval_inflight_seen[idx] = 1'b0;
             thread_tt_lookup_inflight_seen[idx] = 1'b0;
             thread_tt_store_inflight_seen[idx] = 1'b0;
@@ -395,10 +366,10 @@
         clear_root_push_seen();
         run_search_depth_record(8'd1, label, best_move, score, nodes);
         // Lazy SMP returns when the primary finishes; helpers may be interrupted.
-        check(dut.search_thread_phase[0] == SEARCH_PHASE_DONE,
+        check(dut.search_thread_state[0] == SEARCH_STATE_DONE,
             {label, " primary lifecycle done"});
         for (int idx = 0; idx < THREAD_COUNT; idx++)
-            if (dut.search_thread_phase[idx] != SEARCH_PHASE_DONE)
+            if (dut.search_thread_state[idx] != SEARCH_STATE_DONE)
                 active_threads_at_stop++;
         check(int'(dut.search_active_thread_count) == active_threads_at_stop,
             {label, " active-thread count matches interrupted helpers"});
@@ -416,7 +387,7 @@
         if (THREAD_COUNT > 1)
             check(active_thread_count_decrement_seen, {label, " decremented active-thread count"});
         check(store_wait_dispatch_seen, {label, " held pending TT store in run scheduler"});
-        check(store_wait_issue_seen, {label, " issued pending TT store from store-wait phase"});
+        check(store_wait_issue_seen, {label, " issued pending TT store from store-wait state"});
         check(return_pending_dispatch_seen, {label, " held pending child return in run scheduler"});
         check(move_continuation_seen,
             {label, " dispatched a move-order continuation"});
@@ -430,18 +401,18 @@
                 $sformatf("%s selected active scheduler context for thread %0d", label, idx));
                     check(thread_rr_cursor_seen[idx],
                         $sformatf("%s thread %0d was selected by the run scheduler", label, idx));
-            check(thread_ready_phase_seen[idx],
-                $sformatf("%s thread %0d reached ready phase", label, idx));
-            check(thread_move_phase_seen[idx],
-                $sformatf("%s thread %0d reached move-wait phase", label, idx));
-            check(thread_board_phase_seen[idx],
-                $sformatf("%s thread %0d reached board-wait phase", label, idx));
-            check(thread_eval_phase_seen[idx],
-                $sformatf("%s thread %0d reached eval-wait phase", label, idx));
-            check(thread_board_inflight_seen[idx],
-                $sformatf("%s thread %0d tracked board in-flight", label, idx));
-            check(thread_move_inflight_seen[idx],
-                $sformatf("%s thread %0d tracked move in-flight", label, idx));
+            check(thread_ready_state_seen[idx],
+                $sformatf("%s thread %0d reached ready state", label, idx));
+            check(thread_move_state_seen[idx],
+                $sformatf("%s thread %0d reached move-wait state", label, idx));
+            check(thread_board_state_seen[idx],
+                $sformatf("%s thread %0d reached board-wait state", label, idx));
+            check(thread_eval_state_seen[idx],
+                $sformatf("%s thread %0d reached eval-wait state", label, idx));
+            check(thread_board_accepted_seen[idx],
+                $sformatf("%s thread %0d accepted board work", label, idx));
+            check(thread_move_accepted_seen[idx],
+                $sformatf("%s thread %0d accepted move work", label, idx));
             check(thread_eval_inflight_seen[idx],
                 $sformatf("%s thread %0d tracked eval in-flight", label, idx));
             check(thread_board_cursor_seen[idx],
@@ -459,18 +430,18 @@
                 $sformatf("%s thread %0d retained selected root move on stack", label, idx));
             check(observed_nodes[idx] > NodeCountType'(0),
                 $sformatf("%s thread %0d searched nonzero nodes", label, idx));
-            if (dut.search_thread_phase[idx] == SEARCH_PHASE_DONE) begin
-                check(thread_store_phase_seen[idx],
-                    $sformatf("%s thread %0d reached store-wait phase", label, idx));
+            if (dut.search_thread_state[idx] == SEARCH_STATE_DONE) begin
+                check(thread_store_state_seen[idx],
+                    $sformatf("%s thread %0d reached store-wait state", label, idx));
                 check(thread_tt_store_inflight_seen[idx],
                     $sformatf("%s thread %0d tracked TT store in-flight", label, idx));
                 check(thread_tt_store_cursor_seen[idx],
                     $sformatf("%s thread %0d received a TT store grant", label, idx));
-                check(!dut.search_board_inflight[idx],
+                check(dut.search_thread_state[idx] != SEARCH_STATE_BOARD_WAIT,
                     $sformatf("%s thread %0d board in-flight cleared", label, idx));
-                check(!dut.search_move_inflight[idx],
+                check(dut.search_thread_state[idx] != SEARCH_STATE_MOVE_WAIT,
                     $sformatf("%s thread %0d move in-flight cleared", label, idx));
-                check(!dut.search_tt_lookup_inflight[idx],
+                check(dut.search_thread_state[idx] != SEARCH_STATE_TT_WAIT,
                     $sformatf("%s thread %0d TT lookup in-flight cleared", label, idx));
             end
             check(thread_board_tag_seen[idx],
@@ -485,10 +456,10 @@
                 $sformatf("%s thread %0d restored scheduler thread after eval result", label, idx));
             check(nnue_root_rebuild_count[idx] == 1,
                 $sformatf("%s thread %0d built its root exactly once", label, idx));
-            if (dut.search_thread_phase[idx] == SEARCH_PHASE_DONE) begin
+            if (dut.search_thread_state[idx] == SEARCH_STATE_DONE) begin
                 check(dut.search_thread_target_depth[idx] == 8'd1,
                     $sformatf("%s thread %0d completed depth", label, idx));
-                check(!dut.nnue_state_valid[idx],
+                check(!dut.thread_ctrl[idx].nnue_state_valid,
                     $sformatf("%s thread %0d released its root accumulator", label, idx));
                 check(!(dut.search_stack_top[idx].best_move.from_pos == Position'(0)
                         && dut.search_stack_top[idx].best_move.to_pos == Position'(0)),
@@ -524,7 +495,7 @@
         end
         check(req_ready, "root setup cancellation releases the command port");
         for (int tid = 0; tid < THREAD_COUNT; tid++)
-            check(!dut.nnue_state_valid[tid], "interrupted root is invalid");
+            check(!dut.thread_ctrl[tid].nnue_state_valid, "interrupted root is invalid");
         request.operation = ENGINE_CTRL_SEARCH_DEPTH;
         pulse_request(request, "rebuild after interrupted setup");
         wait_response("rebuild after interrupted setup");
@@ -539,10 +510,10 @@
         tt_memory_enabled = 1'b0;
         request.operation = ENGINE_CTRL_SEARCH_DEPTH; request.depth_limit = 1;
         pulse_request(request, "pending TT search");
-        while (!dut.search_tt_lookup_inflight[0] && wait_cycles < 10000) begin
+        while (dut.search_thread_state[0] != SEARCH_STATE_TT_WAIT && wait_cycles < 10000) begin
             do_clock(1); wait_cycles++;
         end
-        check(dut.search_tt_lookup_inflight[0], "search has an accepted delayed probe");
+        check(dut.search_thread_state[0] == SEARCH_STATE_TT_WAIT, "search has an accepted delayed probe");
         request.operation = ENGINE_CTRL_KILL;
         pulse_request(request, "pending TT kill"); wait_response("pending TT kill");
         apply_game_move(make_move(Position'(12), Position'(28), PROMO_QUEEN), "change board after kill");
@@ -554,11 +525,11 @@
         end
         check(dut.actions[0].lookup, "restarted thread reaches a different position probe");
         do_clock(80);
-        check(!dut.search_tt_lookup_inflight[0], "thread does not reuse an outstanding canceled probe");
+        check(dut.search_thread_state[0] != SEARCH_STATE_TT_WAIT, "thread does not reuse an outstanding canceled probe");
         tt_memory_enabled = 1'b1;
         while (!dut.tt_lookup_resp_valid) do_clock(1);
         do_clock(1);
-        check(!dut.search_tt_response_pending[0], "old probe response is discarded after restart");
+        check(dut.search_thread_state[0] != SEARCH_STATE_TT_CONSUME, "old probe response is discarded after restart");
         wait_response("pending TT restarted search");
         check(!resp.error && resp.completed_depth == 1, "search resumes after canceled probe drains");
     endtask
@@ -580,17 +551,17 @@
         // candidate. Its move and score may be published without claiming that
         // the deeper iteration itself completed.
         while (!(dut.master.search_completed_depth != 0
-                && dut.search_thread_phase[0] != SEARCH_PHASE_DONE
+                && dut.search_thread_state[0] != SEARCH_STATE_DONE
                 && dut.results.valid[0])
                 && completion_wait_cycles < 200_000) begin
             do_clock(1);
             completion_wait_cycles += 1;
         end
         check(dut.master.search_completed_depth != 0, {label, " completed an iteration before kill"});
-        check(dut.results.valid[0] && dut.search_ply[0] == 0,
+        check(dut.results.valid[0] && dut.thread_ctrl[0].ply == 0,
             {label, " exact primary candidate written at the root"});
         partial_best_move = dut.search_stack_top[0].best_move;
-        partial_ponder_move = dut.search_ponder_move[0];
+        partial_ponder_move = dut.thread_data[0].ponder_move;
         partial_score = dut.search_stack_top[0].best_score;
         cached_depth = dut.master.search_completed_depth;
 
@@ -616,22 +587,26 @@
         check(dut.nnue_pipeline.update_pipeline_empty && dut.nnue_pipeline.eval_ready,
             {label, " flushes queued NNUE work"});
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-            nnue_metadata_clear &= !dut.nnue_plan_pending[tid];
-            nnue_metadata_clear &= !dut.nnue_state_valid[tid];
-            check(!dut.search_board_inflight[tid],
+            nnue_metadata_clear &= !dut.thread_ctrl[tid].nnue_plan_pending;
+            nnue_metadata_clear &= !dut.thread_ctrl[tid].nnue_state_valid;
+            check(dut.search_thread_state[tid] != SEARCH_STATE_BOARD_WAIT,
                 $sformatf("%s thread %0d board in-flight canceled", label, tid));
-            check(!dut.search_move_inflight[tid],
+            check(dut.search_thread_state[tid] != SEARCH_STATE_MOVE_WAIT,
                 $sformatf("%s thread %0d move in-flight canceled", label, tid));
-            check(!dut.search_tt_lookup_inflight[tid],
+            check(dut.search_thread_state[tid] != SEARCH_STATE_TT_WAIT,
                 $sformatf("%s thread %0d TT lookup in-flight canceled", label, tid));
-            check(!dut.search_return_was_null[tid],
+            check(!dut.thread_ctrl[tid].return_was_null,
                 $sformatf("%s thread %0d null return canceled", label, tid));
             check(!observed_repetition_pending[tid],
                 $sformatf("%s thread %0d repetition lookup canceled", label, tid));
-            check(!dut.search_pvs_research[tid],
+            check(!dut.thread_ctrl[tid].pvs_research,
                 $sformatf("%s thread %0d PVS re-search canceled", label, tid));
-            check(dut.search_thread_phase[tid] == SEARCH_PHASE_IDLE,
-                $sformatf("%s thread %0d phase idle after kill", label, tid));
+            check(dut.search_thread_state[tid] == SEARCH_STATE_READY,
+                $sformatf("%s thread %0d ready after kill", label, tid));
+            check(!dut.actions[tid].terminal && !dut.actions[tid].lookup && !dut.actions[tid].evaluate
+                    && !dut.actions[tid].init_node && !dut.actions[tid].null_move && !dut.actions[tid].move_cmd
+                    && !dut.actions[tid].quiet && !dut.actions[tid].pop,
+                $sformatf("%s thread %0d requests no node work after kill", label, tid));
         end
         check(nnue_metadata_clear, {label, " invalidates NNUE state metadata"});
         for (int idx = 0; idx < BOARD_UPDATE_PIPELINE_STAGE_CNT; idx++) begin
@@ -639,7 +614,7 @@
                 $sformatf("%s board tag pipe %0d canceled", label, idx));
         end
         for (int idx = 0; idx < THREAD_COUNT; idx++)
-            check(!dut.search_generation_inflight[idx] && !dut.move_pop_resp_pending_vec[idx],
+            check(!dut.thread_ctrl[idx].generation_inflight && !dut.move_pop_resp_pending_vec[idx],
                 $sformatf("%s move ownership %0d canceled", label, idx));
     endtask : kill_active_search
 
@@ -651,8 +626,8 @@
         request.operation = ENGINE_CTRL_SEARCH_DEPTH;
         request.depth_limit = 8'd6;
         pulse_request(request, "start early generation kill");
-        while (!(dut.search_generation_inflight[0]
-                    && dut.search_ply[0] != dut.search_generation_ply[0])
+        while (!(dut.thread_ctrl[0].generation_inflight
+                    && dut.thread_ctrl[0].ply != dut.thread_ctrl[0].generation_ply)
                 && cycles < 20000) begin
             do_clock();
             cycles++;
@@ -671,8 +646,8 @@
         check(!resp.error && resp.end_reason == ENGINE_END_KILLED,
             "overlapped generation returns killed completion");
         for (int tid = 0; tid < THREAD_COUNT; tid++)
-            check(!dut.search_generation_inflight[tid]
-                    && !dut.search_move_inflight[tid], "kill clears generation and read ownership");
+            check(!dut.thread_ctrl[tid].generation_inflight
+                    && dut.search_thread_state[tid] != SEARCH_STATE_MOVE_WAIT, "kill clears generation and read ownership");
         do_clock(8);
         check(!dut.move_pop_resp_valid && !dut.move_cmd_resp_valid && !dut.move_quiet_resp_valid,
             "kill leaves no late move responses");
@@ -688,7 +663,7 @@
         for (int tid = 0; tid < THREAD_COUNT; tid++) begin
             check(!dut.results.valid[2*tid] && !dut.results.valid[2*tid+1],
                 $sformatf("%s thread %0d result slots invalidated", label, tid));
-            check(is_null_move(dut.search_ponder_move[tid]),
+            check(is_null_move(dut.thread_data[tid].ponder_move),
                 $sformatf("%s thread %0d ponder move cleared", label, tid));
         end
 
@@ -943,24 +918,24 @@
         while (!resp_valid && cycles < 200000) begin
             if (!injected && dut.tt_consume_valid
                     && dut.tt_consume_tid == ThreadID'(0)
-                    && dut.search_ply[0] == PlyIndex'(1)
+                    && dut.thread_ctrl[0].ply == PlyIndex'(1)
                     && dut.search_stack_top[0].move == checking_move) begin
                 // Force history validation at shallow depth to keep this
                 // integration test small; all proof and search pipelines run.
-                dut.threads[0].context_regs.search_tt_validation_forced = 1'b1;
-                dut.threads[0].context_regs.search_tt_history_required = 1'b1;
+                dut.threads[0].context_regs.ctrl.tt_validation_forced = 1'b1;
+                dut.threads[0].context_regs.ctrl.tt_history_required = 1'b1;
                 // The injected deep hit replaces the captured response and its depth check.
                 dut.node_policy_pipeline.tt_score_eligible[0] = 1'b1;
-                dut.threads[0].context_regs.search_tt_response.hit = 1'b1;
-                dut.threads[0].context_regs.search_tt_response.depth = TTDepth'(STACK_DEPTH - 1);
-                dut.threads[0].context_regs.search_tt_response.bound_type = TT_BOUND_UPPER;
-                dut.threads[0].context_regs.search_tt_response.score = MATE_THRESHOLD - EvalScore'(1);
-                dut.threads[0].context_regs.search_tt_response.best_move = evasion;
+                dut.threads[0].context_regs.writeback.data.tt_response.hit = 1'b1;
+                dut.threads[0].context_regs.writeback.data.tt_response.depth = TTDepth'(STACK_DEPTH - 1);
+                dut.threads[0].context_regs.writeback.data.tt_response.bound_type = TT_BOUND_UPPER;
+                dut.threads[0].context_regs.writeback.data.tt_response.score = MATE_THRESHOLD - EvalScore'(1);
+                dut.threads[0].context_regs.writeback.data.tt_response.best_move = evasion;
                 injected = 1'b1;
                 #1;
             end
-            if (dut.search_tt_validation_passed[0]) proved = 1'b1;
-            if (proved && dut.search_ply[0] == PlyIndex'(2)
+            if (dut.thread_ctrl[0].tt_validation_passed) proved = 1'b1;
+            if (proved && dut.thread_ctrl[0].ply == PlyIndex'(2)
                     && dut.search_stack_top[0].move == evasion)
                 searched_evasion = 1'b1;
             do_clock(1);

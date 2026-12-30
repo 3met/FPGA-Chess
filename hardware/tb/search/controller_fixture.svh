@@ -111,13 +111,13 @@
     bit thread_tt_store_cursor_seen[0:THREAD_COUNT-1];
     bit thread_tt_response_cursor_seen[0:THREAD_COUNT-1];
     bit thread_return_cursor_seen[0:THREAD_COUNT-1];
-    bit thread_ready_phase_seen[0:THREAD_COUNT-1];
-    bit thread_move_phase_seen[0:THREAD_COUNT-1];
-    bit thread_board_phase_seen[0:THREAD_COUNT-1];
-    bit thread_eval_phase_seen[0:THREAD_COUNT-1];
-    bit thread_store_phase_seen[0:THREAD_COUNT-1];
-    bit thread_board_inflight_seen[0:THREAD_COUNT-1];
-    bit thread_move_inflight_seen[0:THREAD_COUNT-1];
+    bit thread_ready_state_seen[0:THREAD_COUNT-1];
+    bit thread_move_state_seen[0:THREAD_COUNT-1];
+    bit thread_board_state_seen[0:THREAD_COUNT-1];
+    bit thread_eval_state_seen[0:THREAD_COUNT-1];
+    bit thread_store_state_seen[0:THREAD_COUNT-1];
+    bit thread_board_accepted_seen[0:THREAD_COUNT-1];
+    bit thread_move_accepted_seen[0:THREAD_COUNT-1];
     bit thread_eval_inflight_seen[0:THREAD_COUNT-1];
     bit thread_tt_lookup_inflight_seen[0:THREAD_COUNT-1];
     bit thread_tt_store_inflight_seen[0:THREAD_COUNT-1];
@@ -195,8 +195,8 @@
     wire NodeCountType observed_nodes[THREAD_COUNT];
     wire observed_repetition_pending[THREAD_COUNT];
     for (genvar t = 0; t < THREAD_COUNT; t++) begin : observe_threads
-        assign observed_nodes[t] = dut.threads[t].context_regs.search_thread_nodes;
-        assign observed_repetition_pending[t] = dut.threads[t].context_regs.search_repetition_pending;
+        assign observed_nodes[t] = dut.threads[t].context_regs.writeback.data.nodes;
+        assign observed_repetition_pending[t] = dut.threads[t].context_regs.ctrl.repetition_pending;
     end
 
     bit [THREAD_COUNT-1:0] priority_test;

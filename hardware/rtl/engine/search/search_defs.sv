@@ -28,21 +28,24 @@ package search_defs;
     } SearchControllerState;
 
     typedef enum logic [3:0] {
-        SEARCH_PHASE_IDLE,
-        SEARCH_PHASE_READY,
-        SEARCH_PHASE_TT_WAIT,
-        SEARCH_PHASE_EVAL_WAIT,
-        SEARCH_PHASE_MOVE_WAIT,
-        SEARCH_PHASE_BOARD_WAIT,
-        SEARCH_PHASE_REVERSE_WAIT,
-        SEARCH_PHASE_REPETITION_WAIT,
-        SEARCH_PHASE_STORE_PUBLISH,
-        SEARCH_PHASE_TERMINAL_WAIT,
-        SEARCH_PHASE_DONE,
-        SEARCH_PHASE_TIME_SCALE,
-        SEARCH_PHASE_TIME_SCALE_WAIT,
-        SEARCH_PHASE_TIME_CHECK
-    } SearchThreadPhase;
+        SEARCH_STATE_READY,
+        SEARCH_STATE_TT_WAIT,
+        SEARCH_STATE_EVAL_WAIT,
+        SEARCH_STATE_MOVE_WAIT,
+        SEARCH_STATE_BOARD_WAIT,
+        SEARCH_STATE_REVERSE_WAIT,
+        SEARCH_STATE_REPETITION_WAIT,
+        SEARCH_STATE_STORE_PUBLISH,
+        SEARCH_STATE_TERMINAL_WAIT,
+        SEARCH_STATE_DONE,
+        SEARCH_STATE_TIME_SCALE,
+        SEARCH_STATE_TIME_SCALE_WAIT,
+        SEARCH_STATE_TIME_CHECK,
+        // Pending work waits for scheduler acceptance. WAIT states track issued work.
+        SEARCH_STATE_BOARD_ISSUE,
+        SEARCH_STATE_TT_CONSUME,
+        SEARCH_STATE_FOLD
+    } SearchThreadState;
 
     // Metadata travels together while pending and in-flight ownership stays separate.
     typedef struct packed {
