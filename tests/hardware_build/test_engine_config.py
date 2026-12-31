@@ -100,20 +100,19 @@ class EngineConfigTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(BuildError, "power of two"):
                 self.load_temporary_config(engine_updates={"transposition_table": {field: 12}})
 
-    def test_move_memory_device_parameters_and_ratio_order(self):
+    def test_move_memory_device_parameters_and_buffer_order(self):
         move_memory = {"entries_per_thread": 2304,
-                       "bucket_ratios_descending": [8, 7, 6, 5, 4, 3, 2, 1]}
+                       "buffer_capacities_descending": [8, 7, 6, 5, 4, 3, 2, 1]}
         config = self.load_temporary_config(engine_updates={"move_memory": move_memory})
         params = engine_rtl_parameter_values(config)
         self.assertEqual(params["MOVE_MEMORY_ENTRIES"], move_memory["entries_per_thread"])
-        self.assertEqual(params["MOVE_BUCKET_RATIOS"], move_memory["bucket_ratios_descending"][::-1])
+        self.assertEqual(params["MOVE_BUFFER_CAPACITIES"], move_memory["buffer_capacities_descending"][::-1])
 
     def test_move_memory_rejects_invalid_partitions(self):
-        for updates in ({"entries_per_thread": 2049},
-                        {"bucket_ratios_descending": [1] * 7},
-                        {"bucket_ratios_descending": [0] * 8},
-                        {"bucket_ratios_descending": [True] * 8},
-                        {"entries_per_thread": 16384}):
+        for updates in ({"entries_per_thread": 1},
+                        {"buffer_capacities_descending": [1] * 7},
+                        {"buffer_capacities_descending": [0] * 8},
+                        {"buffer_capacities_descending": [True] * 8}):
             with self.subTest(updates=updates), self.assertRaises(BuildError):
                 self.load_temporary_config(engine_updates={"move_memory": updates})
 

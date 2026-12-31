@@ -140,8 +140,10 @@ module tb_engine_profile;
     );
 
     // Expose local thread state for runtime-indexed observations in this bench.
-    wire PlyIndex observed_pop_ply = dut.controller.move_generation_pipeline.reader.result_ply[
-        dut.controller.move_pop_resp_thread];
+    wire ThreadID pop_tid = dut.controller.board_update_thread_id;
+    wire observed_pop = dut.controller.move_pop[pop_tid];
+    wire PlyIndex observed_pop_ply = dut.controller.board_update_ply;
+    wire MoveBucketIndex pop_bucket = dut.controller.move_head[pop_tid].bucket;
     wire NodeCountType observed_nodes[THREAD_COUNT];
     wire observed_repetition_pending[THREAD_COUNT];
     for (genvar t = 0; t < THREAD_COUNT; t++) begin : observe_threads
@@ -246,6 +248,8 @@ module tb_engine_profile;
     longint unsigned bucket_pops[0:MOVE_BUCKET_COUNT-1];
     longint unsigned bucket_cutoffs[0:MOVE_BUCKET_COUNT-1];
     longint unsigned bucket_max_occupancy[0:MOVE_BUCKET_COUNT-1];
+    // Cumulative live counts below each ply, sampled when its parent freezes.
+    int ancestor_counts[THREAD_COUNT][STACK_DEPTH][MOVE_BUCKET_COUNT];
     longint unsigned bucket_arena_high_water[0:MOVE_BUCKET_COUNT-1];
     longint unsigned legal_ordinal_histogram[0:ORDINAL_BUCKET_COUNT-1];
     longint unsigned cutoff_ordinal_histogram[0:ORDINAL_BUCKET_COUNT-1];
@@ -566,11 +570,12 @@ module tb_engine_profile;
             any_ready_move_blocked = 1'b0;
             any_ready_tt_blocked = 1'b0;
             for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-                thread_state_cycles[tid][int'(dut.controller.search_thread_state[tid])] =
-                    thread_state_cycles[tid][int'(dut.controller.search_thread_state[tid])] + 1;
-                // Attribute the shared move-wait phase to the ordering class
-                // that issued the generation or bucket-pop operation.
-                if (int'(dut.controller.search_thread_state[tid]) == int'(SEARCH_STATE_MOVE_WAIT)) begin
+                // Include time awaiting a generated head in the move wait phase.
+                automatic SearchThreadState phase = dut.controller.search_thread_state[tid];
+                if (dut.controller.actions[tid].pop && dut.controller.move_head[tid].status == MOVE_WAITING)
+                    phase = SEARCH_STATE_MOVE_WAIT;
+                thread_state_cycles[tid][int'(phase)]++;
+                if (phase == SEARCH_STATE_MOVE_WAIT) begin
                     automatic MoveOrderState wait_order_state =
                         dut.controller.search_stack_top[tid].move_order_state;
                     if (wait_order_state == MOVE_ORDER_GENERATE_QUIET
@@ -597,7 +602,7 @@ module tb_engine_profile;
                 end
                 // Split the broad READY phase into exclusive causes without
                 // adding profiler state to the synthesizable controller.
-                if (int'(dut.controller.search_thread_state[tid]) == int'(SEARCH_STATE_READY)) begin
+                if (phase == SEARCH_STATE_READY) begin
                     automatic logic dispatched =
                         (dut.controller.scheduler.search_tt_lookup_issue_valid
                             && dut.controller.tt_lookup_req_ready
@@ -641,7 +646,7 @@ module tb_engine_profile;
                     end else if (dut.controller.scheduler.validation_mask[tid]
                             || dut.controller.scheduler.search_noisy_mask[tid]
                             || dut.controller.scheduler.search_quiet_mask[tid]
-                            ) begin
+                            || dut.controller.scheduler.search_board_mask[tid]) begin
                         thread_ready_arbitration[tid] = thread_ready_arbitration[tid] + 1;
                     end else begin
                         thread_ready_transition[tid] = thread_ready_transition[tid] + 1;
@@ -785,11 +790,11 @@ module tb_engine_profile;
 
             // Count results actually delivered before their generation lane
             // finishes, rather than requests that merely wait inside the reader.
-            if (dut.controller.move_pop_resp_valid && dut.controller.move_pop_resp_found) begin
+            if (observed_pop) begin
                 for (int lane = 0; lane < 2; lane++) begin
                     if (dut.controller.move_generation_pipeline.lane_active[lane]
                             && dut.controller.move_generation_pipeline.lane_tid[lane]
-                                == dut.controller.move_pop_resp_thread
+                                == pop_tid
                             && dut.controller.move_generation_pipeline.lane_ply[lane]
                                 == observed_pop_ply) begin
                         if (lane == 0) early_noisy_reads++;
@@ -802,27 +807,21 @@ module tb_engine_profile;
                         && dut.controller.thread_ctrl[tid].ply != dut.controller.thread_ctrl[tid].generation_ply)
                     generation_child_overlap_cycles++;
 
-            // Bucket pops are pipelined and may accept a new request on the
-            // same edge that the previous response is consumed.
-            if (dut.controller.move_pop_resp_valid) begin
-                automatic int tid = int'(dut.controller.move_pop_resp_thread);
-                automatic longint unsigned operation_cycles =
-                    search_cycles - move_pop_start_cycle[tid];
-                if (!move_pop_active[tid])
-                    $fatal(1, "move bucket response without a profiled request");
-                record_move_operation(
-                    MOVE_OPERATION_BUCKET_POP, operation_cycles, 1'b0
-                );
-                move_pop_active[tid] = 1'b0;
-            end
+            // Measure from first demand until board acceptance or phase exhaustion.
             for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-                if (dut.controller.move_pop_valid_vec[tid]
-                        && dut.controller.move_pop_ready_vec[tid]) begin
-                    if (move_pop_active[tid])
-                        $fatal(1, "thread accepted more than one outstanding move bucket request");
-                    move_pops = move_pops + 1;
-                    move_pop_active[tid] = 1'b1;
-                    move_pop_start_cycle[tid] = search_cycles;
+                if (dut.controller.actions[tid].pop) begin
+                    if (!move_pop_active[tid]) begin
+                        move_pops++;
+                        move_pop_active[tid] = 1;
+                        move_pop_start_cycle[tid] = search_cycles;
+                    end
+                    if (dut.controller.move_pop[tid] ||
+                            dut.controller.move_head[tid].status inside {MOVE_NEED_QUIET, MOVE_EXHAUSTED}) begin
+                        record_move_operation(MOVE_OPERATION_BUCKET_POP,
+                            search_cycles - move_pop_start_cycle[tid], 1'b0);
+                        if (!dut.controller.move_pop[tid]) move_pop_misses++;
+                        move_pop_active[tid] = 0;
+                    end
                 end
             end
 
@@ -849,51 +848,42 @@ module tb_engine_profile;
                 move_generation_cycles = move_generation_cycles + 1;
             if (int'(dut.controller.move_generation_pipeline.quiet_lane.state) != int'(GEN_IDLE))
                 move_generation_cycles = move_generation_cycles + 1;
-            if (dut.controller.move_pop_resp_valid) begin
-                if (dut.controller.move_pop_resp_found) begin
-                    bucket_pops[int'(dut.controller.move_pop_resp_bucket)] <=
-                        bucket_pops[int'(dut.controller.move_pop_resp_bucket)] + 1;
-                    selected_bucket_valid[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(observed_pop_ply)] <= 1'b1;
-                    selected_bucket_move[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(observed_pop_ply)] <= dut.controller.move_pop_resp_move;
-                    selected_bucket[int'(dut.controller.move_pop_resp_thread)]
-                        [int'(observed_pop_ply)] <= dut.controller.move_pop_resp_bucket;
-                end else begin
-                    move_pop_misses <= move_pop_misses + 1;
-                end
+            if (observed_pop) begin
+                bucket_pops[pop_bucket] <= bucket_pops[pop_bucket] + 1;
+                selected_bucket_valid[pop_tid][observed_pop_ply] <= 1;
+                selected_bucket_move[pop_tid][observed_pop_ply] <= dut.controller.move_head[pop_tid].move;
+                selected_bucket[pop_tid][observed_pop_ply] <= pop_bucket;
             end
-            // Count generated candidates even when a simultaneous read forwards them.
-            for (int bucket = 0; bucket < MOVE_BUCKET_COUNT; bucket++) begin
-                if (dut.controller.move_generation_pipeline.noisy_lane.write_valid
-                        && dut.controller.move_generation_pipeline.noisy_lane.write_bucket == MoveBucketIndex'(bucket)) begin
-                    automatic int tid = int'(dut.controller.move_generation_pipeline.lane_tid[0]);
-                    automatic int occupancy =
-                        int'(dut.controller.move_generation_pipeline.reader.next_state[tid].tops[bucket])
-                        - int'(dut.controller.move_generation_pipeline.reader.next_state[tid].heads[bucket]);
-                    automatic int arena_high_water =
-                        int'(dut.controller.move_generation_pipeline.reader.next_state[tid].tops[bucket]);
-                    bucket_writes[bucket] <= bucket_writes[bucket] + 1;
-                    noisy_candidates_emitted = noisy_candidates_emitted + 1;
-                    if (occupancy > bucket_max_occupancy[bucket])
-                        bucket_max_occupancy[bucket] = occupancy;
-                    if (arena_high_water > bucket_arena_high_water[bucket])
-                        bucket_arena_high_water[bucket] = arena_high_water;
+
+            // Track stack occupancy separately from generator writes, which
+            // include early candidates that never consume a memory word.
+            if (dut.controller.move_generation_pipeline.reader.save) begin
+                automatic int tid = int'(dut.controller.move_generation_pipeline.reader.save_tid);
+                automatic int ply = int'(dut.controller.move_generation_pipeline.reader.live_ply[tid]);
+                automatic MoveBucketCounts saved = unpack_counts(
+                    dut.controller.move_generation_pipeline.reader.saved_counts[tid]);
+                for (int b = 0; b < MOVE_BUCKET_COUNT; b++)
+                    ancestor_counts[tid][ply+1][b] = ancestor_counts[tid][ply][b] + int'(saved[b]);
+            end
+            for (int lane = 0; lane < 2; lane++) begin
+                if (dut.controller.move_generation_pipeline.write_valid[lane]) begin
+                    automatic int b = int'(dut.controller.move_generation_pipeline.write_bucket[lane]);
+                    bucket_writes[b]++;
+                    if (lane == 0) noisy_candidates_emitted++;
+                    else quiet_candidates_emitted++;
                 end
-                if (dut.controller.move_generation_pipeline.quiet_lane.write_valid
-                        && dut.controller.move_generation_pipeline.quiet_lane.write_bucket == MoveBucketIndex'(bucket)) begin
-                    automatic int tid = int'(dut.controller.move_generation_pipeline.lane_tid[1]);
-                    automatic int occupancy =
-                        int'(dut.controller.move_generation_pipeline.reader.next_state[tid].tops[bucket])
-                        - int'(dut.controller.move_generation_pipeline.reader.next_state[tid].heads[bucket]);
-                    automatic int arena_high_water =
-                        int'(dut.controller.move_generation_pipeline.reader.next_state[tid].tops[bucket]);
-                    bucket_writes[bucket] <= bucket_writes[bucket] + 1;
-                    quiet_candidates_emitted = quiet_candidates_emitted + 1;
-                    if (occupancy > bucket_max_occupancy[bucket])
-                        bucket_max_occupancy[bucket] = occupancy;
-                    if (arena_high_water > bucket_arena_high_water[bucket])
-                        bucket_arena_high_water[bucket] = arena_high_water;
+                if (dut.controller.move_generation_pipeline.reader.finish[lane]) begin
+                    automatic int tid = int'(dut.controller.move_generation_pipeline.lane_tid[lane]);
+                    automatic int ply = int'(dut.controller.move_generation_pipeline.lane_ply[lane]);
+                    for (int s = 2*lane; s < 2*lane+2; s++) begin
+                        if (dut.controller.move_generation_pipeline.reader.filling[s])
+                            for (int b = 0; b < MOVE_BUCKET_COUNT; b++) begin
+                                automatic int n = int'(dut.controller.move_generation_pipeline.reader.counts[s][b]);
+                                automatic int used = ancestor_counts[tid][ply][b] + n;
+                                if (n > bucket_max_occupancy[b]) bucket_max_occupancy[b] = n;
+                                if (used > bucket_arena_high_water[b]) bucket_arena_high_water[b] = used;
+                            end
+                    end
                 end
             end
             // An accepted evaluator request is one static evaluation.
@@ -1441,6 +1431,7 @@ module tb_engine_profile;
             move_command_operation[tid] = '0;
             move_command_start_cycle[tid] = 0;
             move_pop_active[tid] = 1'b0;
+            for (int b = 0; b < MOVE_BUCKET_COUNT; b++) ancestor_counts[tid][0][b] = 0;
             move_pop_start_cycle[tid] = 0;
             thread_ready_nnue_init[tid] = 0;
             thread_ready_dispatch[tid] = 0;

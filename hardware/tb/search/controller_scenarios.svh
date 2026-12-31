@@ -614,7 +614,8 @@
                 $sformatf("%s board tag pipe %0d canceled", label, idx));
         end
         for (int idx = 0; idx < THREAD_COUNT; idx++)
-            check(!dut.thread_ctrl[idx].generation_inflight && !dut.move_pop_resp_pending_vec[idx],
+            check(!dut.thread_ctrl[idx].generation_inflight && !dut.move_storage_busy[idx]
+                    && dut.move_head[idx].status == MOVE_WAITING,
                 $sformatf("%s move ownership %0d canceled", label, idx));
     endtask : kill_active_search
 
@@ -649,7 +650,7 @@
             check(!dut.thread_ctrl[tid].generation_inflight
                     && dut.search_thread_state[tid] != SEARCH_STATE_MOVE_WAIT, "kill clears generation and read ownership");
         do_clock(8);
-        check(!dut.move_pop_resp_valid && !dut.validation_resp_valid
+        check(!observed_pop && !dut.validation_resp_valid
                 && !dut.move_noisy_resp_valid && !dut.move_quiet_resp_valid,
             "kill leaves no late move responses");
     endtask

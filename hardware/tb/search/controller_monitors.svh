@@ -203,11 +203,11 @@
             lmr_bucket_check_pending[tid] = 1'b0;
         end
         if (rst_n && dut.state == CTRL_SEARCH_RUN && !dut.master.search_stopping
-                && dut.move_pop_resp_valid && dut.move_pop_resp_found) begin
-            lmr_bucket_check_pending[dut.move_pop_resp_thread] = 1'b1;
-            lmr_expected_bucket[dut.move_pop_resp_thread] = dut.move_pop_resp_bucket;
-            if (dut.search_board_issue_valid && dut.scheduler.move_board_bypass_valid) begin
-                assert (dut.scheduler.search_board_issue_thread == dut.move_pop_resp_thread)
+                && observed_pop) begin
+            lmr_bucket_check_pending[pop_tid] = 1'b1;
+            lmr_expected_bucket[pop_tid] = pop_bucket;
+            if (dut.search_board_issue_valid) begin
+                assert (dut.scheduler.search_board_issue_thread == pop_tid)
                     else $fatal(1, "LMR immediate board issue selected the wrong thread");
             end
         end
@@ -263,29 +263,29 @@
             if (dut.move_noisy_cmd_valid && dut.move_noisy_cmd_ready)
                 last_read_bucket[dut.move_noisy_cmd_thread][dut.move_noisy_cmd_ply] = move_generation_defs::GOOD_NOISY_HIGH_BUCKET;
             if (dut.move_quiet_cmd_valid && dut.move_quiet_cmd_ready) begin
-                assert (dut.move_generation_pipeline.reader.cache_state[dut.move_quiet_cmd_thread].phase
-                        == move_generation_defs::MOVE_MEMORY_WAIT_QUIET)
+                assert (dut.move_head[dut.move_quiet_cmd_thread].status
+                        == move_generation_defs::MOVE_NEED_QUIET)
                     else $fatal(1, "quiet generation began before good noisy exhaustion");
             end
-            if (dut.move_pop_resp_valid && dut.move_pop_resp_found) begin
-                assert (dut.move_pop_resp_bucket <= last_read_bucket[dut.move_pop_resp_thread][observed_pop_ply])
+            if (observed_pop) begin
+                assert (pop_bucket <= last_read_bucket[pop_tid][observed_pop_ply])
                     else $fatal(1, "search returned to a higher bucket after serving a lower one");
-                last_read_bucket[dut.move_pop_resp_thread][observed_pop_ply] = dut.move_pop_resp_bucket;
+                last_read_bucket[pop_tid][observed_pop_ply] = pop_bucket;
             end
-            if (dut.move_pop_resp_valid && dut.move_pop_resp_found)
+            if (observed_pop)
                 for (int lane = 0; lane < 2; lane++) begin
                     if (dut.move_generation_pipeline.lane_active[lane]
-                            && dut.move_generation_pipeline.lane_tid[lane] == dut.move_pop_resp_thread
+                            && dut.move_generation_pipeline.lane_tid[lane] == pop_tid
                             && dut.move_generation_pipeline.lane_ply[lane] == observed_pop_ply) begin
-                        assert ((lane == 0 && dut.move_pop_resp_bucket == move_generation_defs::GOOD_NOISY_HIGH_BUCKET)
-                                || (lane == 1 && dut.move_pop_resp_bucket == move_generation_defs::QUIET_HIGHEST_BUCKET))
+                        assert ((lane == 0 && pop_bucket == move_generation_defs::GOOD_NOISY_HIGH_BUCKET)
+                                || (lane == 1 && pop_bucket == move_generation_defs::QUIET_HIGHEST_BUCKET))
                             else $fatal(1, "early search read escaped the highest unfinished bucket");
                         if (lane == 0) early_noisy_reads++;
                         else early_quiet_reads++;
                     end
                 end
             for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-                if (dut.move_generation_pipeline.reader.pointer_load_issue[tid]) repaired_parents++;
+                if (dut.move_generation_pipeline.reader.release_child[tid]) repaired_parents++;
                 if (dut.thread_ctrl[tid].generation_inflight
                         && dut.thread_ctrl[tid].ply != dut.thread_ctrl[tid].generation_ply) begin
                     assert (dut.thread_ctrl[tid].ply == dut.thread_ctrl[tid].generation_ply + PlyIndex'(1))
@@ -680,9 +680,8 @@
                     lmr_expected_child_depth[lmr_tid] = 8'(dut.board_pipeline.policy.lmr_child_depth(
                         dut.search_stack_top[lmr_tid].remaining_depth,
                         dut.search_stack_top[lmr_tid].legal_move_count,
-                        dut.scheduler.move_board_bypass_valid
-                            ? (dut.move_pop_resp_valid && dut.move_pop_resp_found
-                                ? dut.move_pop_resp_bucket : QUIET_MEDIUM_BUCKET)
+                        observed_pop ? pop_bucket
+                            : dut.scheduler.move_board_bypass_valid ? QUIET_MEDIUM_BUCKET
                             : dut.thread_data[lmr_tid].pending_move_bucket));
                     lmr_depth_check_pending[lmr_tid] = 1'b1;
                 end
@@ -737,9 +736,9 @@
             if (dut.search_board_result_valid) begin
                 thread_board_tag_seen[int'(dut.search_board_result_thread_id)] = 1'b1;
             end
-            // A pop and a validation result can arrive together for different owners.
-            if (dut.move_pop_resp_valid)
-                thread_move_tag_seen[int'(dut.move_pop_resp_thread)] = 1'b1;
+            // Observe the board grant consuming a generated candidate.
+            if (observed_pop)
+                thread_move_tag_seen[int'(pop_tid)] = 1'b1;
             if (dut.validation_resp_valid)
                 thread_move_tag_seen[int'(dut.validation_resp_tid)] = 1'b1;
             if (dut.move_noisy_resp_valid)
@@ -778,9 +777,7 @@
                 if (!root_push_seen[int'(dut.scheduler.search_board_issue_thread)]) begin
                     root_push_seen[int'(dut.scheduler.search_board_issue_thread)] = 1'b1;
                     root_first_move[int'(dut.scheduler.search_board_issue_thread)] =
-                        dut.scheduler.move_board_bypass_valid
-                            ? dut.scheduler.move_board_bypass_move
-                            : dut.thread_data[dut.scheduler.search_board_issue_thread].pending_move;
+                        dut.board_update_move;
                 end
             end
             if (dut.search_board_result_valid

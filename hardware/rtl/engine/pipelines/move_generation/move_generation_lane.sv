@@ -41,7 +41,7 @@ module move_generation_lane #(
     output logic write_valid,
     output Move write_move,
     output MoveBucketIndex write_bucket,
-    input MoveBucketTop write_top,
+    input MoveBucketCount write_occupancy,
 
     output logic history_lookup_valid,
     output ThreadID history_lookup_thread,
@@ -56,7 +56,7 @@ module move_generation_lane #(
     output logic [39:0] stat_history_lookup_count,
     output logic [39:0] stat_generation_cycles,
     output logic [39:0] stat_bucket_count [MOVE_BUCKET_COUNT],
-    output MoveBucketTop stat_bucket_high_water [MOVE_BUCKET_COUNT]
+    output MoveBucketCount stat_bucket_high_water [MOVE_BUCKET_COUNT]
 );
 
 `ifndef SYNTHESIS
@@ -272,7 +272,7 @@ module move_generation_lane #(
             stat_generation_cycles <= 40'd0;
             for (int bucket = 0; bucket < MOVE_BUCKET_COUNT; bucket++) begin
                 stat_bucket_count[bucket] <= 40'd0;
-                stat_bucket_high_water[bucket] <= MoveBucketTop'(0);
+                stat_bucket_high_water[bucket] <= MoveBucketCount'(0);
             end
         end else begin
             cmd_resp_valid <= 1'b0;
@@ -299,10 +299,8 @@ module move_generation_lane #(
                 if (write_valid && ENABLE_STATS) begin
                     stat_bucket_count[store_bucket] <= stat_bucket_count[store_bucket] + 40'd1;
                     stat_move_count <= stat_move_count + 40'd1;
-                    if (write_top + MoveBucketTop'(1)
-                            > stat_bucket_high_water[store_bucket])
-                        stat_bucket_high_water[store_bucket]
-                            <= write_top + MoveBucketTop'(1);
+                    if (write_occupancy > stat_bucket_high_water[store_bucket])
+                        stat_bucket_high_water[store_bucket] <= write_occupancy;
                 end
                 if (candidate_valid) begin
                     if (!candidate_slot_ready) begin

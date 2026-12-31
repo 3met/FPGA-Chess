@@ -132,9 +132,7 @@ package search_helpers;
     // Only bucket traversal consumes a stored move.
     function automatic logic move_state_uses_pop(input MoveOrderState move_state);
         return move_state == MOVE_ORDER_GOOD_NOISY
-            || move_state == MOVE_ORDER_QUIET
-            || move_state == MOVE_ORDER_BAD_NOISY
-            || move_state == MOVE_ORDER_LOW_QUIET;
+            || move_state == MOVE_ORDER_QUIET;
     endfunction : move_state_uses_pop
 
     // Every newly entered node starts from the same empty search record.

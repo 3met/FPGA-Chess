@@ -7,6 +7,7 @@ import search_defs::*;
 import search_helpers::*;
 import search_config::*;
 import thread_defs::*;
+import move_generation_defs::*;
 
 module search_thread #(
     parameter int THREAD_ID = 0
@@ -40,7 +41,8 @@ module search_thread #(
     input MoveValidationResult validation,
     input MoveGenerationResult noisy,
     input MoveGenerationResult quiet,
-    input MovePopResult pop,
+    input MoveHead move_head,
+    input logic storage_busy,
     input TTProbeResult probe,
     input RepetitionResult repetition,
     input logic [REPETITION_EPOCH_BITS-1:0] repetition_epoch,
@@ -75,7 +77,8 @@ module search_thread #(
     assign events.direct = validation.valid && validation.tid == ID && validation.ply == ctrl.ply;
     assign events.generation_done = (noisy.valid && noisy.tid == ID && noisy.ply == ctrl.generation_ply)
         || (quiet.valid && quiet.tid == ID && quiet.ply == ctrl.generation_ply);
-    assign events.pop = pop.valid && pop.tid == ID;
+    assign events.moves_exhausted = actions.pop
+        && (move_head.status == MOVE_NEED_QUIET || move_head.status == MOVE_EXHAUSTED);
     assign events.tt = probe.valid && probe.response.thread_id == ID
         && ctrl.state == SEARCH_STATE_TT_WAIT;
     assign events.repetition = repetition.valid && repetition.tid == ID
@@ -99,14 +102,14 @@ module search_thread #(
 
     // Dispatch sees only registered control and the completed root hint.
     search_thread_actions #(.THREAD_ID(THREAD_ID)) decode (
-        .search_running, .ctrl, .completed_best_move, .actions
+        .search_running, .ctrl, .storage_busy, .completed_best_move, .actions
     );
 
     search_thread_next_state #(.THREAD_ID(THREAD_ID)) transitions (
         .ctrl, .events, .accepts, .issue, .iteration,
         .root_node(node_control(root_entry)), .root_halfmove_clock(root.board.halfmove_clock),
         .plan(data.nnue_plan), .fold(data.saved_return), .retained_tt(data.tt_response),
-        .board, .validation, .pop, .repetition, .evaluation,
+        .board, .validation, .repetition, .evaluation,
         .next_state, .child_ready, .child_draw, .qsearch
     );
 
@@ -132,7 +135,7 @@ module search_thread #(
     // Wide data and history update independently of the traversal FSM.
     search_thread_writeback writeback (
         .clk, .core_rst_n, .ctrl, .events, .accepts, .issue, .root, .root_data(node_data(root_entry)),
-        .board, .validation, .pop, .probe, .repetition, .evaluation, .terminal,
+        .board, .validation, .move_head, .probe, .repetition, .evaluation, .terminal,
         .child_ready, .child_draw, .qsearch, .data, .history
     );
 

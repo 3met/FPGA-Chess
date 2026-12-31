@@ -12,8 +12,8 @@ module tb_perft;
 
     logic clk, rst_n, init_busy, overflow_sticky;
     logic noisy_valid, noisy_ready, noisy_done, quiet_valid, quiet_ready, quiet_done;
-    logic pop_valid[1], pop_ready[1], pop_done[1], found[1], init_valid[1], init_ready[1];
-    Move candidate[1];
+    logic pop_valid[1], init_valid[1], init_ready[1], storage_busy[1];
+    MoveHead head[1];
     PlyIndex ply;
     FullBoard board, result;
     logic in_check, illegal, next_check;
@@ -39,10 +39,8 @@ module tb_perft;
 
         .node_init_valid(init_valid), .node_init_ready(init_ready), .node_init_ply('{ply}),
 
-        .pop_req_valid(pop_valid), .pop_req_ready(pop_ready), .pop_req_ply('{ply}),
-
-        .pop_resp_pending(), .pop_resp_valid(pop_done), .pop_resp_ready('{1'b1}),
-        .pop_resp_found(found), .pop_resp_move(candidate), .pop_resp_bucket(),
+        .pop(pop_valid), .head, .storage_busy,
+        .restore_valid(op == BOARD_REVERSE_MOVE_OP), .restore_tid('0), .restore_child_ply(ply),
 
         .history_update_valid(1'b0), .history_update_ready(), .history_update_tid('0),
         .history_update_color(WHITE), .history_update_from('0), .history_update_to('0),
@@ -142,17 +140,13 @@ module tb_perft;
         if (depth > 0) start_node();
         forever begin
             if (int'(ply) == depth) nodes++;
-            else if (phase[ply] < 4) begin
-                pop_valid[0] = 1;
-                #1;
-                while (!pop_ready[0]) tick();
+            else if (phase[ply] < 2) begin
+                while (head[0].status == MOVE_WAITING) tick();
+                available = head[0].status == MOVE_AVAILABLE;
+                move = head[0].move;
+                pop_valid[0] = available;
                 tick();
                 pop_valid[0] = 0;
-                while (!pop_done[0]) tick();
-                if ($isunknown(found[0])) $fatal(1, "%s unknown pop result", label);
-                available = found[0];
-                move = candidate[0];
-                tick();
                 if (!available) begin
                     phase[ply]++;
                     if (phase[ply] == 1) start_quiet();
@@ -176,6 +170,7 @@ module tb_perft;
                 continue;
             end
             if (ply == 0) break;
+            while (storage_busy[0]) tick();
             apply_op(BOARD_REVERSE_MOVE_OP);
             ply--;
             if (canonical(result) !== canonical(parents[ply]))

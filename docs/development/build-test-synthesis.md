@@ -151,7 +151,7 @@ Search controller tests merge the manifest’s `simulator.controller` defaults w
 
 The `engine.nnue_cache_entries` field selects a power-of-two snapshot count of at least two per thread; slot and reverse-counter widths derive from it. Cache depth must fit the accumulator BRAM budget. The `history_heuristic` object selects the history table entry count and signed entry width. History reset priors and the three ascending quiet-bucket boundaries may be negative. The prior and positive reward must fit the configured signed entry width.
 
-The engine profile lists `move_memory.bucket_ratios_descending` from highest to lowest priority. The build reverses this list so `engine_config::MOVE_BUCKET_RATIOS` is indexed by the RTL bucket number.
+`move_memory.entries_per_thread` sizes the RAM shared by a thread’s two move stacks. `move_memory.buffer_capacities_descending` lists the eight sorting partition capacities from highest to lowest priority. Each of the two buffers in a lane contains that lane’s four partitions. The build reverses the list so `engine_config::MOVE_BUFFER_CAPACITIES` is indexed by bucket number.
 
 Thread count and stack depth must each fit a byte in the build information response. Detailed search statistics reserve ten debug addresses per thread and support up to 16 threads. The build checks score margins, helper-thread aspiration offsets, and time-budget arithmetic before invoking the synthesis tools.
 

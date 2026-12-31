@@ -52,7 +52,7 @@ def engine_rtl_parameter_values(config: dict) -> dict[str, int | list[int]]:
         "TT_WRITEBACK_FIFO_DEPTH": config["tt_writeback_fifo_depth"],
         "MOVE_MEMORY_ENTRIES": config["move_memory_entries"],
         # Profiles list high priority first. RTL arrays start with bucket zero.
-        "MOVE_BUCKET_RATIOS": config["move_bucket_ratios_descending"][::-1],
+        "MOVE_BUFFER_CAPACITIES": config["move_buffer_capacities_descending"][::-1],
         "HISTORY_ENTRY_COUNT": config["history_entry_count"],
         "HISTORY_ENTRY_BITS": config["history_entry_bits"],
         "ENABLE_SEARCH_STATS": int(config["search_statistics"]),
@@ -416,22 +416,17 @@ def load_engine_config(value: str, *, include_evaluation: bool = True,
     _require_keys(tt, {"tag_bits", "cache_index_bits", "store_fifo_depth", "outstanding_depth", "response_fifo_depth", "writeback_fifo_depth"}, f"{rel(engine_path)}.transposition_table")
     _require_keys(history, {"entry_count", "entry_bits"}, f"{rel(engine_path)}.history_heuristic")
     _require_keys(instrumentation, {"search_statistics"}, f"{rel(engine_path)}.instrumentation")
-    _require_keys(move_memory, {"entries_per_thread", "bucket_ratios_descending"}, f"{rel(engine_path)}.move_memory")
+    _require_keys(move_memory, {"entries_per_thread", "buffer_capacities_descending"}, f"{rel(engine_path)}.move_memory")
     entries = _integer(move_memory, "entries_per_thread", f"{rel(engine_path)}.move_memory", 2)
-    ratios = move_memory.get("bucket_ratios_descending")
-    if (not isinstance(ratios, list) or len(ratios) != 8
-            or any(type(ratio) is not int or ratio <= 0 for ratio in ratios)):
-        raise BuildError("move_memory.bucket_ratios_descending must contain eight positive integers")
-    bucket_unit, remainder = divmod(entries, sum(ratios))
-    if remainder:
-        raise BuildError("move_memory.entries_per_thread must be a multiple of the bucket ratio sum")
-    if any(bucket_unit * ratio >= 2048 for ratio in ratios):
-        raise BuildError("move_memory bucket capacities must fit the 11-bit bucket pointers")
+    capacities = move_memory.get("buffer_capacities_descending")
+    if (not isinstance(capacities, list) or len(capacities) != 8
+            or any(type(size) is not int or size < 1 for size in capacities)):
+        raise BuildError("move_memory.buffer_capacities_descending must contain eight positive integers")
 
     resolved = {
         **(evaluation_config(engine_profile) if include_evaluation else {}),
         "move_memory_entries": entries,
-        "move_bucket_ratios_descending": ratios,
+        "move_buffer_capacities_descending": capacities,
         "engine_config": rel(engine_path),
         "search_config": rel(search_path),
         "threads": _integer(engine, "threads", f"{rel(engine_path)}.engine", 1),

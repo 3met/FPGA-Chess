@@ -5,25 +5,64 @@ package move_generation_defs;
 
     // Bucket storage and ordering
     localparam int MOVE_BUCKET_COUNT = 8;
-    // External bucket-relative pointers include the one-past-last entry.
-    // Device configurations must keep every partition below 2**11 entries.
-    localparam int MOVE_BUCKET_TOP_BITS = 11;
+    localparam int BUFFER_CAPACITY[MOVE_BUCKET_COUNT] = engine_config::MOVE_BUFFER_CAPACITIES;
+
+    // Each counter includes its full partition size.
+    function automatic int bucket_bits(input int bucket);
+        return $clog2(BUFFER_CAPACITY[bucket] + 1);
+    endfunction
+
+    // Internal counts share a width for dynamic selection. Frames pack each field separately.
+    function automatic int max_count_bits();
+        int width;
+        width = 1;
+        for (int i = 0; i < MOVE_BUCKET_COUNT; i++)
+            if (bucket_bits(i) > width) width = bucket_bits(i);
+        return width;
+    endfunction
+    localparam int MOVE_BUCKET_COUNT_BITS = max_count_bits();
+    localparam int FRAME_BITS = bucket_bits(0)+bucket_bits(1)+bucket_bits(2)+bucket_bits(3)
+        +bucket_bits(4)+bucket_bits(5)+bucket_bits(6)+bucket_bits(7);
+    typedef logic [FRAME_BITS-1:0] PackedCounts;
+    typedef logic [MOVE_BUCKET_COUNT_BITS+1:0] LaneCount;
 
     typedef logic [$clog2(MOVE_BUCKET_COUNT)-1:0] MoveBucketIndex;
-    typedef logic [MOVE_BUCKET_TOP_BITS-1:0] MoveBucketTop;
-    typedef logic [MOVE_BUCKET_COUNT-1:0][MOVE_BUCKET_TOP_BITS-1:0] MoveBucketTops;
+    typedef logic [MOVE_BUCKET_COUNT_BITS-1:0] MoveBucketCount;
+    typedef logic [MOVE_BUCKET_COUNT-1:0][MOVE_BUCKET_COUNT_BITS-1:0] MoveBucketCounts;
     typedef logic [MOVE_BUCKET_COUNT-1:0] MoveBucketMask;
 
-    // Move memory owns the bucket cursor so callers only request the next move.
-    typedef enum logic [2:0] {
-        MOVE_MEMORY_GOOD_NOISY = 3'd0,
-        MOVE_MEMORY_WAIT_QUIET = 3'd1,
-        MOVE_MEMORY_QUIET = 3'd2,
-        MOVE_MEMORY_BAD_NOISY = 3'd3,
-        MOVE_MEMORY_LOW_QUIET = 3'd4,
-        MOVE_MEMORY_DONE = 3'd6,
-        MOVE_MEMORY_INITIALIZED = 3'd5
-    } MoveMemoryPhase;
+    // The head is held until board acceptance. Waiting never indicates exhaustion.
+    typedef enum logic [1:0] {
+        MOVE_WAITING, MOVE_AVAILABLE, MOVE_NEED_QUIET, MOVE_EXHAUSTED
+    } MoveStatus;
+
+    typedef struct packed {
+        MoveStatus status;
+        Move move;
+        MoveBucketIndex bucket;
+    } MoveHead;
+
+    // Constant slices remove unused high bits from the frozen count RAM.
+    function automatic PackedCounts pack_counts(input MoveBucketCounts counts);
+        automatic PackedCounts bits = '0;
+        automatic int offset = 0;
+        for (int i = 0; i < MOVE_BUCKET_COUNT; i++) begin
+            bits |= (PackedCounts'(counts[i]) & PackedCounts'((1 << bucket_bits(i))-1)) << offset;
+            offset += bucket_bits(i);
+        end
+        return bits;
+    endfunction
+
+    // Restore a common width for the live selector.
+    function automatic MoveBucketCounts unpack_counts(input PackedCounts bits);
+        automatic MoveBucketCounts counts = '0;
+        automatic int offset = 0;
+        for (int i = 0; i < MOVE_BUCKET_COUNT; i++) begin
+            counts[i] = MoveBucketCount'(bits >> offset) & MoveBucketCount'((1 << bucket_bits(i))-1);
+            offset += bucket_bits(i);
+        end
+        return counts;
+    endfunction
 
     // Four quiet groups share eight slots with four capture groups.
     localparam MoveBucketIndex BAD_NOISY_LOW_BUCKET = MoveBucketIndex'(1);
@@ -38,9 +77,6 @@ package move_generation_defs;
     localparam MoveBucketMask GOOD_NOISY_BUCKET_MASK = MoveBucketMask'(8'b1100_0000);
     localparam MoveBucketMask QUIET_BUCKET_MASK = MoveBucketMask'(8'b0011_1001);
     localparam MoveBucketMask BAD_NOISY_BUCKET_MASK = MoveBucketMask'(8'b0000_0110);
-    localparam MoveBucketMask REGULAR_QUIET_BUCKET_MASK = MoveBucketMask'(8'b0011_1000);
-    localparam MoveBucketMask LOW_QUIET_BUCKET_MASK = MoveBucketMask'(8'b0000_0001);
-    localparam MoveBucketMask ALL_BUCKET_MASK = MoveBucketMask'('1);
 
     // Nearest occupant on a destination ray. Adjacent pieces have distance zero.
     typedef struct packed {
@@ -62,8 +98,6 @@ package move_generation_defs;
         MOVE_ORDER_GOOD_NOISY,
         MOVE_ORDER_GENERATE_QUIET,
         MOVE_ORDER_QUIET,
-        MOVE_ORDER_BAD_NOISY,
-        MOVE_ORDER_LOW_QUIET,
         MOVE_ORDER_DONE
     } MoveOrderState;
 

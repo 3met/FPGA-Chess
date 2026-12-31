@@ -32,7 +32,7 @@ The FSM records which foreground operation owns the thread. Background move gene
 
 | State | What the thread is waiting for |
 | --- | --- |
-| `MOVE_WAIT` | A direct validation or move pop result. A forwarded candidate can enter `BOARD_WAIT` immediately. |
+| `MOVE_WAIT` | Direct move validation. An accepted hint can enter `BOARD_WAIT` immediately. |
 | `BOARD_ISSUE` | Acceptance of a retained candidate or re-search. |
 | `REVERSE_WAIT` | Completion of outstanding generation and acceptance of a reversal. |
 | `BOARD_WAIT` | Completion of an accepted board operation. |
@@ -40,7 +40,7 @@ The FSM records which foreground operation owns the thread. Background move gene
 | `TT_WAIT` | A tagged response to an accepted lookup. |
 | `TT_CONSUME` | Acceptance of the buffered response, including after successful history validation. |
 
-Independent lanes can accept different threads in the same cycle. The shared arbiters favor the primary thread and rotate among eligible helpers. NNUE update plans rotate across all threads. A stalled grant retains its owner and payload until acceptance or cancellation. A returned move can bypass directly to board issue, and the saved copy lets the thread retry if the bypass loses arbitration.
+Independent lanes can accept different threads in the same cycle. The shared arbiters favor the primary thread and rotate among eligible helpers. NNUE update plans rotate across all threads. A stalled grant retains its owner and payload until acceptance or cancellation. Each thread remains in `READY` while waiting for a generated candidate. Board arbitration consumes the held candidate on issue and the thread saves the move and bucket for later stages and re-search. A successful direct validation can bypass to board issue.
 
 The scheduler uses registered tags to select operands needed after issue. Each board stage reads its own thread's context, so a bypassed move and bucket are available after the thread saves them. Node policy receives independent contexts for TT issue, arrival and consumption, evaluation return, and terminal scoring.
 

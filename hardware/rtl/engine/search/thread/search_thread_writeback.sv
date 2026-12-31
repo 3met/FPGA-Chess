@@ -20,7 +20,7 @@ module search_thread_writeback (
     input NodeData root_data,
     input BoardPipelineResult board,
     input MoveValidationResult validation,
-    input MovePopResult pop,
+    input MoveHead move_head,
     input TTProbeResult probe,
     input RepetitionResult repetition,
     input EvaluationResult evaluation,
@@ -112,9 +112,9 @@ module search_thread_writeback (
                     data.pending_move <= validation.move;
                     data.pending_move_bucket <= QUIET_MEDIUM_BUCKET;
                 end
-                if (events.pop && pop.found) begin
-                    data.pending_move <= pop.move;
-                    data.pending_move_bucket <= pop.bucket;
+                if (accepts.pop) begin
+                    data.pending_move <= move_head.move;
+                    data.pending_move_bucket <= move_head.bucket;
                 end
 
                 // The TT consumption owner can differ from the arriving probe owner.

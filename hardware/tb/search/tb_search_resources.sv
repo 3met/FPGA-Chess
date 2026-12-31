@@ -27,10 +27,9 @@ module tb_search_resources;
     ThreadSearchState ctrl, next_state;
     ThreadEvents events;
     ThreadAccepts accepts;
-    MovePopResult pop;
     BoardPipelineResult board;
     SearchThreadState current;
-    bit on_pop, on_board, on_tt;
+    bit on_board, on_tt;
     RepetitionResult repetition;
     logic child_ready, child_draw;
 
@@ -43,7 +42,6 @@ module tb_search_resources;
         ctrl.tt_validation_pending = validation;
         ctrl.nnue_plan_pending = plan_pending;
         events = '0;
-        events.pop = on_pop;
         events.board = on_board;
         events.tt = on_tt;
         events.running = 1'b1;
@@ -56,7 +54,7 @@ module tb_search_resources;
     search_thread_next_state transitions (
         .ctrl, .events, .accepts, .issue('0), .iteration('0),
         .root_node('0), .root_halfmove_clock('0), .plan, .fold('0), .retained_tt('0),
-        .board, .validation('0), .pop, .repetition, .evaluation('0),
+        .board, .validation('0), .repetition, .evaluation('0),
         .next_state, .child_ready, .child_draw, .qsearch()
     );
 
@@ -91,7 +89,6 @@ module tb_search_resources;
     initial begin
         check_context_views();
         accepts = '0;
-        pop = '0;
         board = '0;
         current = SEARCH_STATE_REPETITION_WAIT;
         plan = '0;
@@ -125,19 +122,17 @@ module tb_search_resources;
         #1;
         check(!child_ready && next_state.state == SEARCH_STATE_TT_CONSUME, "history proof resumes retained TT result");
 
-        // A move may be forwarded immediately or retained until board admission.
+        // Generated candidates remain READY until their board grant.
         validation = 0;
         on_repetition = 0;
-        current = SEARCH_STATE_MOVE_WAIT;
-        on_pop = 1;
-        pop.found = 1;
+        current = SEARCH_STATE_READY;
         #1;
-        check(next_state.state == SEARCH_STATE_BOARD_ISSUE, "unaccepted candidate needs board issue");
+        check(next_state.state == SEARCH_STATE_READY, "waiting for a held candidate");
+        accepts.pop = 1;
         accepts.board = 1;
         #1;
         check(next_state.state == SEARCH_STATE_BOARD_WAIT, "forwarded candidate skips issue");
         accepts = '0;
-        on_pop = 0;
         current = SEARCH_STATE_BOARD_WAIT;
         on_board = 1;
         board.policy.action = BOARD_RESTORE;

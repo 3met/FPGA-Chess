@@ -125,15 +125,12 @@
             $display("timeout %s state=%0d active=%0d tt_clear_busy=%b move_init_busy=%b", label, dut.state,
                 dut.search_active_thread_count, dut.tt_clear_busy, dut.move_init_busy);
             for (int tid = 0; tid < THREAD_COUNT; tid++)
-                $display("tid=%0d state=%0d ply=%0d order=%0d gen=%0b cache_valid=%0b cache_ply=%0d mem_phase=%0d stage=%0b load=%0b",
+                $display("tid=%0d state=%0d ply=%0d order=%0d gen=%0b storage_busy=%0b storage_ply=%0d head=%0d",
                     tid, dut.search_thread_state[tid], dut.thread_ctrl[tid].ply,
                     dut.search_stack_top[tid].move_order_state,
                     dut.thread_ctrl[tid].generation_inflight,
-                    dut.move_generation_pipeline.reader.cache_valid[tid],
-                    dut.move_generation_pipeline.reader.cache_ply[tid],
-                    dut.move_generation_pipeline.reader.cache_state[tid].phase,
-                    dut.move_generation_pipeline.reader.stage_valid[tid],
-                    dut.move_generation_pipeline.reader.pointer_load_pending[tid]);
+                    dut.move_storage_busy[tid], dut.move_generation_pipeline.reader.live_ply[tid],
+                    dut.move_head[tid].status);
         end
         check(resp_valid, {label, " response valid"});
         do_clock(1);

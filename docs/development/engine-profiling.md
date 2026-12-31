@@ -89,6 +89,8 @@ The simulated design includes the portable engine and production external-TT pat
 
 For comparisons, use the same positions and search limit and record any engine-profile overrides. Engine throughput measures simulated hardware performance; simulator speed measures how fast the host runs that simulation. Total profiling wall time includes configuration, simulator preparation, and all position simulations. Search timing runs from request acceptance to response presentation; setup, serialization, and TT-store drain are reported separately.
 
+Bucket pop latency runs from the first demand for a candidate to board acceptance or phase exhaustion. A held move can be accepted immediately. Misses count phase boundaries. Peak queued counts measure buffered candidates at generation completion. Arena high water adds unconsumed moves in frozen ancestors for the same bucket. Early bypasses count as generated moves without occupying stack space.
+
 ### Search and Pipeline
 
 The board-update section separates real candidate pushes, synthetic null pushes, and reversals. Legal and illegal counts classify completed real candidates before later pruning or TT validation decisions; they are not node counts. Unfinished candidates are reported separately. Counts measure attempts across threads and repeated searches, rather than distinct moves. Illegal candidates, synthetic nulls, and reversals do not count as search nodes.

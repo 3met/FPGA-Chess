@@ -22,7 +22,7 @@ module search_statistics #(
     input logic [39:0] move_stat_history_lookup_count,
     input logic [39:0] move_stat_generation_cycles,
     input logic [39:0] move_stat_bucket_count[MOVE_BUCKET_COUNT],
-    input MoveBucketTop move_stat_bucket_high_water[MOVE_BUCKET_COUNT],
+    input MoveBucketCount move_stat_bucket_high_water[MOVE_BUCKET_COUNT],
     input logic tt_lookup_resp_valid,
     input TTLookupResponse tt_lookup_resp,
     input logic tt_cache_access,

@@ -94,22 +94,7 @@ module search_scheduler #(
     // Per-thread move storage
     output logic move_node_init_valid[THREAD_COUNT],
     output PlyIndex move_node_init_ply[THREAD_COUNT],
-    output logic move_pop_valid_vec[THREAD_COUNT],
-    input logic move_pop_ready_vec[THREAD_COUNT],
-    output PlyIndex move_pop_ply_vec[THREAD_COUNT],
-    input logic move_pop_resp_pending_vec[THREAD_COUNT],
-    input logic move_pop_resp_valid_vec[THREAD_COUNT],
-    output logic move_pop_resp_ready_vec[THREAD_COUNT],
-    input logic move_pop_resp_found_vec[THREAD_COUNT],
-    input Move move_pop_resp_move_vec[THREAD_COUNT],
-    input MoveBucketIndex move_pop_resp_bucket_vec[THREAD_COUNT],
-
-    // Shared pop response
-    output logic move_pop_resp_valid,
-    output ThreadID move_pop_resp_thread,
-    output logic move_pop_resp_found,
-    output Move move_pop_resp_move,
-    output MoveBucketIndex move_pop_resp_bucket,
+    input MoveHead move_head[THREAD_COUNT],
 
     // Selected history update
     output logic move_history_update_valid,
@@ -179,8 +164,6 @@ module search_scheduler #(
     logic [THREAD_COUNT-1:0] search_tt_response_mask;
     logic [THREAD_COUNT-1:0] search_null_mask;
     logic [THREAD_COUNT-1:0] search_terminal_mask;
-    logic move_pop_response_pending;
-    logic [THREAD_COUNT-1:0] move_pop_response_mask;
     logic [THREAD_COUNT-1:0] tt_noncolliding_lookup_mask;
     EngineControllerRequest setup_req_comb;
     logic search_eval_issue_valid;
@@ -198,9 +181,6 @@ module search_scheduler #(
     ThreadID search_quiet_issue_thread;
     ThreadID search_tt_store_issue_thread;
     logic move_board_bypass_valid;
-    logic move_board_bypass_pending;
-    ThreadID move_board_bypass_thread;
-    Move move_board_bypass_move;
     typedef logic [THREAD_COUNT-1:0] SearchThreadMask;
 
     // Format the selected node depth for TT requests.
@@ -223,27 +203,6 @@ module search_scheduler #(
                 tt_transport_pending[tt_lookup_req.thread_id] <= 1'b1;
         end
     end
-    // Collapse independent reader responses in a separate combinational block
-    // so scheduler logic sees the current response without relying on
-    // procedural assignment order inside its larger control block.
-    // Select response data from register occupancy, before reset/flush validity
-    // qualification. Cancellation must not steer the board's wide move/board muxes.
-    always_comb begin
-        move_pop_response_mask = '0;
-        move_pop_resp_valid = 1'b0;
-        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-            move_pop_response_mask[tid] = move_pop_resp_pending_vec[tid];
-            move_pop_resp_valid |= move_pop_resp_valid_vec[tid];
-        end
-        move_pop_response_pending = |move_pop_response_mask;
-    end
-
-    // Only the granted reader drives the shared response.
-    always_comb begin
-        move_pop_resp_found = move_pop_resp_found_vec[move_pop_resp_thread];
-        move_pop_resp_move = move_pop_resp_move_vec[move_pop_resp_thread];
-        move_pop_resp_bucket = move_pop_resp_bucket_vec[move_pop_resp_thread];
-    end
     assign setup_req_comb = new_game_setup_request(new_setup_index);
 
     // Transpose local actions into lane requests. Account for shared transport
@@ -251,7 +210,8 @@ module search_scheduler #(
     always_comb begin
         for (int idx = 0; idx < THREAD_COUNT; idx++) begin
             search_store_mask[idx] = actions[idx].store;
-            search_board_mask[idx] = actions[idx].board;
+            search_board_mask[idx] = actions[idx].board
+                || (actions[idx].pop && move_head[idx].status == MOVE_AVAILABLE);
             validation_mask[idx] = actions[idx].validate;
             search_noisy_mask[idx] = actions[idx].noisy;
             search_quiet_mask[idx] = actions[idx].quiet;
@@ -265,8 +225,7 @@ module search_scheduler #(
         end
     end
 
-    // Ready never selects a new payload. Bypass candidates are retained in the
-    // thread even when a simultaneous pop or cancellation prevents forwarding.
+    // A validation result can bypass straight into board issue.
     always_comb begin
         // Always consume a registered response. Keeping backend response
         // routing separate from score/window decisions breaks the bypass path
@@ -274,17 +233,7 @@ module search_scheduler #(
         tt_consume_valid = search_running && |search_tt_response_mask;
         tt_consume_resp = thread_data[tt_consume_tid].tt_response;
 
-        move_board_bypass_valid = search_running
-            && ((move_pop_resp_valid && move_pop_resp_found)
-                || (validation_resp_valid && validation_resp_pseudo_legal));
-        // Payload selection uses only registered response ownership. The valid
-        // signal above independently controls whether a board request is issued.
-        move_board_bypass_pending = (move_pop_response_pending && move_pop_resp_found)
-            || (validation_resp_valid && validation_resp_pseudo_legal);
-        move_board_bypass_thread = move_pop_response_pending && move_pop_resp_found
-            ? move_pop_resp_thread : validation_resp_tid;
-        move_board_bypass_move = move_pop_response_pending && move_pop_resp_found
-            ? move_pop_resp_move : validation_resp_move;
+        move_board_bypass_valid = search_running && validation_resp_valid && validation_resp_pseudo_legal;
 
         // Response continuations become ordinary ready work on the next cycle;
         // downstream admission never feeds the current response's state write.
@@ -311,8 +260,8 @@ module search_scheduler #(
         // Keep null eligibility out of the normal move payload mux. A null
         // board operation ignores move_in, but allowing its thread choice to
         // select that payload creates an unnecessary depth-to-board path.
-        search_board_issue_thread = move_board_bypass_pending
-            ? move_board_bypass_thread
+        search_board_issue_thread = move_board_bypass_valid
+            ? validation_resp_tid
             : |search_board_mask
             ? search_board_work_thread : search_null_issue_thread;
         // Derive the operation kind from the selected source so this remains
@@ -379,12 +328,6 @@ module search_scheduler #(
         else if (search_board_issue_valid && search_board_issue_thread != 0)
             board_cursor <= search_thread_after(search_board_issue_thread);
     end
-
-    search_arbiter #(.COUNT(THREAD_COUNT)) pop_arbiter (
-        .clk, .clear(!core_rst_n || !search_running), .requests(move_pop_response_mask),
-        .valid(move_pop_resp_valid), .ready(1'b1),
-        .selected(move_pop_resp_thread), .cursor()
-    );
 
     // Validation and generation can select different owners on the same cycle.
     search_arbiter #(.COUNT(THREAD_COUNT)) validation_arbiter (
@@ -594,10 +537,11 @@ module search_scheduler #(
             board_update_pst_in = thread_data[search_board_issue_thread].pst_eval;
             board_update_piece_count_in = thread_data[search_board_issue_thread].piece_count;
             board_update_ply = thread_ctrl[search_board_issue_thread].ply;
-            board_update_move = move_board_bypass_pending
-                ? move_board_bypass_move
-                : |search_board_mask
-                ? thread_data[search_board_work_thread].pending_move : NULL_MOVE;
+            board_update_move = move_board_bypass_valid
+                ? validation_resp_move
+                : actions[search_board_work_thread].pop
+                ? move_head[search_board_work_thread].move
+                : thread_data[search_board_work_thread].pending_move;
         end else if (active_req.operation == ENGINE_CTRL_NEW_GAME) begin
             board_update_move = setup_req_comb.move;
             board_update_set_data = setup_req_comb.board_wr_data;
@@ -708,23 +652,10 @@ module search_scheduler #(
         tt_store_req = local_stores[search_tt_store_issue_thread];
     end
 
-    // Independent bucket readers and move-storage initialization.
-    always_comb begin
-        // Each search thread can launch a bucket pop independently. The
-        // shared controller consumes completed results one per cycle while
-        // every reader retains its own result until selected here.
-        for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-            move_node_init_valid[tid] = 1'b0;
-            move_node_init_ply[tid] = PlyIndex'(0);
-            if (search_running && thread_ctrl[tid].node_init_pending) begin
-                move_node_init_valid[tid] = 1'b1;
-                move_node_init_ply[tid] = thread_ctrl[tid].ply;
-            end
-            move_pop_valid_vec[tid] = search_running && actions[tid].pop;
-            move_pop_ply_vec[tid] = thread_ctrl[tid].ply;
-            move_pop_resp_ready_vec[tid] = move_pop_resp_valid
-                && move_pop_resp_thread == ThreadID'(tid);
-        end
+    // Direct and null moves also need a storage boundary for their children.
+    always_comb for (int tid = 0; tid < THREAD_COUNT; tid++) begin
+        move_node_init_valid[tid] = search_running && thread_ctrl[tid].node_init_pending;
+        move_node_init_ply[tid] = thread_ctrl[tid].ply;
     end
 
     // Only the accepted owner advances. Generation and bucket reads are independent.
@@ -734,7 +665,7 @@ module search_scheduler #(
             accepts[i].validate = validation_req_valid && validation_req_ready && validation_req_tid == ThreadID'(i);
             accepts[i].noisy = search_noisy_issue_valid && move_noisy_cmd_ready && search_noisy_issue_thread == ThreadID'(i);
             accepts[i].quiet = search_quiet_issue_valid && move_quiet_cmd_ready && search_quiet_issue_thread == ThreadID'(i);
-            accepts[i].pop = move_pop_valid_vec[i] && move_pop_ready_vec[i];
+            accepts[i].pop = accepts[i].board && actions[i].pop;
             accepts[i].lookup = search_tt_lookup_issue_valid && tt_lookup_req_ready && search_tt_lookup_issue_thread == ThreadID'(i);
             accepts[i].store = search_tt_store_issue_valid && tt_store_req_ready && search_tt_store_issue_thread == ThreadID'(i);
             accepts[i].evaluate = search_eval_issue_valid && search_eval_issue_thread == ThreadID'(i);

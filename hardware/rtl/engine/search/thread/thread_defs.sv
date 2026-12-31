@@ -141,14 +141,6 @@ package thread_defs;
     typedef struct packed {
         logic valid;
         ThreadID tid;
-        logic found;
-        Move move;
-        MoveBucketIndex bucket;
-    } MovePopResult;
-
-    typedef struct packed {
-        logic valid;
-        ThreadID tid;
         logic [REPETITION_EPOCH_BITS-1:0] epoch;
         logic [1:0] previous_count;
         logic is_draw;
@@ -187,7 +179,7 @@ package thread_defs;
     // Locally qualified enables are shared by both register banks.
     typedef struct packed {
         logic clear, running, finish, root_start, restart;
-        logic board, direct, pop, generation_done, repetition, update, eval, terminal, tt;
+        logic board, direct, moves_exhausted, generation_done, repetition, update, eval, terminal, tt;
         logic node_request, node_ready, update_accepted, history_accepted;
     } ThreadEvents;
 

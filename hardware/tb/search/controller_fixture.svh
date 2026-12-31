@@ -190,8 +190,10 @@
     );
 
     // Expose local thread state for runtime-indexed observations in this bench.
-    wire PlyIndex observed_pop_ply = dut.move_generation_pipeline.reader.result_ply[
-        dut.move_pop_resp_thread];
+    wire ThreadID pop_tid = dut.board_update_thread_id;
+    wire observed_pop = dut.move_pop[pop_tid];
+    wire PlyIndex observed_pop_ply = dut.board_update_ply;
+    wire MoveBucketIndex pop_bucket = dut.move_head[pop_tid].bucket;
     wire NodeCountType observed_nodes[THREAD_COUNT];
     wire observed_repetition_pending[THREAD_COUNT];
     for (genvar t = 0; t < THREAD_COUNT; t++) begin : observe_threads

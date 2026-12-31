@@ -63,18 +63,13 @@ module move_generation_pipeline #(
     output logic node_init_ready[THREAD_COUNT],
     input PlyIndex node_init_ply[THREAD_COUNT],
 
-    // Per-thread pop requests
-    input logic pop_req_valid[THREAD_COUNT],
-    output logic pop_req_ready[THREAD_COUNT],
-    input PlyIndex pop_req_ply[THREAD_COUNT],
-
-    // Pending selects the registered payload. Valid also accounts for cancellation.
-    output logic pop_resp_pending[THREAD_COUNT],
-    output logic pop_resp_valid[THREAD_COUNT],
-    input logic pop_resp_ready[THREAD_COUNT],
-    output logic pop_resp_found[THREAD_COUNT],
-    output Move pop_resp_move[THREAD_COUNT],
-    output MoveBucketIndex pop_resp_bucket[THREAD_COUNT],
+    // One locally held candidate and independent pop per thread
+    input logic pop[THREAD_COUNT],
+    output MoveHead head[THREAD_COUNT],
+    output logic storage_busy[THREAD_COUNT],
+    input logic restore_valid,
+    input ThreadID restore_tid,
+    input PlyIndex restore_child_ply,
 
     // Quiet history reward and failed-move penalties
     input logic history_update_valid,
@@ -100,7 +95,7 @@ module move_generation_pipeline #(
     output logic [39:0] stat_history_lookup_count,
     output logic [39:0] stat_generation_cycles,
     output logic [39:0] stat_bucket_count [MOVE_BUCKET_COUNT],
-    output MoveBucketTop stat_bucket_high_water [MOVE_BUCKET_COUNT]
+    output MoveBucketCount stat_bucket_high_water [MOVE_BUCKET_COUNT]
 );
 
     localparam MoveBucketMask NOISY_BUCKET_MASK = GOOD_NOISY_BUCKET_MASK | BAD_NOISY_BUCKET_MASK;
@@ -113,17 +108,8 @@ module move_generation_pipeline #(
     logic noisy_lane_ready, quiet_lane_ready;
     logic noisy_admit, quiet_admit;
 
-    // Per-thread pop arbitration
-    logic reader_pop_valid[THREAD_COUNT], reader_pop_ready[THREAD_COUNT];
-    logic generation_pop_conflict[THREAD_COUNT];
-
-    // Generation requests and registered starts for the pointer RAM
-    logic gen_req_valid[2], gen_req_ready[2], gen_req_accepted[2];
-    ThreadID gen_req_tid[2];
-    PlyIndex gen_req_ply[2];
-    logic gen_start_valid[2];
-    ThreadID gen_start_tid[2];
-    PlyIndex gen_start_ply[2];
+    // Reservation and completion are independent of background writeback.
+    logic gen_req_ready[2], gen_req_accepted[2];
 
     // Active lane owners and generated move writes
     logic lane_active[2];
@@ -132,7 +118,7 @@ module move_generation_pipeline #(
     logic write_valid[2];
     Move write_move[2];
     MoveBucketIndex write_bucket[2];
-    MoveBucketTop write_top[2];
+    MoveBucketCount write_occupancy[2];
 
     // Quiet lane history lookup
     logic history_lookup_valid;
@@ -148,82 +134,30 @@ module move_generation_pipeline #(
     logic [39:0] lane_stat_generation_cycles[2];
     logic [39:0] noisy_stat_bucket_count[MOVE_BUCKET_COUNT];
     logic [39:0] quiet_stat_bucket_count[MOVE_BUCKET_COUNT];
-    MoveBucketTop noisy_stat_bucket_high_water[MOVE_BUCKET_COUNT];
-    MoveBucketTop quiet_stat_bucket_high_water[MOVE_BUCKET_COUNT];
+    MoveBucketCount noisy_stat_bucket_high_water[MOVE_BUCKET_COUNT];
+    MoveBucketCount quiet_stat_bucket_high_water[MOVE_BUCKET_COUNT];
 
     assign init_busy = noisy_init_busy || quiet_init_busy || history_init_busy;
-    // Each thread has one write port. Arbitrate jobs before accepting them;
-    // accepted generators never wait for storage or readers.
-    assign noisy_admit = !init_busy && !flush && !clear_start
-        && !(lane_active[QUIET_LANE] && lane_tid[QUIET_LANE] == noisy_req_tid)
-        && gen_req_ready[NOISY_LANE];
+    // A thread owns at most one generator or drain, across both lanes.
+    assign noisy_admit = !init_busy && gen_req_ready[NOISY_LANE];
     assign noisy_req_ready = noisy_lane_ready && noisy_admit;
-    // Search issues at most one command per thread, so quiet admission can
-    // proceed independently of the noisy lane's pointer lookup.
-    assign quiet_admit = !init_busy && !flush && !clear_start
-        && !(lane_active[NOISY_LANE] && lane_tid[NOISY_LANE] == quiet_req_tid)
+    assign quiet_admit = !init_busy && gen_req_ready[QUIET_LANE]
         && (EXCLUSIVE_THREAD_ISSUE
-            || !(noisy_req_valid && noisy_req_ready && noisy_req_tid == quiet_req_tid))
-        && gen_req_ready[QUIET_LANE];
+            || !(noisy_req_valid && noisy_req_ready && noisy_req_tid == quiet_req_tid));
     assign quiet_req_ready = quiet_lane_ready && quiet_admit;
-
-    // Block a pop when generation starts at the same thread and ply.
-    always_comb for (int tid = 0; tid < THREAD_COUNT; tid++) begin
-        generation_pop_conflict[tid] = (noisy_req_valid && noisy_req_ready
-                && noisy_req_tid == ThreadID'(tid) && noisy_req_ply == pop_req_ply[tid])
-            || (quiet_req_valid && quiet_req_ready && quiet_req_tid == ThreadID'(tid)
-                && quiet_req_ply == pop_req_ply[tid]);
-        // A scheduler that issues only one operation per thread needs no
-        // same-cycle generation/pop arbitration on the reader-ready path.
-        pop_req_ready[tid] = reader_pop_ready[tid] && !init_busy
-            && (EXCLUSIVE_THREAD_ISSUE || !generation_pop_conflict[tid]);
-        reader_pop_valid[tid] = pop_req_valid[tid] && pop_req_ready[tid];
-    end
-
-    // Only accepted jobs advance the reader to a new generation phase.
     assign gen_req_accepted[NOISY_LANE] = noisy_req_valid && noisy_req_ready;
     assign gen_req_accepted[QUIET_LANE] = quiet_req_valid && quiet_req_ready;
-    assign gen_req_valid[NOISY_LANE] = noisy_req_valid;
-    assign gen_req_valid[QUIET_LANE] = quiet_req_valid;
-    assign gen_req_tid[NOISY_LANE] = noisy_req_tid;
-    assign gen_req_tid[QUIET_LANE] = quiet_req_tid;
-    assign gen_req_ply[NOISY_LANE] = noisy_req_ply;
-    assign gen_req_ply[QUIET_LANE] = quiet_req_ply;
 
-    // Register accepted generation ownership before updating the pointer RAM,
-    // keeping controller scheduling logic off the RAM write-data path.
-    always_ff @(posedge clk) begin
-        if (!rst_n || clear_start || flush) begin
-            gen_start_valid[NOISY_LANE] <= 1'b0;
-            gen_start_valid[QUIET_LANE] <= 1'b0;
-        end else begin
-            for (int lane = 0; lane < 2; lane++) begin
-                gen_start_valid[lane] <= gen_req_accepted[lane];
-                if (gen_req_accepted[lane]) begin
-                    gen_start_tid[lane] <= gen_req_tid[lane];
-                    gen_start_ply[lane] <= gen_req_ply[lane];
-                end
-            end
-        end
-    end
-
-    // Share bucket storage and ordered reads across both lanes.
     move_generation_reader #(
-        .THREAD_COUNT(THREAD_COUNT), .STACK_DEPTH(STACK_DEPTH),
-        .MEMORY_ENTRIES(MOVE_MEMORY_ENTRIES)
+        .THREAD_COUNT(THREAD_COUNT), .STACK_DEPTH(STACK_DEPTH), .MEMORY_ENTRIES(MOVE_MEMORY_ENTRIES)
     ) reader (
-        .clk, .rst_n, .clear(clear_start), .flush,
-        .pop_valid(reader_pop_valid), .pop_ready(reader_pop_ready),
-        .pop_ply(pop_req_ply), .node_init_valid, .node_init_ready, .node_init_ply,
-        .pop_resp_pending, .pop_resp_valid, .pop_resp_ready, .pop_resp_found,
-        .pop_resp_move, .pop_resp_bucket,
-        .generation_request_valid(gen_req_valid), .generation_start_valid(gen_start_valid), .generation_start_ready(gen_req_ready),
-        .generation_request_thread(gen_req_tid),
-        .generation_request_ply(gen_req_ply),
-        .generation_start_thread(gen_start_tid), .generation_start_ply(gen_start_ply),
-        .live_active(lane_active), .live_thread(lane_tid), .live_ply(lane_ply),
-        .write_valid, .write_move, .write_bucket, .write_top,
-        .overflow_sticky
+        .clk, .rst_n, .clear(clear_start), .flush, .pop, .head, .storage_busy,
+        .restore_valid, .restore_tid, .restore_child_ply,
+        .node_init_valid, .node_init_ready, .node_init_ply,
+        .start(gen_req_accepted), .ready(gen_req_ready),
+        .finish('{noisy_resp_valid, quiet_resp_valid}),
+        .request_tid('{noisy_req_tid, quiet_req_tid}), .request_ply('{noisy_req_ply, quiet_req_ply}),
+        .write_valid, .write_move, .write_bucket, .write_occupancy, .overflow_sticky
     );
 
     // History owns one shared RAM and a private best-effort update pipeline;
@@ -284,7 +218,7 @@ module move_generation_pipeline #(
         .live_active(lane_active[NOISY_LANE]), .live_thread(lane_tid[NOISY_LANE]),
         .live_ply(lane_ply[NOISY_LANE]),
         .write_valid(write_valid[NOISY_LANE]), .write_move(write_move[NOISY_LANE]),
-        .write_bucket(write_bucket[NOISY_LANE]), .write_top(write_top[NOISY_LANE]),
+        .write_bucket(write_bucket[NOISY_LANE]), .write_occupancy(write_occupancy[NOISY_LANE]),
         .history_lookup_valid(), .history_lookup_thread(), .history_lookup_color(),
         .history_lookup_from(), .history_lookup_to(),
         .history_lookup_value('0),
@@ -317,7 +251,7 @@ module move_generation_pipeline #(
         .live_active(lane_active[QUIET_LANE]), .live_thread(lane_tid[QUIET_LANE]),
         .live_ply(lane_ply[QUIET_LANE]),
         .write_valid(write_valid[QUIET_LANE]), .write_move(write_move[QUIET_LANE]),
-        .write_bucket(write_bucket[QUIET_LANE]), .write_top(write_top[QUIET_LANE]),
+        .write_bucket(write_bucket[QUIET_LANE]), .write_occupancy(write_occupancy[QUIET_LANE]),
         .history_lookup_valid(history_lookup_valid),
         .history_lookup_thread(history_lookup_tid),
         .history_lookup_color(history_lookup_color),
@@ -346,9 +280,6 @@ module move_generation_pipeline #(
             if (rst_n && !clear_start && !flush) begin
                 assert (!(noisy_req_valid && quiet_req_valid && noisy_req_tid == quiet_req_tid))
                     else $fatal(1, "exclusive thread issued noisy and quiet commands together");
-                for (int tid = 0; tid < THREAD_COUNT; tid++)
-                    assert (!(pop_req_valid[tid] && generation_pop_conflict[tid]))
-                        else $fatal(1, "exclusive thread issued generation and pop together");
             end
         end
     end

@@ -12,7 +12,7 @@ module search_thread_actions #(
     parameter int THREAD_ID = 0,
     parameter int STACK_DEPTH = engine_config::STACK_DEPTH
 ) (
-    input logic search_running,
+    input logic search_running, storage_busy,
     input ThreadSearchState ctrl,
     input Move completed_best_move,
     output ThreadActions actions
@@ -40,7 +40,7 @@ module search_thread_actions #(
             && !actions.qsearch && !ctrl.node.tt_checked && (ctrl.ply != 0 || THREAD_ID == 0);
         entry_ready = ready && !actions.terminal && !actions.lookup && !ctrl.tt_validation_pending;
         actions.rfp = entry_ready && ctrl.node.tt_checked && !ctrl.node.rfp_checked && ctrl.node.rfp_eligible;
-        null_ready = entry_ready && !ctrl.generation_inflight && !actions.rfp
+        null_ready = entry_ready && !storage_busy && !actions.rfp
             && ctrl.node.tt_checked && !ctrl.node.null_attempted && ctrl.node.unit_window && ctrl.node.null_eligible;
         actions.evaluate = entry_ready && !fifty_move_draw
             && (actions.rfp || (!null_ready && (ctrl.futility_eval_pending
@@ -50,7 +50,7 @@ module search_thread_actions #(
         // move storage must wait until the parent has finished allocating moves.
         move_ready = ready && !actions.terminal && !actions.lookup && !null_ready
             && !actions.evaluate;
-        actions.quiet = move_ready && !ctrl.generation_inflight
+        actions.quiet = move_ready && !storage_busy
             && ctrl.node.move_order_state == MOVE_ORDER_GENERATE_QUIET;
         regular_move_ready = move_ready && (!ctrl.generation_inflight || ctrl.ply == ctrl.generation_ply)
             && ctrl.node.move_order_state != MOVE_ORDER_GENERATE_QUIET;
@@ -64,11 +64,11 @@ module search_thread_actions #(
         actions.init_node = !ctrl.node_init_done && (null_ready || (regular_move_ready && has_order_move));
         actions.null_move = null_ready && !actions.init_node;
         actions.validate = regular_move_ready && has_order_move && !actions.init_node;
-        actions.noisy = regular_move_ready && !actions.pop && !has_order_move;
+        actions.noisy = regular_move_ready && !storage_busy && !actions.pop && !has_order_move;
 
         // Pending continuations remain eligible until the corresponding accept.
         actions.board = ctrl.state == SEARCH_STATE_BOARD_ISSUE
-            || (ctrl.state == SEARCH_STATE_REVERSE_WAIT && !ctrl.generation_inflight);
+            || (ctrl.state == SEARCH_STATE_REVERSE_WAIT && !storage_busy);
         actions.store = ctrl.state == SEARCH_STATE_STORE_PUBLISH;
         actions.fold = ctrl.state == SEARCH_STATE_FOLD;
         actions.consume_tt = ctrl.state == SEARCH_STATE_TT_CONSUME;

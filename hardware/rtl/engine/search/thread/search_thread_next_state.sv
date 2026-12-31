@@ -24,7 +24,6 @@ module search_thread_next_state #(
 
     input BoardPipelineResult board,
     input MoveValidationResult validation,
-    input MovePopResult pop,
     input RepetitionResult repetition,
     input EvaluationResult evaluation,
 
@@ -72,7 +71,6 @@ module search_thread_next_state #(
                 endcase
             end
             if (events.direct) fsm_d = validation.pseudo_legal ? SEARCH_STATE_BOARD_ISSUE : SEARCH_STATE_READY;
-            if (events.pop) fsm_d = pop.found ? SEARCH_STATE_BOARD_ISSUE : SEARCH_STATE_READY;
             if (events.eval) begin
                 fsm_d = ctrl.eval_is_futility ? SEARCH_STATE_BOARD_ISSUE : SEARCH_STATE_READY;
                 if (evaluation.policy.cutoff)
@@ -92,7 +90,7 @@ module search_thread_next_state #(
                 fsm_d = issue.terminal_no_move ? SEARCH_STATE_TERMINAL_WAIT : SEARCH_STATE_REVERSE_WAIT;
             if (accepts.lookup) fsm_d = SEARCH_STATE_TT_WAIT;
             if (accepts.evaluate) fsm_d = SEARCH_STATE_EVAL_WAIT;
-            if (accepts.validate || accepts.pop) fsm_d = SEARCH_STATE_MOVE_WAIT;
+            if (accepts.validate) fsm_d = SEARCH_STATE_MOVE_WAIT;
             // A forwarded move can skip BOARD_ISSUE on the response edge.
             if (accepts.board) fsm_d = SEARCH_STATE_BOARD_WAIT;
             if (accepts.store) fsm_d = ctrl.ply == 0 ? SEARCH_STATE_DONE : SEARCH_STATE_REVERSE_WAIT;
@@ -215,24 +213,16 @@ module search_thread_next_state #(
                     endcase
                 end
 
-                // After the ordering move, resume with noisy generation. Bucket
-                // pops advance the remaining phases only on exhaustion.
+                // After the ordering move, resume with noisy generation.
                 if (events.direct) begin
                     next_state.node.move_order_state = MOVE_ORDER_GENERATE_NOISY;
                     if (validation.pseudo_legal) next_state.node.tt_move = validation.move;
                     else next_state.tt_validation_pending = 1'b0;
                 end
-                if (events.pop) begin
-                    if (!pop.found) begin
-                        case (ctrl.node.move_order_state)
-                            MOVE_ORDER_GOOD_NOISY: next_state.node.move_order_state =
-                                qsearch && !ctrl.node.in_check ? MOVE_ORDER_DONE : MOVE_ORDER_GENERATE_QUIET;
-                            MOVE_ORDER_QUIET: next_state.node.move_order_state = MOVE_ORDER_BAD_NOISY;
-                            MOVE_ORDER_BAD_NOISY: next_state.node.move_order_state = MOVE_ORDER_LOW_QUIET;
-                            default: next_state.node.move_order_state = MOVE_ORDER_DONE;
-                        endcase
-                    end
-                end
+                // Only good-noisy exhaustion needs a decision from search.
+                if (events.moves_exhausted)
+                    next_state.node.move_order_state = ctrl.node.move_order_state == MOVE_ORDER_GOOD_NOISY
+                        && (!qsearch || ctrl.node.in_check) ? MOVE_ORDER_GENERATE_QUIET : MOVE_ORDER_DONE;
 
                 // Apply evaluation and TT policy alongside the score writeback.
                 if (events.eval) begin

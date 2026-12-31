@@ -198,21 +198,11 @@ module search #(
     logic move_quiet_resp_valid;
     ThreadID move_quiet_resp_thread;
     PlyIndex move_quiet_resp_ply;
-    logic move_pop_resp_valid;
-    ThreadID move_pop_resp_thread;
-    logic move_pop_resp_found;
-    Move move_pop_resp_move;
-    MoveBucketIndex move_pop_resp_bucket;
-    logic move_pop_valid_vec[THREAD_COUNT], move_pop_ready_vec[THREAD_COUNT];
+    MoveHead move_head[THREAD_COUNT];
+    logic move_pop[THREAD_COUNT], move_storage_busy[THREAD_COUNT];
     logic move_node_init_valid[THREAD_COUNT];
     logic move_node_init_ready[THREAD_COUNT];
     PlyIndex move_node_init_ply[THREAD_COUNT];
-    PlyIndex move_pop_ply_vec[THREAD_COUNT];
-    logic move_pop_resp_valid_vec[THREAD_COUNT], move_pop_resp_ready_vec[THREAD_COUNT];
-    logic move_pop_resp_found_vec[THREAD_COUNT];
-    logic move_pop_resp_pending_vec[THREAD_COUNT];
-    Move move_pop_resp_move_vec[THREAD_COUNT];
-    MoveBucketIndex move_pop_resp_bucket_vec[THREAD_COUNT];
     logic move_history_update_valid;
     logic move_history_update_ready;
     ThreadID move_history_update_thread;
@@ -233,7 +223,7 @@ module search #(
     logic [39:0] move_stat_history_lookup_count;
     logic [39:0] move_stat_generation_cycles;
     logic [39:0] move_stat_bucket_count[MOVE_BUCKET_COUNT];
-    MoveBucketTop move_stat_bucket_high_water[MOVE_BUCKET_COUNT];
+    MoveBucketCount move_stat_bucket_high_water[MOVE_BUCKET_COUNT];
 
     logic nnue_update_req_valid, nnue_update_req_ready;
     ThreadID nnue_update_req_tid;
@@ -520,13 +510,7 @@ module search #(
         .move_quiet_cmd_suppress_move,
 
         .move_node_init_valid, .move_node_init_ply,
-        .move_pop_valid_vec, .move_pop_ready_vec, .move_pop_ply_vec,
-        .move_pop_resp_pending_vec, .move_pop_resp_valid_vec, .move_pop_resp_ready_vec,
-        .move_pop_resp_found_vec, .move_pop_resp_move_vec,
-        .move_pop_resp_bucket_vec,
-
-        .move_pop_resp_valid, .move_pop_resp_thread, .move_pop_resp_found, .move_pop_resp_move,
-        .move_pop_resp_bucket,
+        .move_head,
 
         .move_history_update_valid, .move_history_update_thread, .move_history_update_color,
         .move_history_update_from, .move_history_update_to, .move_history_update_depth,
@@ -557,7 +541,6 @@ module search #(
     BoardPipelineResult board_completion;
     MoveValidationResult validation_completion;
     MoveGenerationResult noisy_completion, quiet_completion;
-    MovePopResult pop_completion;
     TTProbeResult probe_completion;
     RepetitionResult repetition_completion;
     NnueUpdateResult update_completion;
@@ -581,8 +564,6 @@ module search #(
         ply: validation_resp_ply, pseudo_legal: validation_resp_pseudo_legal, move: validation_resp_move};
     assign noisy_completion = '{valid: move_noisy_resp_valid, tid: move_noisy_resp_thread, ply: move_noisy_resp_ply};
     assign quiet_completion = '{valid: move_quiet_resp_valid, tid: move_quiet_resp_thread, ply: move_quiet_resp_ply};
-    assign pop_completion = '{valid: move_pop_resp_valid, tid: move_pop_resp_thread, found: move_pop_resp_found,
-        move: move_pop_resp_move, bucket: move_pop_resp_bucket};
     assign probe_completion = '{valid: tt_lookup_resp_valid, response: tt_lookup_resp};
     assign repetition_completion = '{valid: repetition_resp_valid, tid: repetition_resp_tid,
         epoch: repetition_resp_epoch, previous_count: repetition_resp_previous_count, is_draw: repetition_resp_is_draw};
@@ -595,6 +576,7 @@ module search #(
     generate
     for (t = 0; t < THREAD_COUNT; t++) begin : threads
         ThreadWindow window;
+        assign move_pop[t] = accepts[t].pop;
 
         search_thread #(.THREAD_ID(t)) context_regs (
             .clk, .core_rst_n(rst_n), .state, .search_running, .initialize_search, .req_valid, .req,
@@ -607,7 +589,8 @@ module search #(
                 && move_history_update_thread == ThreadID'(t)),
             .history(thread_history[t]), .board(board_completion), .validation(validation_completion),
             .noisy(noisy_completion), .quiet(quiet_completion),
-            .pop(pop_completion), .probe(probe_completion), .repetition(repetition_completion), .repetition_epoch,
+            .move_head(move_head[t]), .storage_busy(move_storage_busy[t]),
+            .probe(probe_completion), .repetition(repetition_completion), .repetition_epoch,
             .update(update_completion), .evaluation(eval_completion), .terminal(terminal_completion),
             .ctrl(thread_ctrl[t]), .data(thread_data[t])
         );
@@ -701,13 +684,9 @@ module search #(
         .node_init_valid(move_node_init_valid), .node_init_ready(move_node_init_ready),
         .node_init_ply(move_node_init_ply),
 
-        .pop_req_valid(move_pop_valid_vec), .pop_req_ready(move_pop_ready_vec),
-        .pop_req_ply(move_pop_ply_vec),
-
-        .pop_resp_pending(move_pop_resp_pending_vec), .pop_resp_valid(move_pop_resp_valid_vec),
-        .pop_resp_ready(move_pop_resp_ready_vec),
-        .pop_resp_found(move_pop_resp_found_vec), .pop_resp_move(move_pop_resp_move_vec),
-        .pop_resp_bucket(move_pop_resp_bucket_vec),
+        .pop(move_pop), .head(move_head), .storage_busy(move_storage_busy),
+        .restore_valid(search_running && board_update_op == BOARD_REVERSE_MOVE_OP),
+        .restore_tid(board_update_thread_id), .restore_child_ply(board_update_ply),
 
         .history_update_valid(move_history_update_valid), .history_update_ready(move_history_update_ready),
         .history_update_tid(move_history_update_thread), .history_update_color(move_history_update_color),

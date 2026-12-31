@@ -22,16 +22,16 @@
     "search_statistics": false
   },
   "move_memory": {
-    "entries_per_thread": 4096,
-    "bucket_ratios_descending": [
+    "entries_per_thread": 2048,
+    "buffer_capacities_descending": [
       32,
       64,
+      96,
+      112,
+      144,
+      32,
       64,
-      112,
-      112,
-      16,
-      48,
-      64
+      160
     ]
   }
 }
